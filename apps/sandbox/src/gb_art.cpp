@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 
 namespace sandbox {
 
@@ -762,6 +763,96 @@ std::vector<wope::u8> build_heart_empty_rgba(const GbPalette& palette) {
 
 std::vector<wope::u8> build_mini_sword_rgba(const GbPalette& palette) {
     return build_8x8_rgba(kMiniSwordArt, palette);
+}
+
+namespace {
+
+struct CloudBlob {
+    wope::f32 cx;
+    wope::f32 cy;
+    wope::f32 rx;
+    wope::f32 ry;
+};
+
+// Procedurally draws a cutout Game Boy cloud (union of ellipses, flat bottom) into one 32x16
+// cell of the sheet using 4 shades: '3' outline, '0' top highlight, '2' underside, '1' body.
+template <wope::usize N>
+void blit_cloud(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x,
+                const std::array<CloudBlob, N>& blobs, const GbPalette& palette) {
+    constexpr int kW = static_cast<int>(kCloudWidth);
+    constexpr int kH = static_cast<int>(kCloudHeight);
+    constexpr int kFlatBottomRow = 13;
+
+    std::array<std::array<bool, kCloudWidth>, kCloudHeight> filled{};
+    for (int y = 0; y <= kFlatBottomRow; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const wope::f32 px = static_cast<wope::f32>(x) + 0.5F;
+            const wope::f32 py = static_cast<wope::f32>(y) + 0.5F;
+            for (const auto& b : blobs) {
+                const wope::f32 dx = (px - b.cx) / b.rx;
+                const wope::f32 dy = (py - b.cy) / b.ry;
+                if (dx * dx + dy * dy <= 1.0F) {
+                    filled[static_cast<wope::usize>(y)][static_cast<wope::usize>(x)] = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    const auto is_filled = [&filled](int x, int y) {
+        if (x < 0 || y < 0 || x >= kW || y >= kH) {
+            return false;
+        }
+        return filled[static_cast<wope::usize>(y)][static_cast<wope::usize>(x)];
+    };
+    const auto is_edge = [&is_filled](int x, int y) {
+        return is_filled(x, y) &&
+               (!is_filled(x - 1, y) || !is_filled(x + 1, y) || !is_filled(x, y - 1) ||
+                !is_filled(x, y + 1));
+    };
+
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            char ch = ' ';
+            if (is_filled(x, y)) {
+                if (is_edge(x, y)) {
+                    ch = '3';
+                } else if (is_edge(x, y - 1)) {
+                    ch = '0';
+                } else if (is_edge(x, y + 1)) {
+                    ch = '2';
+                } else {
+                    ch = '1';
+                }
+            }
+            plot_char(buffer, buf_w, cell_x * kCloudWidth + static_cast<wope::u32>(x),
+                      static_cast<wope::u32>(y), ch, palette);
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<wope::u8> build_cloud_sheet_rgba(const GbPalette& palette) {
+    static constexpr std::array<CloudBlob, 4> kLargeCloud = {{
+        {8.0F, 10.0F, 7.0F, 4.0F},
+        {16.0F, 7.0F, 8.0F, 6.0F},
+        {24.0F, 10.0F, 7.0F, 4.0F},
+        {16.0F, 11.0F, 12.0F, 3.0F},
+    }};
+    static constexpr std::array<CloudBlob, 4> kSmallCloud = {{
+        {9.0F, 10.0F, 5.0F, 3.0F},
+        {16.0F, 8.0F, 6.0F, 5.0F},
+        {22.0F, 10.0F, 5.0F, 3.0F},
+        {16.0F, 11.0F, 9.0F, 2.0F},
+    }};
+
+    std::vector<wope::u8> pixels(static_cast<wope::usize>(kCloudSheetWidth) *
+                                     static_cast<wope::usize>(kCloudSheetHeight) * 4U,
+                                 0U);
+    blit_cloud(pixels, kCloudSheetWidth, 0U, kLargeCloud, palette);
+    blit_cloud(pixels, kCloudSheetWidth, 1U, kSmallCloud, palette);
+    return pixels;
 }
 
 }  // namespace sandbox

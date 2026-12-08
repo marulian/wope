@@ -424,6 +424,45 @@ void CombatSystem::update(entt::registry& registry, wope::f32 dt) {
 
 ScreenCameraSystem::ScreenCameraSystem(const wope::Input& input) : input_(input) {}
 
+void CloudWindSystem::update(entt::registry& registry, wope::f32 dt) {
+    const WindComponent* wind = nullptr;
+    auto wind_view = registry.view<WindComponent>();
+    for (auto wind_entity : wind_view) {
+        if (wind == nullptr) {
+            wind = &wind_view.get<WindComponent>(wind_entity);
+        }
+    }
+    if (wind == nullptr || wind->speed == 0.0F) {
+        return;
+    }
+
+    const wope::f32 len =
+        std::sqrt(wind->direction.x * wind->direction.x + wind->direction.y * wind->direction.y);
+    if (len <= 0.0001F) {
+        return;
+    }
+    const wope::f32 dir_x = wind->direction.x / len;
+    const wope::f32 dir_y = wind->direction.y / len;
+
+    auto cloud_view = registry.view<CloudComponent, wope::components::TransformComponent>();
+    for (auto entity : cloud_view) {
+        const auto& cloud = cloud_view.get<CloudComponent>(entity);
+        auto& tf = cloud_view.get<wope::components::TransformComponent>(entity);
+
+        const wope::f32 step = wind->speed * cloud.speed_multiplier * dt;
+        tf.position.x += dir_x * step;
+        tf.position.y += dir_y * step;
+
+        const wope::RectF& b = cloud.wrap_bounds;
+        if (b.w > 0.0F) {
+            tf.position.x = b.x + std::fmod(std::fmod(tf.position.x - b.x, b.w) + b.w, b.w);
+        }
+        if (b.h > 0.0F) {
+            tf.position.y = b.y + std::fmod(std::fmod(tf.position.y - b.y, b.h) + b.h, b.h);
+        }
+    }
+}
+
 void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
     auto cam_view = registry.view<ScreenCameraComponent, wope::components::TransformComponent,
                                   wope::components::CameraComponent>();

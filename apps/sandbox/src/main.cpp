@@ -16,9 +16,9 @@ constexpr wope::u32 kPlayfieldHeight = 128U;
 constexpr wope::u32 kHudHeight = kScreenHeight - kPlayfieldHeight;
 constexpr wope::u32 kWindowScale = 5U;
 
-// Oversized 1:1 world canvas sized for min_zoom = 0.5x (320x256) plus a 2px sampling gutter.
-constexpr wope::u32 kWorldCanvasWidth = 322U;
-constexpr wope::u32 kWorldCanvasHeight = 258U;
+// Oversized 1:1 world canvas sized for min_zoom = 0.25x (640x512) plus a 2px sampling gutter.
+constexpr wope::u32 kWorldCanvasWidth = 642U;
+constexpr wope::u32 kWorldCanvasHeight = 514U;
 
 constexpr wope::u32 kMapWidth = 20U;
 constexpr wope::u32 kMapHeight = 16U;
@@ -159,7 +159,7 @@ protected:
             camera_entity, wope::components::CameraComponent{
                                .projection = wope::components::ProjectionType::Orthographic,
                                .zoom = 1.0F,
-                               .min_zoom = 0.5F,
+                               .min_zoom = 0.25F,
                                .max_zoom = 3.0F,
                                .is_primary = true,
                            });
@@ -267,12 +267,35 @@ protected:
         spawn_heart(192.0F, 48.0F);   // Lakeside path
         spawn_heart(48.0F, 208.0F);   // Forest clearing
 
+        // Weather: global wind plus a cloud layer only visible when zoomed far out.
+        const auto wind_entity = world.create_entity();
+        reg.emplace<wope::components::TagComponent>(wind_entity, "WeatherWind");
+        reg.emplace<sandbox::WindComponent>(
+            wind_entity, sandbox::WindComponent{.direction = {1.0F, 0.25F}, .speed = 16.0F});
+
+        constexpr std::array<std::array<wope::f32, 4>, 10> kClouds = {{
+            {-60.0F, -40.0F, 0.0F, 1.0F},
+            {40.0F, 20.0F, 1.0F, 0.8F},
+            {150.0F, -70.0F, 0.0F, 1.2F},
+            {260.0F, 10.0F, 1.0F, 0.9F},
+            {-30.0F, 120.0F, 1.0F, 1.1F},
+            {90.0F, 170.0F, 0.0F, 0.7F},
+            {210.0F, 130.0F, 0.0F, 1.0F},
+            {320.0F, 90.0F, 1.0F, 1.3F},
+            {10.0F, 260.0F, 0.0F, 0.9F},
+            {230.0F, 250.0F, 1.0F, 1.1F},
+        }};
+        for (const auto& c : kClouds) {
+            spawn_cloud(c[0], c[1], static_cast<wope::u32>(c[2]), c[3]);
+        }
+
         // Register ECS systems in execution phases.
         world.add_system<sandbox::PlayerMovementSystem>(wope::ecs::SystemPhase::Update, input());
         world.add_system<sandbox::PlayerActionSystem>(wope::ecs::SystemPhase::Update, input());
         world.add_system<sandbox::EnemyAISystem>(wope::ecs::SystemPhase::Update, reg, events());
         world.add_system<wope::systems::CollisionSystem>(wope::ecs::SystemPhase::Update, events());
         world.add_system<sandbox::CombatSystem>(wope::ecs::SystemPhase::Update, reg, events());
+        world.add_system<sandbox::CloudWindSystem>(wope::ecs::SystemPhase::Update);
         world.add_system<sandbox::ScreenCameraSystem>(wope::ecs::SystemPhase::Update, input());
         world.add_system<wope::systems::SpriteAnimationSystem>(wope::ecs::SystemPhase::Update);
 
@@ -483,6 +506,31 @@ private:
         reg.emplace<sandbox::HeartPickupComponent>(heart, sandbox::HeartPickupComponent{1});
     }
 
+    void spawn_cloud(wope::f32 x, wope::f32 y, wope::u32 variant, wope::f32 speed_mult) {
+        auto& world = scene_.world();
+        auto& reg = world.registry();
+        const auto cloud = world.create_entity();
+        clouds_.push_back(cloud);
+
+        reg.emplace<wope::components::TagComponent>(cloud, "Cloud");
+        reg.emplace<wope::components::TransformComponent>(
+            cloud, wope::components::TransformComponent{.position = {x, y, 0.0F}});
+        reg.emplace<wope::components::SpriteComponent>(
+            cloud, wope::components::SpriteComponent{
+                       .texture = cloud_tex_,
+                       .source_rect = {static_cast<wope::f32>(variant * sandbox::kCloudWidth),
+                                       0.0F, static_cast<wope::f32>(sandbox::kCloudWidth),
+                                       static_cast<wope::f32>(sandbox::kCloudHeight)},
+                       .size = {static_cast<wope::f32>(sandbox::kCloudWidth),
+                                static_cast<wope::f32>(sandbox::kCloudHeight)},
+                       .sort_layer = 100,
+                   });
+        reg.emplace<wope::components::ZoomVisibilityComponent>(
+            cloud, wope::components::ZoomVisibilityComponent{.min_zoom = 0.0F, .max_zoom = 0.6F});
+        reg.emplace<sandbox::CloudComponent>(
+            cloud, sandbox::CloudComponent{.speed_multiplier = speed_mult});
+    }
+
     void release_textures() {
         renderer().destroy_texture(tileset_tex_);
         renderer().destroy_texture(player_tex_);
@@ -492,6 +540,7 @@ private:
         renderer().destroy_texture(heart_tex_);
         renderer().destroy_texture(heart_empty_tex_);
         renderer().destroy_texture(mini_sword_tex_);
+        renderer().destroy_texture(cloud_tex_);
         tileset_tex_ = {};
         player_tex_ = {};
         sword_tex_ = {};
@@ -500,6 +549,7 @@ private:
         heart_tex_ = {};
         heart_empty_tex_ = {};
         mini_sword_tex_ = {};
+        cloud_tex_ = {};
     }
 
     void load_palette_textures(wope::usize index) {
@@ -548,6 +598,11 @@ private:
             sandbox::kHeartSize, sandbox::kHeartSize, mini_sword_rgba.data(),
             wope::TextureAlphaMode::Cutout);
 
+        const auto cloud_rgba = sandbox::build_cloud_sheet_rgba(palette);
+        cloud_tex_ = renderer().create_texture_rgba(
+            sandbox::kCloudSheetWidth, sandbox::kCloudSheetHeight, cloud_rgba.data(),
+            wope::TextureAlphaMode::Cutout);
+
         auto& reg = scene_.world().registry();
         if (reg.valid(tilemap_entity_)) {
             reg.get<wope::components::TilemapComponent>(tilemap_entity_).tileset = tileset_tex_;
@@ -571,6 +626,11 @@ private:
         for (const auto h : hearts_) {
             if (reg.valid(h)) {
                 reg.get<wope::components::SpriteComponent>(h).texture = heart_tex_;
+            }
+        }
+        for (const auto c : clouds_) {
+            if (reg.valid(c)) {
+                reg.get<wope::components::SpriteComponent>(c).texture = cloud_tex_;
             }
         }
     }
@@ -626,6 +686,7 @@ private:
     std::vector<wope::ecs::Entity> enemies_{};
     std::vector<wope::ecs::Entity> spikes_{};
     std::vector<wope::ecs::Entity> hearts_{};
+    std::vector<wope::ecs::Entity> clouds_{};
     wope::systems::ColliderDebugRenderSystem* debug_render_system_{nullptr};
 
     wope::TextureHandle world_canvas_{};
@@ -638,6 +699,7 @@ private:
     wope::TextureHandle heart_tex_{};
     wope::TextureHandle heart_empty_tex_{};
     wope::TextureHandle mini_sword_tex_{};
+    wope::TextureHandle cloud_tex_{};
     wope::usize palette_index_{0U};
 };
 

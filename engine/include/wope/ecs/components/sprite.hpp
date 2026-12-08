@@ -33,4 +33,14 @@ struct SpriteAnimationComponent {
     i32 row{0};
 };
 
+/// Optional visibility filter restricting a sprite to a camera zoom range [min_zoom, max_zoom].
+struct ZoomVisibilityComponent {
+    f32 min_zoom{0.0F};
+    f32 max_zoom{100.0F};
+
+    [[nodiscard]] constexpr bool is_visible_at(f32 zoom) const noexcept {
+        return zoom >= min_zoom && zoom <= max_zoom;
+    }
+};
+
 }  // namespace wope::components

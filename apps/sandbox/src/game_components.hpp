@@ -4,6 +4,7 @@
 
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
+#include "wope/renderer/render_types.hpp"
 
 namespace sandbox {
 
@@ -51,6 +52,16 @@ struct EnemyAIComponent {
 
 struct HeartPickupComponent {
     wope::i32 heal_amount{1};
+};
+
+struct WindComponent {
+    wope::Vec2 direction{1.0F, 0.25F};
+    wope::f32 speed{16.0F};
+};
+
+struct CloudComponent {
+    wope::f32 speed_multiplier{1.0F};
+    wope::RectF wrap_bounds{-96.0F, -96.0F, 512.0F, 448.0F};
 };
 
 struct ScreenCameraComponent {
