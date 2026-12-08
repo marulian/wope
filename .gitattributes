@@ -1,5 +1,6 @@
 # Normalize text files to LF (matches .editorconfig)
 * text=auto eol=lf
+scripts/git-hooks/* text eol=lf
 
 # Windows scripts and project files
 *.bat text eol=crlf
