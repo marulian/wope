@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "wope/core/types.hpp"
+#include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
 
 namespace wope {
@@ -32,13 +33,19 @@ public:
     void shutdown();
 
     void set_clear_color(Color color) noexcept;
+    void clear(Color color);
     void begin_frame();
     void end_frame();
 
     [[nodiscard]] TextureHandle create_texture_rgba(
         u32 width, u32 height, const u8* rgba_pixels,
         TextureAlphaMode alpha_mode = TextureAlphaMode::Cutout);
+    [[nodiscard]] TextureHandle create_render_target(
+        u32 width, u32 height, ScaleMode scale_mode = ScaleMode::PixelArt);
+    void set_render_target(TextureHandle target);
     void destroy_texture(TextureHandle handle);
+
+    [[nodiscard]] Vec2 output_size() const noexcept;
 
     void draw_texture(TextureHandle texture, const RectF& src, const RectF& dst,
                       FlipMode flip = FlipMode::None);

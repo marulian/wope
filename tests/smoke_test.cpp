@@ -228,35 +228,95 @@ int main() {
         }
     }
 
-    // 6. Camera zoom projection (1x, 2x, 0.5x, and gap-free adjacent tiles at fractional zoom)
+    // 6. Unified 1:1 pixel-grid world canvas frame & letterbox presentation math
     const wope::Vec2 cam_pos{0.0F, 0.0F};
     const wope::Vec2 viewport{160.0F, 128.0F};
-    const wope::RectF center_tile{72.0F, 56.0F, 16.0F, 16.0F};  // centered at (80, 64)
 
-    const wope::RectF p1 =
-        wope::components::project_world_to_screen(center_tile, cam_pos, viewport, 1.0F);
-    if (p1.x != 72.0F || p1.y != 56.0F || p1.w != 16.0F || p1.h != 16.0F) {
+    // 1.0x zoom: origin = (0, 0), full 160x128 src
+    const auto f1 = wope::components::compute_world_canvas_frame(cam_pos, viewport, 1.0F);
+    if (f1.world_origin.x != 0.0F || f1.world_origin.y != 0.0F || f1.canvas_src.x != 0.0F ||
+        f1.canvas_src.y != 0.0F || f1.canvas_src.w != 160.0F || f1.canvas_src.h != 128.0F) {
         return 14;
     }
 
-    const wope::RectF p2 =
-        wope::components::project_world_to_screen(center_tile, cam_pos, viewport, 2.0F);
-    if (p2.x != 64.0F || p2.y != 48.0F || p2.w != 32.0F || p2.h != 32.0F) {
+    // 2.0x zoom: centered on (80, 64) -> visible 80x64 starting at (40, 32)
+    const auto f2 = wope::components::compute_world_canvas_frame(cam_pos, viewport, 2.0F);
+    if (f2.world_origin.x != 40.0F || f2.world_origin.y != 32.0F || f2.canvas_src.x != 0.0F ||
+        f2.canvas_src.y != 0.0F || f2.canvas_src.w != 80.0F || f2.canvas_src.h != 64.0F) {
         return 15;
     }
 
-    const wope::RectF p_half =
-        wope::components::project_world_to_screen(center_tile, cam_pos, viewport, 0.5F);
-    if (p_half.x != 76.0F || p_half.y != 60.0F || p_half.w != 8.0F || p_half.h != 8.0F) {
+    // 0.5x zoom: visible 320x256 starting at (-80, -64), fits within 322x258 world canvas
+    const auto f_half = wope::components::compute_world_canvas_frame(cam_pos, viewport, 0.5F);
+    if (f_half.world_origin.x != -80.0F || f_half.world_origin.y != -64.0F ||
+        f_half.canvas_src.x != 0.0F || f_half.canvas_src.y != 0.0F ||
+        (f_half.canvas_src.x + f_half.canvas_src.w) > 322.0F ||
+        (f_half.canvas_src.y + f_half.canvas_src.h) > 258.0F) {
         return 16;
     }
 
-    const wope::RectF adj_a = wope::components::project_world_to_screen(
-        {16.0F, 16.0F, 16.0F, 16.0F}, cam_pos, viewport, 1.25F);
-    const wope::RectF adj_b = wope::components::project_world_to_screen(
-        {32.0F, 16.0F, 16.0F, 16.0F}, cam_pos, viewport, 1.25F);
-    if ((adj_a.x + adj_a.w) != adj_b.x) {
+    // Fractional zoom (1.3x) on panned camera: origin is integer floor, frac in [0, 1)
+    const auto f_frac = wope::components::compute_world_canvas_frame(
+        wope::Vec2{160.0F, 128.0F}, viewport, 1.3F);
+    if (std::floor(f_frac.world_origin.x) != f_frac.world_origin.x ||
+        std::floor(f_frac.world_origin.y) != f_frac.world_origin.y ||
+        f_frac.canvas_src.x < 0.0F || f_frac.canvas_src.x >= 1.0F ||
+        f_frac.canvas_src.y < 0.0F || f_frac.canvas_src.y >= 1.0F) {
         return 17;
+    }
+
+    // Tiles and sprites at the same world coords snap to identical 1:1 integer canvas grid coords
+    const wope::Vec2 tile_grid =
+        wope::components::snap_to_canvas_grid({112.0F, 64.0F}, f_frac.world_origin);
+    const wope::Vec2 sprite_grid =
+        wope::components::snap_to_canvas_grid({112.0F, 64.0F}, f_frac.world_origin);
+    if (tile_grid.x != sprite_grid.x || tile_grid.y != sprite_grid.y ||
+        std::floor(tile_grid.x) != tile_grid.x || std::floor(tile_grid.y) != tile_grid.y) {
+        return 18;
+    }
+
+    // Letterboxed frame helper on 800x720 (exact 5x) and 1280x720 (widescreen pillarbox)
+    const wope::RectF lb_exact =
+        wope::compute_letterboxed_frame({800.0F, 720.0F}, {160.0F, 144.0F}, false);
+    if (lb_exact.x != 0.0F || lb_exact.y != 0.0F || lb_exact.w != 800.0F ||
+        lb_exact.h != 720.0F) {
+        return 19;
+    }
+    const wope::RectF lb_wide =
+        wope::compute_letterboxed_frame({1280.0F, 720.0F}, {160.0F, 144.0F}, false);
+    if (lb_wide.x != 240.0F || lb_wide.y != 0.0F || lb_wide.w != 800.0F ||
+        lb_wide.h != 720.0F) {
+        return 20;
+    }
+
+    // resolve_primary_camera clamps out-of-range zoom values
+    wope::ecs::World cam_world{};
+    const auto cam_ent = cam_world.create_entity();
+    cam_world.registry().emplace<wope::components::TransformComponent>(
+        cam_ent, wope::components::TransformComponent{.position = {160.0F, 128.0F, 0.0F}});
+    cam_world.registry().emplace<wope::components::CameraComponent>(
+        cam_ent, wope::components::CameraComponent{
+                     .zoom = 9.0F,
+                     .min_zoom = 0.5F,
+                     .max_zoom = 3.0F,
+                     .is_primary = true,
+                 });
+    const auto resolved_cam = wope::components::resolve_primary_camera(cam_world.registry());
+    if (resolved_cam.position.x != 160.0F || resolved_cam.position.y != 128.0F ||
+        resolved_cam.zoom != 3.0F) {
+        return 21;
+    }
+
+    // 7. Input scroll delta accumulation and per-frame begin_frame() reset
+    wope::Input test_input{};
+    test_input.add_scroll_delta(0.5F);
+    test_input.add_scroll_delta(0.75F);
+    if (std::abs(test_input.scroll_delta() - 1.25F) > 0.001F) {
+        return 22;
+    }
+    test_input.begin_frame();
+    if (test_input.scroll_delta() != 0.0F) {
+        return 23;
     }
 
     return 0;

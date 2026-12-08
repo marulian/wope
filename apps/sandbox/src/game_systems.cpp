@@ -422,6 +422,8 @@ void CombatSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 }
 
+ScreenCameraSystem::ScreenCameraSystem(const wope::Input& input) : input_(input) {}
+
 void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
     auto cam_view = registry.view<ScreenCameraComponent, wope::components::TransformComponent,
                                   wope::components::CameraComponent>();
@@ -466,6 +468,35 @@ void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
         auto& cam_tf = cam_view.get<wope::components::TransformComponent>(cam_entity);
         auto& cam = cam_view.get<wope::components::CameraComponent>(cam_entity);
 
+        // Handle zoom controls (+/-, numpad +/-, 0 reset, and quantized precision wheel delta).
+        constexpr wope::f32 kZoomStep = 0.25F;
+        if (input_.is_key_pressed(wope::KeyCode::Equals) ||
+            input_.is_key_pressed(wope::KeyCode::KpPlus)) {
+            sc.target_zoom = std::clamp(sc.target_zoom + kZoomStep, cam.min_zoom, cam.max_zoom);
+        }
+        if (input_.is_key_pressed(wope::KeyCode::Minus) ||
+            input_.is_key_pressed(wope::KeyCode::KpMinus)) {
+            sc.target_zoom = std::clamp(sc.target_zoom - kZoomStep, cam.min_zoom, cam.max_zoom);
+        }
+        if (input_.scroll_delta() != 0.0F) {
+            sc.scroll_accum += input_.scroll_delta();
+            while (std::abs(sc.scroll_accum) >= 1.0F) {
+                const wope::f32 step_dir = sc.scroll_accum > 0.0F ? 1.0F : -1.0F;
+                sc.scroll_accum -= step_dir;
+                const wope::f32 next_zoom =
+                    std::clamp(sc.target_zoom + step_dir * kZoomStep, cam.min_zoom, cam.max_zoom);
+                if (next_zoom == sc.target_zoom) {
+                    sc.scroll_accum = 0.0F;
+                    break;
+                }
+                sc.target_zoom = next_zoom;
+            }
+        }
+        if (input_.is_key_pressed(wope::KeyCode::Num0)) {
+            sc.target_zoom = 1.0F;
+            sc.scroll_accum = 0.0F;
+        }
+
         // Smoothly interpolate camera zoom toward target_zoom.
         sc.target_zoom = std::clamp(sc.target_zoom, cam.min_zoom, cam.max_zoom);
         const wope::f32 zoom_diff = sc.target_zoom - cam.zoom;
@@ -476,6 +507,9 @@ void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
         }
 
         if (sc.transitioning) {
+            // Recompute target_pos against current zoom so zooming mid-pan never snaps at the end.
+            sc.target_pos = compute_room_camera_pos(
+                sc, cam.zoom, player_tf->position.x + 8.0F, player_tf->position.y + 8.0F);
             sc.transition_timer += dt;
             const wope::f32 t =
                 std::clamp(sc.transition_timer / sc.transition_duration, 0.0F, 1.0F);

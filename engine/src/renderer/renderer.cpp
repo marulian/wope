@@ -64,6 +64,10 @@ void Renderer::shutdown() {
         return;
     }
 
+    if (impl_->renderer != nullptr) {
+        SDL_SetRenderTarget(impl_->renderer, nullptr);
+    }
+
     for (auto& [id, texture] : impl_->textures) {
         if (texture != nullptr) {
             SDL_DestroyTexture(texture);
@@ -81,14 +85,18 @@ void Renderer::set_clear_color(Color color) noexcept {
     config_.clear_color = color;
 }
 
-void Renderer::begin_frame() {
+void Renderer::clear(Color color) {
     if (impl_ == nullptr || impl_->renderer == nullptr) {
         return;
     }
 
-    const Color& c = config_.clear_color;
-    SDL_SetRenderDrawColor(impl_->renderer, c.r, c.g, c.b, c.a);
+    SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
     SDL_RenderClear(impl_->renderer);
+}
+
+void Renderer::begin_frame() {
+    clear(config_.clear_color);
 }
 
 void Renderer::end_frame() {
@@ -138,6 +146,66 @@ TextureHandle Renderer::create_texture_rgba(u32 width, u32 height, const u8* rgb
     const u32 id = impl_->next_texture_id++;
     impl_->textures.emplace(id, texture);
     return TextureHandle{id};
+}
+
+TextureHandle Renderer::create_render_target(u32 width, u32 height, ScaleMode scale_mode) {
+    if (impl_ == nullptr || impl_->renderer == nullptr || width == 0U || height == 0U) {
+        return TextureHandle{};
+    }
+
+    SDL_Texture* texture = SDL_CreateTexture(impl_->renderer, SDL_PIXELFORMAT_RGBA32,
+                                             SDL_TEXTUREACCESS_TARGET, static_cast<int>(width),
+                                             static_cast<int>(height));
+    if (texture == nullptr) {
+        Log::write(LogLevel::Error, "Renderer", SDL_GetError());
+        return TextureHandle{};
+    }
+
+    const SDL_ScaleMode sdl_scale =
+        (scale_mode == ScaleMode::PixelArt) ? SDL_SCALEMODE_PIXELART : SDL_SCALEMODE_NEAREST;
+    if (!SDL_SetTextureScaleMode(texture, sdl_scale)) {
+        Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
+    }
+    if (!SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE)) {
+        Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
+    }
+
+    const u32 id = impl_->next_texture_id++;
+    impl_->textures.emplace(id, texture);
+    return TextureHandle{id};
+}
+
+void Renderer::set_render_target(TextureHandle target) {
+    if (impl_ == nullptr || impl_->renderer == nullptr) {
+        return;
+    }
+
+    if (!target.valid()) {
+        if (!SDL_SetRenderTarget(impl_->renderer, nullptr)) {
+            Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
+        }
+        return;
+    }
+
+    const auto it = impl_->textures.find(target.id);
+    if (it != impl_->textures.end() && it->second != nullptr) {
+        if (!SDL_SetRenderTarget(impl_->renderer, it->second)) {
+            Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
+        }
+    }
+}
+
+Vec2 Renderer::output_size() const noexcept {
+    if (impl_ == nullptr || impl_->renderer == nullptr) {
+        return Vec2{0.0F, 0.0F};
+    }
+
+    int w = 0;
+    int h = 0;
+    if (!SDL_GetCurrentRenderOutputSize(impl_->renderer, &w, &h)) {
+        return Vec2{0.0F, 0.0F};
+    }
+    return Vec2{static_cast<f32>(w), static_cast<f32>(h)};
 }
 
 void Renderer::destroy_texture(TextureHandle handle) {

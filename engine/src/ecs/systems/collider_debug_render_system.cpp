@@ -1,6 +1,6 @@
 #include "wope/ecs/systems/collider_debug_render_system.hpp"
 
-#include <algorithm>
+#include <cmath>
 #include <entt/entity/registry.hpp>
 
 #include "wope/ecs/components/camera.hpp"
@@ -10,6 +10,22 @@
 
 namespace wope::systems {
 
+namespace {
+
+[[nodiscard]] RectF to_canvas_rect(const components::BoxBounds& bounds, const Vec3& pos,
+                                   const Vec2& world_origin) noexcept {
+    const RectF world = bounds.world_rect(pos);
+    const Vec2 snapped = components::snap_to_canvas_grid(Vec2{world.x, world.y}, world_origin);
+    return RectF{
+        snapped.x,
+        snapped.y,
+        std::round(world.w),
+        std::round(world.h),
+    };
+}
+
+}  // namespace
+
 ColliderDebugRenderSystem::ColliderDebugRenderSystem(Renderer& renderer, Vec2 viewport_size)
     : renderer_(renderer), viewport_size_(viewport_size) {}
 
@@ -18,19 +34,8 @@ void ColliderDebugRenderSystem::update(entt::registry& registry, [[maybe_unused]
         return;
     }
 
-    Vec2 cam_pos{0.0F, 0.0F};
-    f32 cam_zoom = 1.0F;
-    auto cam_view = registry.view<components::CameraComponent, components::TransformComponent>();
-    for (auto entity : cam_view) {
-        const auto& cam = cam_view.get<components::CameraComponent>(entity);
-        if (cam.is_primary) {
-            const auto& tf = cam_view.get<components::TransformComponent>(entity);
-            cam_pos.x = tf.position.x;
-            cam_pos.y = tf.position.y;
-            cam_zoom = std::max(0.05F, cam.zoom);
-            break;
-        }
-    }
+    const auto cam = components::resolve_primary_camera(registry);
+    const auto frame = components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
 
     // Wall colliders: Cyan
     auto wall_view =
@@ -41,9 +46,8 @@ void ColliderDebugRenderSystem::update(entt::registry& registry, [[maybe_unused]
             continue;
         }
         const auto& tf = wall_view.get<components::TransformComponent>(entity);
-        const RectF dst = components::project_world_to_screen(
-            wall.bounds.world_rect(tf.position), cam_pos, viewport_size_, cam_zoom);
-        renderer_.draw_rect_outline(dst, Color{0, 220, 255, 255});
+        renderer_.draw_rect_outline(
+            to_canvas_rect(wall.bounds, tf.position, frame.world_origin), Color{0, 220, 255, 255});
     }
 
     // Hurtboxes: Green
@@ -54,9 +58,8 @@ void ColliderDebugRenderSystem::update(entt::registry& registry, [[maybe_unused]
             continue;
         }
         const auto& tf = hurt_view.get<components::TransformComponent>(entity);
-        const RectF dst = components::project_world_to_screen(
-            hurt.bounds.world_rect(tf.position), cam_pos, viewport_size_, cam_zoom);
-        renderer_.draw_rect_outline(dst, Color{40, 240, 80, 255});
+        renderer_.draw_rect_outline(
+            to_canvas_rect(hurt.bounds, tf.position, frame.world_origin), Color{40, 240, 80, 255});
     }
 
     // Hitboxes: Red
@@ -67,9 +70,8 @@ void ColliderDebugRenderSystem::update(entt::registry& registry, [[maybe_unused]
             continue;
         }
         const auto& tf = hit_view.get<components::TransformComponent>(entity);
-        const RectF dst = components::project_world_to_screen(
-            hit.bounds.world_rect(tf.position), cam_pos, viewport_size_, cam_zoom);
-        renderer_.draw_rect_outline(dst, Color{255, 50, 50, 255});
+        renderer_.draw_rect_outline(
+            to_canvas_rect(hit.bounds, tf.position, frame.world_origin), Color{255, 50, 50, 255});
     }
 
     // Triggers: Yellow
@@ -81,9 +83,8 @@ void ColliderDebugRenderSystem::update(entt::registry& registry, [[maybe_unused]
             continue;
         }
         const auto& tf = trig_view.get<components::TransformComponent>(entity);
-        const RectF dst = components::project_world_to_screen(
-            trig.bounds.world_rect(tf.position), cam_pos, viewport_size_, cam_zoom);
-        renderer_.draw_rect_outline(dst, Color{255, 220, 40, 255});
+        renderer_.draw_rect_outline(
+            to_canvas_rect(trig.bounds, tf.position, frame.world_origin), Color{255, 220, 40, 255});
     }
 }
 

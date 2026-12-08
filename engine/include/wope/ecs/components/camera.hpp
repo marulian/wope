@@ -2,12 +2,14 @@
 
 /**
  * @file camera.hpp
- * @brief Camera projection component and 2D world-to-screen zoom projection helper.
+ * @brief Camera projection component, primary camera lookup, and unified 1:1 pixel-grid canvas frame math.
  */
 
+#include <algorithm>
 #include <cmath>
 
 #include "wope/core/types.hpp"
+#include "wope/ecs/components/transform.hpp"
 #include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
 
@@ -30,29 +32,75 @@ struct CameraComponent {
     bool is_primary{false};
 };
 
-/// Projects a world-space rectangle into pixel-snapped screen space centered on the viewport.
-/// Rounding both min and max edges independently guarantees zero hairline gaps between adjacent
-/// tiles at fractional zoom levels.
-[[nodiscard]] inline RectF project_world_to_screen(const RectF& world_rect,
-                                                   const Vec2& camera_top_left,
-                                                   const Vec2& viewport_size, f32 zoom) noexcept {
+struct PrimaryCameraView {
+    Vec2 position{0.0F, 0.0F};
+    f32 zoom{1.0F};
+};
+
+struct WorldCanvasFrame {
+    Vec2 world_origin{0.0F, 0.0F};
+    RectF canvas_src{};
+    Vec2 visible_size{0.0F, 0.0F};
+};
+
+[[nodiscard]] inline f32 clamp_camera_zoom(const CameraComponent& cam) noexcept {
+    const f32 min_z = std::max(0.05F, cam.min_zoom);
+    const f32 max_z = std::max(min_z, cam.max_zoom);
+    return std::clamp(cam.zoom, min_z, max_z);
+}
+
+template <typename Registry>
+[[nodiscard]] inline PrimaryCameraView resolve_primary_camera(const Registry& registry) {
+    PrimaryCameraView result{};
+    bool found = false;
+    auto view = registry.template view<const CameraComponent, const TransformComponent>();
+    for (auto entity : view) {
+        if (!found) {
+            const auto& cam = view.template get<const CameraComponent>(entity);
+            if (cam.is_primary) {
+                const auto& tf = view.template get<const TransformComponent>(entity);
+                result.position = Vec2{tf.position.x, tf.position.y};
+                result.zoom = clamp_camera_zoom(cam);
+                found = true;
+            }
+        }
+    }
+    return result;
+}
+
+/// Computes the 1:1 native-pixel canvas origin and final blit crop for a zoomed viewport.
+/// All tiles and sprites render onto the canvas at integer offsets from world_origin, keeping
+/// every object locked to the same pixel grid while canvas_src carries any sub-pixel remainder.
+[[nodiscard]] inline WorldCanvasFrame compute_world_canvas_frame(const Vec2& camera_top_left,
+                                                                   const Vec2& base_viewport,
+                                                                   f32 zoom) noexcept {
     const f32 safe_zoom = zoom > 0.05F ? zoom : 0.05F;
-    const f32 half_vw = viewport_size.x * 0.5F;
-    const f32 half_vh = viewport_size.y * 0.5F;
-    const f32 view_cx = camera_top_left.x + half_vw;
-    const f32 view_cy = camera_top_left.y + half_vh;
+    const f32 view_cx = camera_top_left.x + base_viewport.x * 0.5F;
+    const f32 view_cy = camera_top_left.y + base_viewport.y * 0.5F;
+    const f32 vis_w = base_viewport.x / safe_zoom;
+    const f32 vis_h = base_viewport.y / safe_zoom;
 
-    const f32 sx0 = (world_rect.x - view_cx) * safe_zoom + half_vw;
-    const f32 sy0 = (world_rect.y - view_cy) * safe_zoom + half_vh;
-    const f32 sx1 = (world_rect.x + world_rect.w - view_cx) * safe_zoom + half_vw;
-    const f32 sy1 = (world_rect.y + world_rect.h - view_cy) * safe_zoom + half_vh;
+    const f32 world_left = view_cx - vis_w * 0.5F;
+    const f32 world_top = view_cy - vis_h * 0.5F;
+    const f32 origin_x = std::floor(world_left);
+    const f32 origin_y = std::floor(world_top);
+    const f32 frac_x = world_left - origin_x;
+    const f32 frac_y = world_top - origin_y;
 
-    const f32 rx0 = std::round(sx0);
-    const f32 ry0 = std::round(sy0);
-    const f32 rx1 = std::round(sx1);
-    const f32 ry1 = std::round(sy1);
+    return WorldCanvasFrame{
+        .world_origin = Vec2{origin_x, origin_y},
+        .canvas_src = RectF{frac_x, frac_y, vis_w, vis_h},
+        .visible_size = Vec2{vis_w, vis_h},
+    };
+}
 
-    return RectF{rx0, ry0, rx1 - rx0, ry1 - ry0};
+/// Maps a world-space position onto the 1:1 integer pixel grid of the offscreen world canvas.
+[[nodiscard]] inline Vec2 snap_to_canvas_grid(const Vec2& world_pos,
+                                                const Vec2& world_origin) noexcept {
+    return Vec2{
+        std::round(world_pos.x) - world_origin.x,
+        std::round(world_pos.y) - world_origin.y,
+    };
 }
 
 }  // namespace wope::components

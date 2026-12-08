@@ -53,6 +53,7 @@ namespace {
         case SDL_SCANCODE_MINUS:
             return KeyCode::Minus;
         case SDL_SCANCODE_0:
+        case SDL_SCANCODE_KP_0:
             return KeyCode::Num0;
         case SDL_SCANCODE_KP_PLUS:
             return KeyCode::KpPlus;
@@ -143,9 +144,13 @@ void Window::poll_events(Input& input) {
                 input.set_key_state(translate_scancode(event.key.scancode), false);
                 break;
 
-            case SDL_EVENT_MOUSE_WHEEL:
-                input.add_scroll_delta(event.wheel.y);
+            case SDL_EVENT_MOUSE_WHEEL: {
+                const f32 wheel_y = (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+                    ? -event.wheel.y
+                    : event.wheel.y;
+                input.add_scroll_delta(wheel_y);
                 break;
+            }
 
             default:
                 break;

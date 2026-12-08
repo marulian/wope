@@ -1,5 +1,5 @@
-#include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -13,7 +13,12 @@ namespace {
 constexpr wope::u32 kScreenWidth = 160U;
 constexpr wope::u32 kScreenHeight = 144U;
 constexpr wope::u32 kPlayfieldHeight = 128U;
+constexpr wope::u32 kHudHeight = kScreenHeight - kPlayfieldHeight;
 constexpr wope::u32 kWindowScale = 5U;
+
+// Oversized 1:1 world canvas sized for min_zoom = 0.5x (320x256) plus a 2px sampling gutter.
+constexpr wope::u32 kWorldCanvasWidth = 322U;
+constexpr wope::u32 kWorldCanvasHeight = 258U;
 
 constexpr wope::u32 kMapWidth = 20U;
 constexpr wope::u32 kMapHeight = 16U;
@@ -110,9 +115,9 @@ public:
               .title = "WOPE - Game Boy Top-Down (WASD move, Space/Z attack, +/-/Wheel zoom, B boxes)",
               .width = kScreenWidth * kWindowScale,
               .height = kScreenHeight * kWindowScale,
-              .logical_width = kScreenWidth,
-              .logical_height = kScreenHeight,
-              .integer_scale = true,
+              .logical_width = 0U,
+              .logical_height = 0U,
+              .integer_scale = false,
               .vsync = true,
               .resizable = true,
               .fixed_timestep = 1.0F / 60.0F,
@@ -122,6 +127,11 @@ protected:
     void on_init() override {
         auto& world = scene_.world();
         auto& reg = world.registry();
+
+        world_canvas_ = renderer().create_render_target(
+            kWorldCanvasWidth, kWorldCanvasHeight, wope::ScaleMode::PixelArt);
+        hud_canvas_ = renderer().create_render_target(
+            kScreenWidth, kHudHeight, wope::ScaleMode::PixelArt);
 
         load_palette_textures(palette_index_);
 
@@ -142,27 +152,27 @@ protected:
                              });
 
         // Camera entity (screen-by-screen Link's Awakening style panning + zoom).
-        camera_entity_ = world.create_entity();
-        reg.emplace<wope::components::TagComponent>(camera_entity_, "MainCamera");
-        reg.emplace<wope::components::TransformComponent>(camera_entity_);
+        const auto camera_entity = world.create_entity();
+        reg.emplace<wope::components::TagComponent>(camera_entity, "MainCamera");
+        reg.emplace<wope::components::TransformComponent>(camera_entity);
         reg.emplace<wope::components::CameraComponent>(
-            camera_entity_, wope::components::CameraComponent{
-                                .projection = wope::components::ProjectionType::Orthographic,
-                                .zoom = 1.0F,
-                                .min_zoom = 0.5F,
-                                .max_zoom = 3.0F,
-                                .is_primary = true,
-                            });
+            camera_entity, wope::components::CameraComponent{
+                               .projection = wope::components::ProjectionType::Orthographic,
+                               .zoom = 1.0F,
+                               .min_zoom = 0.5F,
+                               .max_zoom = 3.0F,
+                               .is_primary = true,
+                           });
         reg.emplace<sandbox::ScreenCameraComponent>(
-            camera_entity_, sandbox::ScreenCameraComponent{
-                                .screen_x = 0,
-                                .screen_y = 0,
-                                .screen_cols = 2,
-                                .screen_rows = 2,
-                                .screen_width = static_cast<wope::f32>(kScreenWidth),
-                                .screen_height = static_cast<wope::f32>(kPlayfieldHeight),
-                                .target_zoom = 1.0F,
-                            });
+            camera_entity, sandbox::ScreenCameraComponent{
+                               .screen_x = 0,
+                               .screen_y = 0,
+                               .screen_cols = 2,
+                               .screen_rows = 2,
+                               .screen_width = static_cast<wope::f32>(kScreenWidth),
+                               .screen_height = static_cast<wope::f32>(kPlayfieldHeight),
+                               .target_zoom = 1.0F,
+                           });
 
         // Player entity spawned safely in front of the cottage in Village Square.
         player_entity_ = world.create_entity();
@@ -263,7 +273,7 @@ protected:
         world.add_system<sandbox::EnemyAISystem>(wope::ecs::SystemPhase::Update, reg, events());
         world.add_system<wope::systems::CollisionSystem>(wope::ecs::SystemPhase::Update, events());
         world.add_system<sandbox::CombatSystem>(wope::ecs::SystemPhase::Update, reg, events());
-        world.add_system<sandbox::ScreenCameraSystem>(wope::ecs::SystemPhase::Update);
+        world.add_system<sandbox::ScreenCameraSystem>(wope::ecs::SystemPhase::Update, input());
         world.add_system<wope::systems::SpriteAnimationSystem>(wope::ecs::SystemPhase::Update);
 
         world.add_system<wope::systems::RenderSystem>(
@@ -288,7 +298,12 @@ protected:
         if (input().is_key_pressed(wope::KeyCode::P)) {
             const auto& palettes = sandbox::get_palettes();
             palette_index_ = (palette_index_ + 1U) % palettes.size();
-            load_palette_textures(palette_index_);
+            world_canvas_ = renderer().create_render_target(
+            kWorldCanvasWidth, kWorldCanvasHeight, wope::ScaleMode::PixelArt);
+        hud_canvas_ = renderer().create_render_target(
+            kScreenWidth, kHudHeight, wope::ScaleMode::PixelArt);
+
+        load_palette_textures(palette_index_);
         }
 
         if ((input().is_key_pressed(wope::KeyCode::B) ||
@@ -297,41 +312,58 @@ protected:
             debug_render_system_->toggle();
         }
 
-        // Camera zoom in / zoom out (+/-, numpad +/-, mouse wheel, 0 to reset).
-        auto& reg = scene_.world().registry();
-        if (reg.valid(camera_entity_)) {
-            auto& sc = reg.get<sandbox::ScreenCameraComponent>(camera_entity_);
-            const auto& cam = reg.get<wope::components::CameraComponent>(camera_entity_);
-            constexpr wope::f32 kZoomStep = 0.25F;
-
-            if (input().is_key_pressed(wope::KeyCode::Equals) ||
-                input().is_key_pressed(wope::KeyCode::KpPlus)) {
-                sc.target_zoom = std::clamp(sc.target_zoom + kZoomStep, cam.min_zoom, cam.max_zoom);
-            }
-            if (input().is_key_pressed(wope::KeyCode::Minus) ||
-                input().is_key_pressed(wope::KeyCode::KpMinus)) {
-                sc.target_zoom = std::clamp(sc.target_zoom - kZoomStep, cam.min_zoom, cam.max_zoom);
-            }
-            if (input().scroll_delta() != 0.0F) {
-                sc.target_zoom = std::clamp(sc.target_zoom + input().scroll_delta() * kZoomStep,
-                                            cam.min_zoom, cam.max_zoom);
-            }
-            if (input().is_key_pressed(wope::KeyCode::Num0)) {
-                sc.target_zoom = 1.0F;
-            }
-        }
-
         scene_.world().run_phase(wope::ecs::SystemPhase::Update, dt);
     }
 
     void on_render() override {
+        auto& reg = scene_.world().registry();
+        const auto& palette = sandbox::get_palettes()[palette_index_];
+        const auto cam = wope::components::resolve_primary_camera(reg);
+        const auto canvas_frame = wope::components::compute_world_canvas_frame(
+            cam.position,
+            wope::Vec2{static_cast<wope::f32>(kScreenWidth),
+                       static_cast<wope::f32>(kPlayfieldHeight)},
+            cam.zoom);
+
+        // Pass 1: Render tiles, sprites, and debug boxes 1:1 onto the shared world pixel grid.
+        renderer().set_render_target(world_canvas_);
+        renderer().clear(palette.shades[3]);
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
+
+        // Pass 2: Render the unzoomed 160x16 Game Boy HUD onto its 1:1 canvas.
+        renderer().set_render_target(hud_canvas_);
         render_gameboy_hud();
+
+        // Pass 3: Present both canvases onto the aspect-preserving 160:144 window frame.
+        renderer().set_render_target({});
+        renderer().clear(palette.shades[3]);
+        const wope::RectF frame = wope::compute_letterboxed_frame(
+            renderer().output_size(),
+            wope::Vec2{static_cast<wope::f32>(kScreenWidth),
+                       static_cast<wope::f32>(kScreenHeight)},
+            false);
+
+        const wope::f32 playfield_h = std::round(
+            frame.h * (static_cast<wope::f32>(kPlayfieldHeight) /
+                       static_cast<wope::f32>(kScreenHeight)));
+        const wope::RectF playfield_dst{frame.x, frame.y, frame.w, playfield_h};
+        const wope::RectF hud_dst{frame.x, frame.y + playfield_h, frame.w, frame.h - playfield_h};
+
+        renderer().draw_texture(world_canvas_, canvas_frame.canvas_src, playfield_dst);
+        renderer().draw_texture(
+            hud_canvas_,
+            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(kScreenWidth),
+                        static_cast<wope::f32>(kHudHeight)},
+            hud_dst);
     }
 
     void on_shutdown() override {
         scene_.on_unload();
         release_textures();
+        renderer().destroy_texture(world_canvas_);
+        renderer().destroy_texture(hud_canvas_);
+        world_canvas_ = {};
+        hud_canvas_ = {};
     }
 
 private:
@@ -545,7 +577,7 @@ private:
 
     void render_gameboy_hud() {
         const auto& palette = sandbox::get_palettes()[palette_index_];
-        const wope::f32 hud_y = static_cast<wope::f32>(kPlayfieldHeight);
+        const wope::f32 hud_y = 0.0F;
         const wope::f32 hud_w = static_cast<wope::f32>(kScreenWidth);
 
         // Classic 16px bottom HUD strip separated by a 2px dark divider.
@@ -589,7 +621,6 @@ private:
 
     wope::Scene scene_{"Koholint Overworld"};
     wope::ecs::Entity tilemap_entity_{entt::null};
-    wope::ecs::Entity camera_entity_{entt::null};
     wope::ecs::Entity player_entity_{entt::null};
     wope::ecs::Entity sword_entity_{entt::null};
     std::vector<wope::ecs::Entity> enemies_{};
@@ -597,6 +628,8 @@ private:
     std::vector<wope::ecs::Entity> hearts_{};
     wope::systems::ColliderDebugRenderSystem* debug_render_system_{nullptr};
 
+    wope::TextureHandle world_canvas_{};
+    wope::TextureHandle hud_canvas_{};
     wope::TextureHandle tileset_tex_{};
     wope::TextureHandle player_tex_{};
     wope::TextureHandle sword_tex_{};

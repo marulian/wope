@@ -30,30 +30,17 @@ RenderSystem::RenderSystem(Renderer& renderer, Vec2 viewport_size)
     : renderer_(renderer), viewport_size_(viewport_size) {}
 
 void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
-    Vec2 camera_pos{0.0F, 0.0F};
-    f32 camera_zoom = 1.0F;
-    auto cam_view = registry.view<components::CameraComponent, components::TransformComponent>();
-    for (auto entity : cam_view) {
-        const auto& cam = cam_view.get<components::CameraComponent>(entity);
-        if (cam.is_primary) {
-            const auto& tf = cam_view.get<components::TransformComponent>(entity);
-            camera_pos.x = tf.position.x;
-            camera_pos.y = tf.position.y;
-            camera_zoom = std::max(0.05F, cam.zoom);
-            break;
-        }
-    }
+    const auto cam = components::resolve_primary_camera(registry);
+    const auto frame = components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
 
-    const f32 view_cx = camera_pos.x + viewport_size_.x * 0.5F;
-    const f32 view_cy = camera_pos.y + viewport_size_.y * 0.5F;
-    const f32 visible_half_w = (viewport_size_.x * 0.5F) / camera_zoom;
-    const f32 visible_half_h = (viewport_size_.y * 0.5F) / camera_zoom;
-    const f32 visible_left = view_cx - visible_half_w;
-    const f32 visible_top = view_cy - visible_half_h;
-    const f32 visible_right = view_cx + visible_half_w;
-    const f32 visible_bottom = view_cy + visible_half_h;
+    const f32 visible_left = frame.world_origin.x;
+    const f32 visible_top = frame.world_origin.y;
+    const f32 visible_right =
+        frame.world_origin.x + std::ceil(frame.canvas_src.x + frame.visible_size.x) + 1.0F;
+    const f32 visible_bottom =
+        frame.world_origin.y + std::ceil(frame.canvas_src.y + frame.visible_size.y) + 1.0F;
 
-    // Draw visible tiles from tilemaps, culled to the zoomed playfield viewport.
+    // Draw visible tiles at 1:1 native art pixels on the shared offscreen canvas grid.
     auto map_view = registry.view<components::TilemapComponent, components::TransformComponent>();
     for (auto entity : map_view) {
         const auto& map = map_view.get<components::TilemapComponent>(entity);
@@ -87,20 +74,19 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
                     tile_sz,
                     tile_sz,
                 };
-                const RectF world_tile{
-                    tf.position.x + static_cast<f32>(tx) * tile_sz,
-                    tf.position.y + static_cast<f32>(ty) * tile_sz,
-                    tile_sz,
-                    tile_sz,
-                };
-                const RectF dst = components::project_world_to_screen(
-                    world_tile, camera_pos, viewport_size_, camera_zoom);
+                const Vec2 canvas_pos = components::snap_to_canvas_grid(
+                    Vec2{
+                        tf.position.x + static_cast<f32>(tx) * tile_sz,
+                        tf.position.y + static_cast<f32>(ty) * tile_sz,
+                    },
+                    frame.world_origin);
+                const RectF dst{canvas_pos.x, canvas_pos.y, tile_sz, tile_sz};
                 renderer_.draw_texture(map.tileset, src, dst);
             }
         }
     }
 
-    // Collect and Y-sort visible sprites.
+    // Collect and Y-sort sprites on the exact same 1:1 integer pixel grid.
     std::vector<SpriteDrawItem> items{};
     auto sprite_view = registry.view<components::SpriteComponent, components::TransformComponent>();
     items.reserve(sprite_view.size_hint());
@@ -111,14 +97,15 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
             continue;
         }
         const auto& tf = sprite_view.get<components::TransformComponent>(entity);
-        const RectF world_sprite{
-            tf.position.x - sprite.origin.x,
-            tf.position.y - sprite.origin.y,
-            sprite.size.x * tf.scale.x,
-            sprite.size.y * tf.scale.y,
+        const Vec2 canvas_pos = components::snap_to_canvas_grid(
+            Vec2{tf.position.x - sprite.origin.x, tf.position.y - sprite.origin.y},
+            frame.world_origin);
+        const RectF dst{
+            canvas_pos.x,
+            canvas_pos.y,
+            std::round(sprite.size.x * tf.scale.x),
+            std::round(sprite.size.y * tf.scale.y),
         };
-        const RectF dst = components::project_world_to_screen(
-            world_sprite, camera_pos, viewport_size_, camera_zoom);
 
         items.push_back(SpriteDrawItem{
             .sort_layer = sprite.sort_layer,

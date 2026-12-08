@@ -66,6 +66,7 @@ struct ScreenCameraComponent {
     wope::f32 transition_timer{0.0F};
     wope::f32 transition_duration{0.35F};
     wope::f32 target_zoom{1.0F};
+    wope::f32 scroll_accum{0.0F};
 };
 
 }  // namespace sandbox

@@ -61,7 +61,12 @@ private:
 
 class ScreenCameraSystem final : public wope::ecs::ISystem {
 public:
+    explicit ScreenCameraSystem(const wope::Input& input);
+
     void update(entt::registry& registry, wope::f32 dt) override;
+
+private:
+    const wope::Input& input_;
 };
 
 }  // namespace sandbox

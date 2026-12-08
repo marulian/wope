@@ -5,9 +5,12 @@
  * @brief Strongly typed opaque resource handles and 2D rendering primitives.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "wope/core/types.hpp"
+#include "wope/math/math.hpp"
 
 namespace wope {
 
@@ -50,6 +53,31 @@ enum class FlipMode : u8 {
     Horizontal = 1,
     Vertical = 2
 };
+
+enum class ScaleMode : u8 {
+    Nearest = 0,
+    PixelArt = 1
+};
+
+/// Computes an aspect-preserving destination rectangle inside output_size for reference_size.
+[[nodiscard]] inline RectF compute_letterboxed_frame(Vec2 output_size, Vec2 reference_size,
+                                                     bool integer_scale = false) noexcept {
+    if (output_size.x <= 0.0F || output_size.y <= 0.0F || reference_size.x <= 0.0F ||
+        reference_size.y <= 0.0F) {
+        return RectF{};
+    }
+
+    f32 scale = std::min(output_size.x / reference_size.x, output_size.y / reference_size.y);
+    if (integer_scale && scale >= 1.0F) {
+        scale = std::floor(scale);
+    }
+
+    const f32 w = std::round(reference_size.x * scale);
+    const f32 h = std::round(reference_size.y * scale);
+    const f32 x = std::floor((output_size.x - w) * 0.5F);
+    const f32 y = std::floor((output_size.y - h) * 0.5F);
+    return RectF{x, y, w, h};
+}
 
 /// WOPE enforces cutout-only transparency (no semi-transparent alpha blending).
 enum class TextureAlphaMode : u8 {
