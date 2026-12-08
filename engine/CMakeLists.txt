@@ -1,0 +1,37 @@
+add_library(wope_engine STATIC
+    src/core/application.cpp
+    src/core/log.cpp
+    src/ecs/world.cpp
+    src/ecs/systems/collider_debug_render_system.cpp
+    src/ecs/systems/collision_system.cpp
+    src/ecs/systems/render_system.cpp
+    src/ecs/systems/sprite_animation_system.cpp
+    src/ecs/systems/transform_system.cpp
+    src/platform/window.cpp
+    src/platform/input.cpp
+    src/renderer/renderer.cpp
+    src/audio/audio_device.cpp
+    src/scene/scene.cpp
+)
+
+add_library(wope::engine ALIAS wope_engine)
+
+target_include_directories(wope_engine
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(wope_engine
+    PUBLIC
+        EnTT::EnTT
+    PRIVATE
+        SDL3::SDL3
+        wope_project_options
+)
+
+target_compile_features(wope_engine
+    PUBLIC
+        cxx_std_20
+)

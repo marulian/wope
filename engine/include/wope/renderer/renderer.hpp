@@ -1,0 +1,54 @@
+#pragma once
+
+/**
+ * @file renderer.hpp
+ * @brief 2D pixel-art renderer boundary encapsulating SDL3's SDL_Renderer.
+ */
+
+#include <memory>
+
+#include "wope/core/types.hpp"
+#include "wope/renderer/render_types.hpp"
+
+namespace wope {
+
+class Window;
+
+struct RendererConfig {
+    bool vsync{true};
+    bool debug_mode{false};
+    u32 logical_width{0};
+    u32 logical_height{0};
+    bool integer_scale{true};
+    Color clear_color{8, 24, 32, 255};
+};
+
+class Renderer : NonCopyable {
+public:
+    explicit Renderer(RendererConfig config = {});
+    ~Renderer();
+
+    bool initialize(Window& window);
+    void shutdown();
+
+    void set_clear_color(Color color) noexcept;
+    void begin_frame();
+    void end_frame();
+
+    [[nodiscard]] TextureHandle create_texture_rgba(
+        u32 width, u32 height, const u8* rgba_pixels,
+        TextureAlphaMode alpha_mode = TextureAlphaMode::Cutout);
+    void destroy_texture(TextureHandle handle);
+
+    void draw_texture(TextureHandle texture, const RectF& src, const RectF& dst,
+                      FlipMode flip = FlipMode::None);
+    void draw_rect_filled(const RectF& rect, Color color);
+    void draw_rect_outline(const RectF& rect, Color color);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_{};
+    RendererConfig config_{};
+};
+
+}  // namespace wope

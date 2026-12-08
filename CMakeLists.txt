@@ -1,0 +1,38 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(WOPE
+    VERSION 0.1.0
+    DESCRIPTION "WOPE ECS-first C/C++ Game Engine powered by SDL3 and EnTT"
+    LANGUAGES C CXX
+)
+
+# Enforce C17 and C++20 (C++20 is required by EnTT v4.0.0)
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Project options
+option(WOPE_BUILD_SANDBOX "Build the WOPE sandbox application" ON)
+option(WOPE_BUILD_TESTS "Build WOPE unit and smoke tests" ON)
+option(WOPE_ENABLE_WARNINGS "Enable strict compiler warnings on WOPE targets" ON)
+option(WOPE_FETCH_DEPS "Fetch missing dependencies via FetchContent if not found" ON)
+
+include(cmake/CompilerWarnings.cmake)
+include(cmake/Dependencies.cmake)
+
+add_subdirectory(engine)
+
+if(WOPE_BUILD_SANDBOX)
+    add_subdirectory(apps/sandbox)
+endif()
+
+if(WOPE_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

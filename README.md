@@ -1,0 +1,82 @@
+# WOPE
+
+An ECS-first C/C++20 game engine boilerplate built on **SDL3** and **EnTT**.
+
+> **Status:** Project structure and minimal boilerplate templates only — engine runtime subsystems are stubbed for upcoming implementation phases.
+
+## Directory Layout
+
+```text
+WOPE/
+├── CMakeLists.txt              # Root build configuration (C17 / C++20)
+├── CMakePresets.json           # Configure & build presets (debug, release, ninja-*)
+├── cmake/
+│   ├── CompilerWarnings.cmake  # Project-wide compiler warning options
+│   └── Dependencies.cmake      # find_package + FetchContent for SDL3 & EnTT
+├── engine/
+│   ├── CMakeLists.txt          # wope_engine (wope::engine) static library
+│   ├── include/wope/           # Public engine headers (no SDL3 leaks)
+│   │   ├── wope.hpp            # Umbrella include for game/app code
+│   │   ├── core/               # Types, assert, log, time, events, Application
+│   │   ├── ecs/                # World, ISystem, components/, systems/
+│   │   ├── math/               # Math POD placeholders
+│   │   ├── platform/           # Window & Input boundaries
+│   │   ├── renderer/           # Render handles & Renderer boundary
+│   │   ├── resources/          # ResourceManager boundary
+│   │   ├── audio/              # AudioDevice boundary
+│   │   └── scene/              # Scene container owning an ECS World
+│   └── src/                    # Stub implementations (SDL3 stays private here)
+├── apps/
+│   └── sandbox/                # wope_sandbox sample application
+├── tests/                      # CTest smoke test (wope_smoke_test)
+├── assets/                     # Shaders, textures, audio, fonts, scenes, configs
+├── third_party/                # Dependency policy & vendoring notes
+├── scripts/                    # Future build/tooling scripts
+└── docs/
+    └── architecture.md         # Module boundaries, ECS conventions, roadmap
+```
+
+## Prerequisites
+
+- **CMake** `>= 3.24`
+- **C++20** & **C17** compatible compiler (MSVC, Clang, or GCC; C++20 is required by EnTT v4.0.0)
+- **Git** (if using `FetchContent` with `WOPE_FETCH_DEPS=ON`) or pre-installed `SDL3` and `EnTT` (e.g., via `vcpkg`)
+
+## Building
+
+### Using global `vcpkg` dependencies (`sdl3` + `entt`)
+
+Ensure `VCPKG_ROOT` points to your `vcpkg` directory. For Ninja + MSVC builds in PowerShell, load the Visual Studio compiler environment first:
+
+```powershell
+. .\scripts\dev-env.ps1
+
+# Configure & build with Ninja + vcpkg
+cmake --preset vcpkg-ninja-debug
+cmake --build --preset vcpkg-ninja-debug
+
+# Or use the default Visual Studio generator (no dev-env.ps1 required)
+cmake --preset vcpkg-debug
+cmake --build --preset vcpkg-debug
+
+# Run tests
+ctest --test-dir build/vcpkg-ninja-debug --output-on-failure
+```
+
+### Using CMake `FetchContent` (no `vcpkg` required)
+
+```bash
+# Configure (default generator, e.g. Visual Studio on Windows)
+cmake --preset debug
+
+# Or configure with Ninja (run . .\scripts\dev-env.ps1 first on Windows)
+cmake --preset ninja-debug
+
+# Build
+cmake --build --preset debug
+
+# Run tests
+ctest --test-dir build/debug --output-on-failure
+```
+
+See [docs/architecture.md](docs/architecture.md) for architecture rules and the phased implementation roadmap.
