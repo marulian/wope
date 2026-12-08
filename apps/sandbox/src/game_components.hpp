@@ -60,8 +60,9 @@ struct WindComponent {
 };
 
 struct CloudComponent {
+    wope::u32 variant{0U};
     wope::f32 speed_multiplier{1.0F};
-    wope::RectF wrap_bounds{-96.0F, -96.0F, 512.0F, 448.0F};
+    wope::RectF wrap_bounds{-304.0F, -224.0F, 928.0F, 704.0F};
 };
 
 struct ScreenCameraComponent {

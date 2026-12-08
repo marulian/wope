@@ -49,11 +49,12 @@ inline constexpr wope::u32 kEnemySheetHeight = kTileSize;
 
 inline constexpr wope::u32 kHeartSize = 8U;
 
-inline constexpr wope::u32 kCloudWidth = 32U;
-inline constexpr wope::u32 kCloudHeight = 16U;
+inline constexpr wope::u32 kCloudWidth = 64U;
+inline constexpr wope::u32 kCloudHeight = 32U;
 inline constexpr wope::u32 kCloudSheetCols = 2U;
+inline constexpr wope::u32 kCloudDitherLevels = 8U;
 inline constexpr wope::u32 kCloudSheetWidth = kCloudWidth * kCloudSheetCols;
-inline constexpr wope::u32 kCloudSheetHeight = kCloudHeight;
+inline constexpr wope::u32 kCloudSheetHeight = kCloudHeight * kCloudDitherLevels;
 
 [[nodiscard]] const std::array<GbPalette, 3>& get_palettes() noexcept;
 [[nodiscard]] std::vector<wope::u8> build_tileset_rgba(const GbPalette& palette);

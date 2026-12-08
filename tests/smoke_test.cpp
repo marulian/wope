@@ -319,11 +319,18 @@ int main() {
         return 23;
     }
 
-    // 8. Zoom-gated visibility (cloud layer) and 0.25x zoom fit inside the 642x514 world canvas
-    const wope::components::ZoomVisibilityComponent cloud_vis{.min_zoom = 0.0F, .max_zoom = 0.6F};
-    if (!cloud_vis.is_visible_at(0.25F) || !cloud_vis.is_visible_at(0.5F) ||
-        cloud_vis.is_visible_at(0.75F) || cloud_vis.is_visible_at(1.0F)) {
+    // 8. Zoom-gated visibility with fade_margin (cloud layer) and 0.25x zoom fit
+    const wope::components::ZoomVisibilityComponent cloud_vis{
+        .min_zoom = 0.0F, .max_zoom = 0.50F, .fade_margin = 0.20F};
+    if (!cloud_vis.is_visible_at(0.25F) || !cloud_vis.is_visible_at(0.50F) ||
+        !cloud_vis.is_visible_at(0.60F) || cloud_vis.is_visible_at(0.75F) ||
+        cloud_vis.is_visible_at(1.0F)) {
         return 24;
+    }
+    if (cloud_vis.visibility_factor(0.25F) != 1.0F || cloud_vis.visibility_factor(0.50F) != 1.0F ||
+        std::abs(cloud_vis.visibility_factor(0.60F) - 0.50F) > 0.001F ||
+        cloud_vis.visibility_factor(0.75F) != 0.0F || cloud_vis.visibility_factor(1.0F) != 0.0F) {
+        return 26;
     }
     const auto f_far = wope::components::compute_world_canvas_frame(cam_pos, viewport, 0.25F);
     if ((f_far.canvas_src.x + f_far.canvas_src.w) > 642.0F ||
