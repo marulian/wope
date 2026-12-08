@@ -1,4 +1,4 @@
-#!/usr/bin/env sh
+#!/bin/sh
 # WOPE pre-commit guardrail:
 # 1. Blocks direct non-merge commits to protected branches (master, dev).
 # 2. Blocks staged build artifacts, worktree folders, and common secret files/tokens.

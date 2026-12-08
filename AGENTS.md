@@ -15,7 +15,7 @@ These rules apply to all agents and contributors working in the `WOPE` repositor
 - **Safety**:
   - Never push (`git push`) or force-push unless explicitly instructed by the user.
   - Never commit secrets, API keys, `.env` files, private keys, `.worktrees/`, or `build/` artifacts.
-- **Git hooks**: Ensure repo hooks are active via `git config core.hooksPath scripts/git-hooks`.
+- **Git hooks**: Ensure repo hooks are active via `.\scripts\install-hooks.ps1` (tracked hook source: `scripts/git-hooks/pre-commit`).
 
 ## 2. Multi-Agent Parallel Work Protocol
 

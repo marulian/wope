@@ -83,10 +83,10 @@ ctest --test-dir build/debug --output-on-failure
 
 WOPE uses a `master` ← `dev` ← `feat/*` branching model documented in [AGENTS.md](AGENTS.md) and `.agents/skills/`.
 
-Enable the tracked Git `pre-commit` hook once per clone:
+Install the tracked Git `pre-commit` hook (`scripts/git-hooks/pre-commit`) once per clone:
 
 ```powershell
-git config core.hooksPath scripts/git-hooks
+.\scripts\install-hooks.ps1
 ```
 
 See [docs/architecture.md](docs/architecture.md) for architecture rules and the phased implementation roadmap.
