@@ -12,9 +12,9 @@ Follow this runbook to keep `master` release-ready and `dev` continuously green.
 ## 1. Prepare a Task Branch
 
 1. Ensure the working tree is clean (`git status --short`).
-2. Confirm repository hooks are enabled:
+2. Confirm repository hooks are installed (tracked source in `scripts/git-hooks/pre-commit`):
    ```powershell
-   git config core.hooksPath scripts/git-hooks
+   .\scripts\install-hooks.ps1
    ```
 3. Sync/switch to `dev` and branch off it:
    ```powershell
