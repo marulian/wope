@@ -6,7 +6,10 @@
         . .\scripts\dev-env.ps1
 #>
 
+$prevErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
+
+try {
 
 # Preserve user-configured VCPKG_ROOT (vcvars64.bat sets VCPKG_ROOT to VS's read-only VC\vcpkg).
 $userVcpkgRoot = [Environment]::GetEnvironmentVariable('VCPKG_ROOT', 'User')
@@ -80,11 +83,15 @@ if (Get-Command ninja -ErrorAction SilentlyContinue) {
     Write-Host "  ninja : $(ninja --version)"
 }
 if (Get-Command cl -ErrorAction SilentlyContinue) {
-    Write-Host "  cl    : $((cl 2>&1 | Select-Object -First 1))"
+    $clVersion = cmd.exe /c "cl 2>&1" | Select-Object -First 1
+    Write-Host "  cl    : $clVersion"
 }
 if (Get-Command clang -ErrorAction SilentlyContinue) {
     Write-Host "  clang : $((clang --version | Select-Object -First 1))"
 }
 if (Get-Command vcpkg -ErrorAction SilentlyContinue) {
     Write-Host "  vcpkg : $((vcpkg --version | Select-Object -First 1)) (VCPKG_ROOT=$env:VCPKG_ROOT)"
+}
+} finally {
+    $ErrorActionPreference = $prevErrorActionPreference
 }
