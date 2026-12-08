@@ -1,7 +1,8 @@
-# Build artifacts
+# Build artifacts & multi-agent worktrees
 build/
 out/
 .cache/
+.worktrees/
 compile_commands.json
 vcpkg_installed/
 
