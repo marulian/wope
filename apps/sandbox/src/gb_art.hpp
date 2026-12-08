@@ -49,6 +49,12 @@ inline constexpr wope::u32 kEnemySheetHeight = kTileSize;
 
 inline constexpr wope::u32 kHeartSize = 8U;
 
+inline constexpr wope::u32 kCloudWidth = 32U;
+inline constexpr wope::u32 kCloudHeight = 16U;
+inline constexpr wope::u32 kCloudSheetCols = 2U;
+inline constexpr wope::u32 kCloudSheetWidth = kCloudWidth * kCloudSheetCols;
+inline constexpr wope::u32 kCloudSheetHeight = kCloudHeight;
+
 [[nodiscard]] const std::array<GbPalette, 3>& get_palettes() noexcept;
 [[nodiscard]] std::vector<wope::u8> build_tileset_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_player_sheet_rgba(const GbPalette& palette);
@@ -58,5 +64,6 @@ inline constexpr wope::u32 kHeartSize = 8U;
 [[nodiscard]] std::vector<wope::u8> build_heart_icon_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_heart_empty_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_mini_sword_rgba(const GbPalette& palette);
+[[nodiscard]] std::vector<wope::u8> build_cloud_sheet_rgba(const GbPalette& palette);
 
 }  // namespace sandbox

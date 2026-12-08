@@ -96,6 +96,10 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         if (!sprite.visible || !sprite.texture.valid()) {
             continue;
         }
+        if (const auto* zoom_vis = registry.try_get<components::ZoomVisibilityComponent>(entity);
+            zoom_vis != nullptr && !zoom_vis->is_visible_at(cam.zoom)) {
+            continue;
+        }
         const auto& tf = sprite_view.get<components::TransformComponent>(entity);
         const Vec2 canvas_pos = components::snap_to_canvas_grid(
             Vec2{tf.position.x - sprite.origin.x, tf.position.y - sprite.origin.y},

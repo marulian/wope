@@ -319,5 +319,17 @@ int main() {
         return 23;
     }
 
+    // 8. Zoom-gated visibility (cloud layer) and 0.25x zoom fit inside the 642x514 world canvas
+    const wope::components::ZoomVisibilityComponent cloud_vis{.min_zoom = 0.0F, .max_zoom = 0.6F};
+    if (!cloud_vis.is_visible_at(0.25F) || !cloud_vis.is_visible_at(0.5F) ||
+        cloud_vis.is_visible_at(0.75F) || cloud_vis.is_visible_at(1.0F)) {
+        return 24;
+    }
+    const auto f_far = wope::components::compute_world_canvas_frame(cam_pos, viewport, 0.25F);
+    if ((f_far.canvas_src.x + f_far.canvas_src.w) > 642.0F ||
+        (f_far.canvas_src.y + f_far.canvas_src.h) > 514.0F) {
+        return 25;
+    }
+
     return 0;
 }

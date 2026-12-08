@@ -59,6 +59,11 @@ private:
     wope::EventBus& events_;
 };
 
+class CloudWindSystem final : public wope::ecs::ISystem {
+public:
+    void update(entt::registry& registry, wope::f32 dt) override;
+};
+
 class ScreenCameraSystem final : public wope::ecs::ISystem {
 public:
     explicit ScreenCameraSystem(const wope::Input& input);
