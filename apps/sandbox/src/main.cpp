@@ -273,20 +273,24 @@ protected:
         reg.emplace<sandbox::WindComponent>(
             wind_entity, sandbox::WindComponent{.direction = {1.0F, 0.25F}, .speed = 16.0F});
 
-        constexpr std::array<std::array<wope::f32, 4>, 10> kClouds = {{
-            {-60.0F, -40.0F, 0.0F, 1.0F},
-            {40.0F, 20.0F, 1.0F, 0.8F},
-            {150.0F, -70.0F, 0.0F, 1.2F},
-            {260.0F, 10.0F, 1.0F, 0.9F},
-            {-30.0F, 120.0F, 1.0F, 1.1F},
-            {90.0F, 170.0F, 0.0F, 0.7F},
-            {210.0F, 130.0F, 0.0F, 1.0F},
-            {320.0F, 90.0F, 1.0F, 1.3F},
-            {10.0F, 260.0F, 0.0F, 0.9F},
-            {230.0F, 250.0F, 1.0F, 1.1F},
+        constexpr std::array<std::array<wope::f32, 6>, 14> kClouds = {{
+            {-260.0F, -180.0F, 0.0F, 1.0F, 0.52F, 0.22F},
+            {-80.0F, -140.0F, 1.0F, 0.85F, 0.50F, 0.20F},
+            {120.0F, -190.0F, 0.0F, 1.15F, 0.54F, 0.24F},
+            {340.0F, -130.0F, 1.0F, 0.95F, 0.49F, 0.21F},
+            {510.0F, -170.0F, 0.0F, 1.1F, 0.53F, 0.22F},
+            {-220.0F, 20.0F, 1.0F, 1.05F, 0.51F, 0.23F},
+            {-40.0F, 40.0F, 0.0F, 0.9F, 0.54F, 0.22F},
+            {180.0F, -10.0F, 1.0F, 1.2F, 0.48F, 0.20F},
+            {420.0F, 50.0F, 0.0F, 0.8F, 0.52F, 0.21F},
+            {-150.0F, 210.0F, 0.0F, 1.15F, 0.50F, 0.23F},
+            {60.0F, 240.0F, 1.0F, 0.75F, 0.53F, 0.22F},
+            {260.0F, 190.0F, 0.0F, 1.0F, 0.49F, 0.24F},
+            {480.0F, 260.0F, 1.0F, 1.25F, 0.51F, 0.20F},
+            {150.0F, 390.0F, 0.0F, 0.95F, 0.54F, 0.22F},
         }};
         for (const auto& c : kClouds) {
-            spawn_cloud(c[0], c[1], static_cast<wope::u32>(c[2]), c[3]);
+            spawn_cloud(c[0], c[1], static_cast<wope::u32>(c[2]), c[3], c[4], c[5]);
         }
 
         // Register ECS systems in execution phases.
@@ -506,7 +510,8 @@ private:
         reg.emplace<sandbox::HeartPickupComponent>(heart, sandbox::HeartPickupComponent{1});
     }
 
-    void spawn_cloud(wope::f32 x, wope::f32 y, wope::u32 variant, wope::f32 speed_mult) {
+    void spawn_cloud(wope::f32 x, wope::f32 y, wope::u32 variant, wope::f32 speed_mult,
+                     wope::f32 max_zoom, wope::f32 fade_margin) {
         auto& world = scene_.world();
         auto& reg = world.registry();
         const auto cloud = world.create_entity();
@@ -526,9 +531,10 @@ private:
                        .sort_layer = 100,
                    });
         reg.emplace<wope::components::ZoomVisibilityComponent>(
-            cloud, wope::components::ZoomVisibilityComponent{.min_zoom = 0.0F, .max_zoom = 0.6F});
+            cloud, wope::components::ZoomVisibilityComponent{
+                       .min_zoom = 0.0F, .max_zoom = max_zoom, .fade_margin = fade_margin});
         reg.emplace<sandbox::CloudComponent>(
-            cloud, sandbox::CloudComponent{.speed_multiplier = speed_mult});
+            cloud, sandbox::CloudComponent{.variant = variant, .speed_multiplier = speed_mult});
     }
 
     void release_textures() {

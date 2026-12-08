@@ -5,6 +5,7 @@
 #include <entt/entity/registry.hpp>
 
 #include "game_components.hpp"
+#include "gb_art.hpp"
 #include "wope/core/events.hpp"
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/physics2d.hpp"
@@ -432,33 +433,55 @@ void CloudWindSystem::update(entt::registry& registry, wope::f32 dt) {
             wind = &wind_view.get<WindComponent>(wind_entity);
         }
     }
-    if (wind == nullptr || wind->speed == 0.0F) {
-        return;
-    }
 
-    const wope::f32 len =
-        std::sqrt(wind->direction.x * wind->direction.x + wind->direction.y * wind->direction.y);
-    if (len <= 0.0001F) {
-        return;
-    }
-    const wope::f32 dir_x = wind->direction.x / len;
-    const wope::f32 dir_y = wind->direction.y / len;
+    if (wind != nullptr && wind->speed != 0.0F) {
+        const wope::f32 len =
+            std::sqrt(wind->direction.x * wind->direction.x + wind->direction.y * wind->direction.y);
+        if (len > 0.0001F) {
+            const wope::f32 dir_x = wind->direction.x / len;
+            const wope::f32 dir_y = wind->direction.y / len;
 
-    auto cloud_view = registry.view<CloudComponent, wope::components::TransformComponent>();
-    for (auto entity : cloud_view) {
-        const auto& cloud = cloud_view.get<CloudComponent>(entity);
-        auto& tf = cloud_view.get<wope::components::TransformComponent>(entity);
+            auto cloud_view = registry.view<CloudComponent, wope::components::TransformComponent>();
+            for (auto entity : cloud_view) {
+                const auto& cloud = cloud_view.get<CloudComponent>(entity);
+                auto& tf = cloud_view.get<wope::components::TransformComponent>(entity);
 
-        const wope::f32 step = wind->speed * cloud.speed_multiplier * dt;
-        tf.position.x += dir_x * step;
-        tf.position.y += dir_y * step;
+                const wope::f32 step = wind->speed * cloud.speed_multiplier * dt;
+                tf.position.x += dir_x * step;
+                tf.position.y += dir_y * step;
 
-        const wope::RectF& b = cloud.wrap_bounds;
-        if (b.w > 0.0F) {
-            tf.position.x = b.x + std::fmod(std::fmod(tf.position.x - b.x, b.w) + b.w, b.w);
+                const wope::RectF& b = cloud.wrap_bounds;
+                if (b.w > 0.0F) {
+                    tf.position.x = b.x + std::fmod(std::fmod(tf.position.x - b.x, b.w) + b.w, b.w);
+                }
+                if (b.h > 0.0F) {
+                    tf.position.y = b.y + std::fmod(std::fmod(tf.position.y - b.y, b.h) + b.h, b.h);
+                }
+            }
         }
-        if (b.h > 0.0F) {
-            tf.position.y = b.y + std::fmod(std::fmod(tf.position.y - b.y, b.h) + b.h, b.h);
+    }
+
+    const auto cam = wope::components::resolve_primary_camera(registry);
+    auto dither_view =
+        registry.view<CloudComponent, wope::components::SpriteComponent,
+                      wope::components::ZoomVisibilityComponent>();
+    for (auto entity : dither_view) {
+        const auto& cloud = dither_view.get<CloudComponent>(entity);
+        auto& sprite = dither_view.get<wope::components::SpriteComponent>(entity);
+        const auto& zoom_vis = dither_view.get<wope::components::ZoomVisibilityComponent>(entity);
+
+        const wope::f32 raw_factor = zoom_vis.visibility_factor(cam.zoom);
+        sprite.visible = raw_factor > 0.0F;
+        if (raw_factor > 0.0F) {
+            const wope::f32 eased = raw_factor * raw_factor * (3.0F - 2.0F * raw_factor);
+            const wope::u32 level = std::clamp(
+                static_cast<wope::u32>(std::ceil(eased * static_cast<wope::f32>(kCloudDitherLevels))),
+                1U, kCloudDitherLevels);
+            const wope::u32 row = level - 1U;
+            sprite.source_rect = {static_cast<wope::f32>(cloud.variant * kCloudWidth),
+                                  static_cast<wope::f32>(row * kCloudHeight),
+                                  static_cast<wope::f32>(kCloudWidth),
+                                  static_cast<wope::f32>(kCloudHeight)};
         }
     }
 }

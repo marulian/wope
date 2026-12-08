@@ -774,14 +774,24 @@ struct CloudBlob {
     wope::f32 ry;
 };
 
-// Procedurally draws a cutout Game Boy cloud (union of ellipses, flat bottom) into one 32x16
-// cell of the sheet using 4 shades: '3' outline, '0' top highlight, '2' underside, '1' body.
+constexpr std::array<std::array<int, 4>, 4> kBayer4x4 = {{
+    {{0, 8, 2, 10}},
+    {{12, 4, 14, 6}},
+    {{3, 11, 1, 9}},
+    {{15, 7, 13, 5}},
+}};
+
+// Procedurally draws a cutout Game Boy cloud (union of ellipses, flat bottom) into one 64x32
+// cell of the sheet using 4 shades: '3' outline, '0' top highlight, '2' underside, '1' body,
+// applying a 4x4 ordered Bayer dissolve mask for dither_row in [0, kCloudDitherLevels - 1].
 template <wope::usize N>
 void blit_cloud(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x,
-                const std::array<CloudBlob, N>& blobs, const GbPalette& palette) {
+                wope::u32 dither_row, const std::array<CloudBlob, N>& blobs,
+                const GbPalette& palette) {
     constexpr int kW = static_cast<int>(kCloudWidth);
     constexpr int kH = static_cast<int>(kCloudHeight);
-    constexpr int kFlatBottomRow = 13;
+    constexpr int kFlatBottomRow = 26;
+    const int threshold = static_cast<int>((dither_row + 1U) * (16U / kCloudDitherLevels));
 
     std::array<std::array<bool, kCloudWidth>, kCloudHeight> filled{};
     for (int y = 0; y <= kFlatBottomRow; ++y) {
@@ -814,19 +824,21 @@ void blit_cloud(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x
     for (int y = 0; y < kH; ++y) {
         for (int x = 0; x < kW; ++x) {
             char ch = ' ';
-            if (is_filled(x, y)) {
+            const int bayer =
+                kBayer4x4[static_cast<wope::usize>(y & 3)][static_cast<wope::usize>(x & 3)];
+            if (is_filled(x, y) && bayer < threshold) {
                 if (is_edge(x, y)) {
                     ch = '3';
-                } else if (is_edge(x, y - 1)) {
+                } else if (is_edge(x, y - 1) || is_edge(x, y - 2)) {
                     ch = '0';
-                } else if (is_edge(x, y + 1)) {
+                } else if (is_edge(x, y + 1) || is_edge(x, y + 2)) {
                     ch = '2';
                 } else {
                     ch = '1';
                 }
             }
             plot_char(buffer, buf_w, cell_x * kCloudWidth + static_cast<wope::u32>(x),
-                      static_cast<wope::u32>(y), ch, palette);
+                      dither_row * kCloudHeight + static_cast<wope::u32>(y), ch, palette);
         }
     }
 }
@@ -834,24 +846,27 @@ void blit_cloud(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x
 }  // namespace
 
 std::vector<wope::u8> build_cloud_sheet_rgba(const GbPalette& palette) {
-    static constexpr std::array<CloudBlob, 4> kLargeCloud = {{
-        {8.0F, 10.0F, 7.0F, 4.0F},
-        {16.0F, 7.0F, 8.0F, 6.0F},
-        {24.0F, 10.0F, 7.0F, 4.0F},
-        {16.0F, 11.0F, 12.0F, 3.0F},
+    static constexpr std::array<CloudBlob, 5> kLargeCloud = {{
+        {14.0F, 19.0F, 12.0F, 8.0F},
+        {27.0F, 13.0F, 14.0F, 10.0F},
+        {40.0F, 14.0F, 12.0F, 9.0F},
+        {50.0F, 20.0F, 11.0F, 7.0F},
+        {32.0F, 21.0F, 24.0F, 6.0F},
     }};
     static constexpr std::array<CloudBlob, 4> kSmallCloud = {{
-        {9.0F, 10.0F, 5.0F, 3.0F},
-        {16.0F, 8.0F, 6.0F, 5.0F},
-        {22.0F, 10.0F, 5.0F, 3.0F},
-        {16.0F, 11.0F, 9.0F, 2.0F},
+        {18.0F, 19.0F, 10.0F, 7.0F},
+        {32.0F, 14.0F, 13.0F, 10.0F},
+        {45.0F, 19.0F, 10.0F, 7.0F},
+        {32.0F, 21.0F, 18.0F, 5.0F},
     }};
 
     std::vector<wope::u8> pixels(static_cast<wope::usize>(kCloudSheetWidth) *
                                      static_cast<wope::usize>(kCloudSheetHeight) * 4U,
                                  0U);
-    blit_cloud(pixels, kCloudSheetWidth, 0U, kLargeCloud, palette);
-    blit_cloud(pixels, kCloudSheetWidth, 1U, kSmallCloud, palette);
+    for (wope::u32 row = 0U; row < kCloudDitherLevels; ++row) {
+        blit_cloud(pixels, kCloudSheetWidth, 0U, row, kLargeCloud, palette);
+        blit_cloud(pixels, kCloudSheetWidth, 1U, row, kSmallCloud, palette);
+    }
     return pixels;
 }
 
