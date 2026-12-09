@@ -79,6 +79,22 @@ cmake --build --preset debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
+### Building for Web (Emscripten)
+
+Install and activate [Emscripten (`emsdk`)](https://emscripten.org/docs/getting_started/downloads.html) so `EMSDK` is set in your shell:
+
+```powershell
+# Activate emsdk in your PowerShell session (adjust path to your emsdk install)
+.\emsdk_env.ps1
+
+# Configure & build WebAssembly + HTML shell
+cmake --preset web-release
+cmake --build --preset web-release
+
+# Serve locally and open http://localhost:8080/wope_sandbox.html
+python -m http.server --directory build/web-release/apps/sandbox 8080
+```
+
 ## Workflow & Git Hooks
 
 WOPE uses a `master` ← `dev` ← `feat/*` branching model documented in [AGENTS.md](AGENTS.md) and `.agents/skills/`.

@@ -98,6 +98,35 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "web-base",
+      "hidden": true,
+      "inherits": "default",
+      "generator": "Ninja",
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "WOPE_FETCH_DEPS": "ON",
+        "WOPE_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "web-debug",
+      "displayName": "Web Debug (Emscripten)",
+      "description": "Emscripten WebAssembly Debug build",
+      "inherits": "web-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "web-release",
+      "displayName": "Web Release (Emscripten)",
+      "description": "Emscripten WebAssembly Release build",
+      "inherits": "web-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -136,6 +165,14 @@
     {
       "name": "vcpkg-ninja-release",
       "configurePreset": "vcpkg-ninja-release"
+    },
+    {
+      "name": "web-debug",
+      "configurePreset": "web-debug"
+    },
+    {
+      "name": "web-release",
+      "configurePreset": "web-release"
     }
   ]
 }
