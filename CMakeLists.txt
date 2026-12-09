@@ -9,7 +9,12 @@ project(WOPE
 # Enforce C17 and C++20 (C++20 is required by EnTT v4.0.0)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_C_EXTENSIONS OFF)
+if(EMSCRIPTEN)
+    # Emscripten EM_ASM macros used by SDL3 require GNU C extensions (-std=gnu17).
+    set(CMAKE_C_EXTENSIONS ON)
+else()
+    set(CMAKE_C_EXTENSIONS OFF)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
