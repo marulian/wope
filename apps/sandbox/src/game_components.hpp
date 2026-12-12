@@ -40,6 +40,7 @@ struct DamageFeedbackComponent {
     wope::f32 invuln_duration{1.0F};
     wope::f32 knockback_timer{0.0F};
     wope::Vec2 knockback_velocity{0.0F, 0.0F};
+    wope::f32 knockback_scale{1.0F};
     wope::f32 blink_timer{0.0F};
 };
 

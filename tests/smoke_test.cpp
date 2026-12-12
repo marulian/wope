@@ -338,5 +338,56 @@ int main() {
         return 25;
     }
 
+    // 9. Multi-tile (2x2 = 32x32) enemy wall collision
+    wope::ecs::World big_world{};
+    wope::EventBus big_events{};
+    TestEventRecorder big_recorder{};
+    big_events.dispatcher().sink<wope::WallHitEvent>().connect<&TestEventRecorder::on_wall_hit>(
+        big_recorder);
+    big_world.add_system<wope::systems::CollisionSystem>(wope::ecs::SystemPhase::Update,
+                                                         big_events);
+
+    const auto big_map = big_world.create_entity();
+    big_world.registry().emplace<wope::components::TransformComponent>(big_map);
+    big_world.registry().emplace<wope::components::TilemapComponent>(
+        big_map, wope::components::TilemapComponent{
+                     .width = 4U,
+                     .height = 3U,
+                     .tile_size = 16U,
+                     .tiles =
+                         {
+                             0, 0, 0, 1,
+                             0, 0, 0, 1,
+                             0, 0, 0, 1,
+                         },
+                     .solid_tiles = {0U, 1U},
+                 });
+
+    const auto big_enemy = big_world.create_entity();
+    big_world.registry().emplace<wope::components::TransformComponent>(
+        big_enemy, wope::components::TransformComponent{.position = {0.0F, 0.0F, 0.0F}});
+    big_world.registry().emplace<wope::components::VelocityComponent>(
+        big_enemy, wope::components::VelocityComponent{.velocity = {16.0F, 0.0F}});
+    big_world.registry().emplace<wope::components::WallColliderComponent>(
+        big_enemy, wope::components::WallColliderComponent{
+                       .bounds = {.offset = {4.0F, 14.0F}, .size = {24.0F, 15.0F}},
+                       .corner_nudge = false,
+                       .active = true,
+                   });
+
+    big_world.run_phase(wope::ecs::SystemPhase::Update, 0.5F);
+    big_events.flush();
+    const auto& big_tf = big_world.registry().get<wope::components::TransformComponent>(big_enemy);
+    if (std::abs(big_tf.position.x - 8.0F) > 0.001F || !big_recorder.wall_hits.empty()) {
+        return 27;
+    }
+
+    big_world.run_phase(wope::ecs::SystemPhase::Update, 1.0F);
+    big_events.flush();
+    if (std::abs(big_tf.position.x - 8.0F) > 0.001F || big_recorder.wall_hits.size() != 1U ||
+        !big_recorder.wall_hits[0].hit_x) {
+        return 28;
+    }
+
     return 0;
 }

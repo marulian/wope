@@ -255,13 +255,18 @@ protected:
                            });
 
         // Spawn patrolling Slime enemies across rooms (all clear of player spawn at 64, 64).
-        spawn_slime(112.0F, 64.0F, sandbox::FacingDirection::Left);   // Village Square east
+        spawn_slime(80.0F, 96.0F, sandbox::FacingDirection::Right);   // Village Square south-east
         spawn_slime(208.0F, 80.0F, sandbox::FacingDirection::Right);  // Lakeside Pond
-        spawn_slime(96.0F, 176.0F, sandbox::FacingDirection::Up);     // Forest Clearing
+        spawn_slime(112.0F, 192.0F, sandbox::FacingDirection::Up);    // Forest Clearing south-east
+
+        // Spawn bigger 4-tile (2x2 = 32x32) Giant Slime mini-bosses.
+        spawn_big_slime(112.0F, 64.0F, sandbox::FacingDirection::Right);  // Village Square east
+        spawn_big_slime(80.0F, 160.0F, sandbox::FacingDirection::Down);   // Forest Clearing center
+        spawn_big_slime(224.0F, 144.0F, sandbox::FacingDirection::Down);  // Stone Shrine courtyard
 
         // Spawn Floor Spikes hazards (Hitbox only, no WallCollider, so player can step onto them).
         spawn_spikes(32.0F, 80.0F);   // Village Square south-west grass
-        spawn_spikes(240.0F, 176.0F); // Stone Shrine
+        spawn_spikes(272.0F, 192.0F); // Stone Shrine south-east
 
         // Spawn Heart pickups (TriggerCollider only).
         spawn_heart(192.0F, 48.0F);   // Lakeside path
@@ -456,6 +461,73 @@ private:
             enemy, sandbox::DamageFeedbackComponent{.invuln_duration = 0.25F});
     }
 
+    void spawn_big_slime(wope::f32 x, wope::f32 y, sandbox::FacingDirection initial_dir) {
+        auto& world = scene_.world();
+        auto& reg = world.registry();
+        const auto enemy = world.create_entity();
+        big_enemies_.push_back(enemy);
+
+        reg.emplace<wope::components::TagComponent>(enemy, "GiantSlime");
+        reg.emplace<wope::components::TransformComponent>(
+            enemy, wope::components::TransformComponent{.position = {x, y, 0.0F}});
+        reg.emplace<wope::components::VelocityComponent>(enemy);
+        reg.emplace<wope::components::WallColliderComponent>(
+            enemy, wope::components::WallColliderComponent{
+                       .bounds = {.offset = {4.0F, 14.0F}, .size = {24.0F, 15.0F}},
+                       .corner_nudge = false,
+                       .active = true,
+                   });
+        reg.emplace<wope::components::HurtboxComponent>(
+            enemy, wope::components::HurtboxComponent{
+                       .bounds = {.offset = {3.0F, 6.0F}, .size = {26.0F, 23.0F}},
+                       .layer = wope::collision_layer::kEnemy,
+                       .mask = wope::collision_layer::kPlayerAttack,
+                       .active = true,
+                   });
+        reg.emplace<wope::components::HitboxComponent>(
+            enemy, wope::components::HitboxComponent{
+                       .bounds = {.offset = {5.0F, 10.0F}, .size = {22.0F, 18.0F}},
+                       .layer = wope::collision_layer::kEnemyAttack,
+                       .mask = wope::collision_layer::kPlayer,
+                       .damage = 1,
+                       .knockback = 155.0F,
+                       .owner = enemy,
+                       .active = true,
+                   });
+        reg.emplace<wope::components::SpriteComponent>(
+            enemy, wope::components::SpriteComponent{
+                       .texture = big_enemy_tex_,
+                       .source_rect = {0.0F, 0.0F, 32.0F, 32.0F},
+                       .size = {32.0F, 32.0F},
+                       .sort_layer = 9,
+                   });
+        reg.emplace<wope::components::SpriteAnimationComponent>(
+            enemy, wope::components::SpriteAnimationComponent{
+                       .current_frame = 0U,
+                       .frame_count = 2U,
+                       .frame_duration = 0.32F,
+                       .timer = 0.0F,
+                       .playing = true,
+                       .loop = true,
+                       .frame_width = 32,
+                       .frame_height = 32,
+                       .row = 0,
+                   });
+        reg.emplace<sandbox::EnemyAIComponent>(
+            enemy, sandbox::EnemyAIComponent{
+                       .move_speed = 18.0F,
+                       .direction = initial_dir,
+                       .turn_timer = 2.0F,
+                       .turn_interval = 2.4F,
+                   });
+        reg.emplace<sandbox::HealthComponent>(enemy, sandbox::HealthComponent{5, 5});
+        reg.emplace<sandbox::DamageFeedbackComponent>(
+            enemy, sandbox::DamageFeedbackComponent{
+                       .invuln_duration = 0.28F,
+                       .knockback_scale = 0.45F,
+                   });
+    }
+
     void spawn_spikes(wope::f32 x, wope::f32 y) {
         auto& world = scene_.world();
         auto& reg = world.registry();
@@ -542,6 +614,7 @@ private:
         renderer().destroy_texture(player_tex_);
         renderer().destroy_texture(sword_tex_);
         renderer().destroy_texture(enemy_tex_);
+        renderer().destroy_texture(big_enemy_tex_);
         renderer().destroy_texture(spikes_tex_);
         renderer().destroy_texture(heart_tex_);
         renderer().destroy_texture(heart_empty_tex_);
@@ -551,6 +624,7 @@ private:
         player_tex_ = {};
         sword_tex_ = {};
         enemy_tex_ = {};
+        big_enemy_tex_ = {};
         spikes_tex_ = {};
         heart_tex_ = {};
         heart_empty_tex_ = {};
@@ -582,6 +656,11 @@ private:
         const auto enemy_rgba = sandbox::build_enemy_sheet_rgba(palette);
         enemy_tex_ = renderer().create_texture_rgba(
             sandbox::kEnemySheetWidth, sandbox::kEnemySheetHeight, enemy_rgba.data(),
+            wope::TextureAlphaMode::Cutout);
+
+        const auto big_enemy_rgba = sandbox::build_big_enemy_sheet_rgba(palette);
+        big_enemy_tex_ = renderer().create_texture_rgba(
+            sandbox::kBigEnemySheetWidth, sandbox::kBigEnemySheetHeight, big_enemy_rgba.data(),
             wope::TextureAlphaMode::Cutout);
 
         const auto spikes_rgba = sandbox::build_spikes_rgba(palette);
@@ -622,6 +701,11 @@ private:
         for (const auto e : enemies_) {
             if (reg.valid(e)) {
                 reg.get<wope::components::SpriteComponent>(e).texture = enemy_tex_;
+            }
+        }
+        for (const auto e : big_enemies_) {
+            if (reg.valid(e)) {
+                reg.get<wope::components::SpriteComponent>(e).texture = big_enemy_tex_;
             }
         }
         for (const auto s : spikes_) {
@@ -690,6 +774,7 @@ private:
     wope::ecs::Entity player_entity_{entt::null};
     wope::ecs::Entity sword_entity_{entt::null};
     std::vector<wope::ecs::Entity> enemies_{};
+    std::vector<wope::ecs::Entity> big_enemies_{};
     std::vector<wope::ecs::Entity> spikes_{};
     std::vector<wope::ecs::Entity> hearts_{};
     std::vector<wope::ecs::Entity> clouds_{};
@@ -701,6 +786,7 @@ private:
     wope::TextureHandle player_tex_{};
     wope::TextureHandle sword_tex_{};
     wope::TextureHandle enemy_tex_{};
+    wope::TextureHandle big_enemy_tex_{};
     wope::TextureHandle spikes_tex_{};
     wope::TextureHandle heart_tex_{};
     wope::TextureHandle heart_empty_tex_{};
