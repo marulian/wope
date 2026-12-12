@@ -613,6 +613,106 @@ constexpr TileArt kSpikesArt = {
     "                ",
 };
 
+// --- 32x32 (2x2 = 4 tiles) Giant Slime Mini-Boss ---
+using BigTileArt = std::array<const char*, kBigEnemySize>;
+
+[[nodiscard]] constexpr bool is_valid_big_art(const BigTileArt& art) noexcept {
+    for (const char* row : art) {
+        wope::usize len = 0U;
+        while (row[len] != '\0') {
+            ++len;
+        }
+        if (len != kBigEnemySize) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr BigTileArt kBigSlime0 = {
+    "                                ",
+    "          33    33    33        ",
+    "          303  3003  303        ",
+    "          30133011033103        ",
+    "          31111111111113        ",
+    "          32222222222223        ",
+    "        333333333333333333      ",
+    "      3311111111111111111133    ",
+    "     311000011111111111111223   ",
+    "    31100011111111111111111223  ",
+    "   3110011111111111111111112223 ",
+    "  311001111111111111111111112223",
+    "  311011133311111111133311112223",
+    " 3111111330331111111330331111223",
+    " 3111111333331111111333331111223",
+    " 3111111133311111111133311111223",
+    " 3111111111111111111111111111223",
+    " 3111111111113333331111111111223",
+    " 3111111111132222223111111112223",
+    " 3211111111111111111111111122223",
+    " 3221111111111111111111111222223",
+    " 3222111111111111111111112222223",
+    " 3222211111111111111111122222223",
+    " 3222222222222222222222222222223",
+    "  32222222222222222222222222223 ",
+    "  33222222222222222222222222233 ",
+    "   333333333333333333333333333  ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+};
+
+constexpr BigTileArt kBigSlime1 = {
+    "                                ",
+    "                                ",
+    "                                ",
+    "          33    33    33        ",
+    "          303  3003  303        ",
+    "          30133011033103        ",
+    "          31111111111113        ",
+    "          32222222222223        ",
+    "       33333333333333333333     ",
+    "     331111111111111111111133   ",
+    "   3311000011111111111111112233 ",
+    "  311000111111111111111111112223",
+    " 3110011111111111111111111111223",
+    " 3110111333111111111333111111223",
+    "31111113303311111113303311111223",
+    "31111113333311111113333311111223",
+    "31111111333111111111333111111223",
+    "31111111111111111111111111111223",
+    "31111111111133333311111111112223",
+    "32111111111322222231111111122223",
+    "32211111111111111111111111222223",
+    "32221111111111111111111112222223",
+    "32222111111111111111111122222223",
+    "32222222222222222222222222222223",
+    " 322222222222222222222222222223 ",
+    " 332222222222222222222222222233 ",
+    "  3333333333333333333333333333  ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+};
+
+static_assert(is_valid_big_art(kBigSlime0), "kBigSlime0 rows must be 32 chars");
+static_assert(is_valid_big_art(kBigSlime1), "kBigSlime1 rows must be 32 chars");
+
+void blit_32x32(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x,
+                wope::u32 cell_y, const BigTileArt& art, const GbPalette& palette) {
+    for (wope::u32 py = 0U; py < kBigEnemySize; ++py) {
+        const char* row = art[py];
+        for (wope::u32 px = 0U; px < kBigEnemySize; ++px) {
+            plot_char(buffer, buf_w, cell_x * kBigEnemySize + px, cell_y * kBigEnemySize + py,
+                      row[px], palette);
+        }
+    }
+}
+
 }  // namespace
 
 const std::array<GbPalette, 3>& get_palettes() noexcept {
@@ -740,6 +840,20 @@ std::vector<wope::u8> build_enemy_sheet_rgba(const GbPalette& palette) {
 
     for (wope::u32 col = 0U; col < kEnemySheetCols; ++col) {
         blit_16x16(pixels, kEnemySheetWidth, col, 0U, *kEnemyFrames[col], palette);
+    }
+
+    return pixels;
+}
+
+std::vector<wope::u8> build_big_enemy_sheet_rgba(const GbPalette& palette) {
+    static constexpr std::array<const BigTileArt*, 2> kBigEnemyFrames = {&kBigSlime0, &kBigSlime1};
+
+    std::vector<wope::u8> pixels(static_cast<wope::usize>(kBigEnemySheetWidth) *
+                                     static_cast<wope::usize>(kBigEnemySheetHeight) * 4U,
+                                 0U);
+
+    for (wope::u32 col = 0U; col < kBigEnemySheetCols; ++col) {
+        blit_32x32(pixels, kBigEnemySheetWidth, col, 0U, *kBigEnemyFrames[col], palette);
     }
 
     return pixels;

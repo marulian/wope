@@ -364,9 +364,10 @@ void CombatSystem::on_hit(const wope::HitEvent& event) {
     if (auto* dmg = registry_.try_get<DamageFeedbackComponent>(event.hurtbox_entity)) {
         dmg->invuln_timer = dmg->invuln_duration;
         dmg->knockback_timer = 0.14F;
+        const wope::f32 scaled_kb = event.knockback_speed * dmg->knockback_scale;
         dmg->knockback_velocity = wope::Vec2{
-            event.knockback_dir.x * event.knockback_speed,
-            event.knockback_dir.y * event.knockback_speed,
+            event.knockback_dir.x * scaled_kb,
+            event.knockback_dir.y * scaled_kb,
         };
         dmg->blink_timer = 0.0F;
         hurtbox.active = false;
