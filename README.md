@@ -27,6 +27,7 @@ WOPE/
 │   │   └── scene/              # Scene container owning an ECS World
 │   └── src/                    # Stub implementations (SDL3 stays private here)
 ├── apps/
+│   ├── battle_city/            # wope_battle_city NES Battle City clone
 │   └── sandbox/                # wope_sandbox sample application
 ├── tests/                      # CTest smoke test (wope_smoke_test)
 ├── assets/                     # Shaders, textures, audio, fonts, scenes, configs
