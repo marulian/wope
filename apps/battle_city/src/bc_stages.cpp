@@ -1,0 +1,230 @@
+#include "bc_stages.hpp"
+
+#include <array>
+
+namespace battle_city {
+
+namespace {
+
+using StageAscii = std::array<const char*, kGridSize>;
+
+[[nodiscard]] constexpr bool is_valid_stage(const StageAscii& layout) noexcept {
+    for (const char* row : layout) {
+        wope::usize len = 0U;
+        while (row[len] != '\0') {
+            ++len;
+        }
+        if (len != kGridSize) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Stage 1: Classic Arena (brick corridors, central steel divider, forest flanks).
+constexpr StageAscii kStage1Layout = {
+    "..BB..BB....BB....BB..BB..",  // 0
+    "..BB..BB..........BB..BB..",  // 1
+    "..BB..BB..BB..BB..BB..BB..",  // 2
+    "..BB..BB..BB..BB..BB..BB..",  // 3
+    "..BB..BB..BBSSBB..BB..BB..",  // 4
+    "..........BBSSBB..........",  // 5
+    "FF..BBBB..........BBBB..FF",  // 6
+    "FF..BBBB..BB..BB..BBBB..FF",  // 7
+    "....BBBB..BB..BB..BBBB....",  // 8
+    "..........BB..BB..........",  // 9
+    "BB..SSBBBB......BBBBSS..BB",  // 10
+    "BB..SSBBBB......BBBBSS..BB",  // 11
+    "..........BB..BB..........",  // 12
+    "..BBBB....BB..BB....BBBB..",  // 13
+    "..BBBB..FF......FF..BBBB..",  // 14
+    "..BB....FF..BB..FF....BB..",  // 15
+    "..BB........BB........BB..",  // 16
+    "......BBBB..BB..BBBB......",  // 17
+    "..BB..BBBB......BBBB..BB..",  // 18
+    "..BB..BB..........BB..BB..",  // 19
+    "..BB..BB..BBBBBB..BB..BB..",  // 20
+    "..........BBBBBB..........",  // 21
+    "..BB..................BB..",  // 22
+    "..BB.......BBBB.......BB..",  // 23
+    "...........BEEB...........",  // 24
+    "...........BEEB...........",  // 25
+};
+
+// Stage 2: River Crossing (water canal, bridges, ice patches, steel pillboxes).
+constexpr StageAscii kStage2Layout = {
+    "..BB....SS......SS....BB..",  // 0
+    "..BB....SS......SS....BB..",  // 1
+    "..BB..BBBB..BB..BBBB..BB..",  // 2
+    "......BBBB..BB..BBBB......",  // 3
+    "WW..WW......II......WW..WW",  // 4
+    "WW..WW..SS..II..SS..WW..WW",  // 5
+    "WWWWWW..SSIIIIIIIS..WWWWWW",  // 6
+    "WWWWWW......II......WWWWWW",  // 7
+    "..FF....BBBB..BBBB....FF..",  // 8
+    "..FF....BBBB..BBBB....FF..",  // 9
+    "....SS..............SS....",  // 10
+    "....SS..BBBB..BBBB..SS....",  // 11
+    "BB......BBBB..BBBB......BB",  // 12
+    "BB..FF..............FF..BB",  // 13
+    "....FF..SS......SS..FF....",  // 14
+    "..BBBB..SS..BB..SS..BBBB..",  // 15
+    "..BBBB......BB......BBBB..",  // 16
+    "........BBBB..BBBB........",  // 17
+    "..SS....BBBB..BBBB....SS..",  // 18
+    "..SS..................SS..",  // 19
+    "..BBBB....BBBBBB....BBBB..",  // 20
+    "..BBBB....BBBBBB....BBBB..",  // 21
+    "..........................",  // 22
+    "...........BBBB...........",  // 23
+    "...........BEEB...........",  // 24
+    "...........BEEB...........",  // 25
+};
+
+// Stage 3: Iron Fortress (heavy steel bastions, ice courtyard, flanking forest).
+constexpr StageAscii kStage3Layout = {
+    "..SS..BB....BB....BB..SS..",  // 0
+    "..SS..BB..........BB..SS..",  // 1
+    "......SS..BBBBBB..SS......",  // 2
+    "..BB......BBBBBB......BB..",  // 3
+    "..BB..FF..SS..SS..FF..BB..",  // 4
+    "......FF..SS..SS..FF......",  // 5
+    "SS..BBBB....II....BBBB..SS",  // 6
+    "SS..BBBB..IIIIII..BBBB..SS",  // 7
+    "..........II..II..........",  // 8
+    "..WW..SS..........SS..WW..",  // 9
+    "..WW..SS..BBBBBB..SS..WW..",  // 10
+    "..........BBBBBB..........",  // 11
+    "FF..BBBB..........BBBB..FF",  // 12
+    "FF..BBBB..SS..SS..BBBB..FF",  // 13
+    "..........SS..SS..........",  // 14
+    "..BB..SS..........SS..BB..",  // 15
+    "..BB..SS..BBBBBB..SS..BB..",  // 16
+    "..........BBBBBB..........",  // 17
+    "..SS..BBBB......BBBB..SS..",  // 18
+    "..SS..BBBB......BBBB..SS..",  // 19
+    "............II............",  // 20
+    "..BBBB....IIIIII....BBBB..",  // 21
+    "..BBBB................BBBB",  // 22
+    "...........BBBB...........",  // 23
+    "...........BEEB...........",  // 24
+    "...........BEEB...........",  // 25
+};
+
+static_assert(is_valid_stage(kStage1Layout), "kStage1Layout must be 26x26");
+static_assert(is_valid_stage(kStage2Layout), "kStage2Layout must be 26x26");
+static_assert(is_valid_stage(kStage3Layout), "kStage3Layout must be 26x26");
+
+[[nodiscard]] std::vector<TankKind> build_wave(wope::u32 stage_index) {
+    std::vector<TankKind> wave{};
+    if (stage_index == 0U) {
+        wave = {
+            TankKind::Basic, TankKind::Basic, TankKind::Basic, TankKind::Fast,
+            TankKind::Basic, TankKind::Basic, TankKind::Fast,  TankKind::Power,
+            TankKind::Basic, TankKind::Fast,  TankKind::Basic, TankKind::Basic,
+        };
+    } else if (stage_index == 1U) {
+        wave = {
+            TankKind::Basic, TankKind::Fast,  TankKind::Basic, TankKind::Power,
+            TankKind::Fast,  TankKind::Basic, TankKind::Armor, TankKind::Fast,
+            TankKind::Basic, TankKind::Power, TankKind::Fast,  TankKind::Basic,
+            TankKind::Power, TankKind::Fast,  TankKind::Basic, TankKind::Armor,
+        };
+    } else {
+        wave = {
+            TankKind::Fast,  TankKind::Power, TankKind::Armor, TankKind::Fast,
+            TankKind::Power, TankKind::Armor, TankKind::Fast,  TankKind::Power,
+            TankKind::Basic, TankKind::Armor, TankKind::Fast,  TankKind::Power,
+            TankKind::Armor, TankKind::Fast,  TankKind::Power, TankKind::Armor,
+            TankKind::Fast,  TankKind::Power, TankKind::Armor, TankKind::Power,
+        };
+    }
+    return wave;
+}
+
+}  // namespace
+
+StageDefinition load_stage(wope::u32 stage_index) {
+    const wope::u32 idx = stage_index % kStageCount;
+    const StageAscii* layout = &kStage1Layout;
+    const char* name = "CLASSIC ARENA";
+    if (idx == 1U) {
+        layout = &kStage2Layout;
+        name = "RIVER CROSSING";
+    } else if (idx == 2U) {
+        layout = &kStage3Layout;
+        name = "IRON FORTRESS";
+    }
+
+    StageDefinition def{};
+    def.name = name;
+    def.tiles.reserve(static_cast<wope::usize>(kGridSize) * kGridSize);
+    def.enemy_wave = build_wave(idx);
+
+    for (wope::u32 ty = 0U; ty < kGridSize; ++ty) {
+        const char* row = (*layout)[ty];
+        for (wope::u32 tx = 0U; tx < kGridSize; ++tx) {
+            TileType tile = TileType::Empty;
+            switch (row[tx]) {
+                case 'B':
+                    tile = TileType::Brick;
+                    break;
+                case 'S':
+                    tile = TileType::Steel;
+                    break;
+                case 'W':
+                    tile = TileType::Water;
+                    break;
+                case 'I':
+                    tile = TileType::Ice;
+                    break;
+                case 'E':
+                    tile = TileType::EagleBase;
+                    break;
+                case 'F':
+                    def.forest_positions.push_back(wope::Vec2{
+                        static_cast<wope::f32>(tx * kSubTileSize),
+                        static_cast<wope::f32>(ty * kSubTileSize),
+                    });
+                    tile = TileType::Empty;
+                    break;
+                default:
+                    tile = TileType::Empty;
+                    break;
+            }
+            def.tiles.push_back(static_cast<wope::u16>(tile));
+        }
+    }
+
+    return def;
+}
+
+std::vector<wope::u8> build_battle_city_solid_flags() {
+    std::vector<wope::u8> solid(static_cast<wope::usize>(TileType::Count), 0U);
+    solid[static_cast<wope::usize>(TileType::Brick)] = 1U;
+    solid[static_cast<wope::usize>(TileType::Steel)] = 1U;
+    solid[static_cast<wope::usize>(TileType::Water)] = 1U;
+    solid[static_cast<wope::usize>(TileType::EagleBase)] = 1U;
+    return solid;
+}
+
+void set_eagle_fortress_tiles(wope::components::TilemapComponent& map, TileType wall_tile) {
+    static constexpr std::array<std::array<wope::i32, 2>, 8> kFortressCells = {{
+        {{11, 23}}, {{12, 23}}, {{13, 23}}, {{14, 23}},
+        {{11, 24}}, {{14, 24}},
+        {{11, 25}}, {{14, 25}},
+    }};
+
+    const wope::u16 raw_id = static_cast<wope::u16>(wall_tile);
+    for (const auto& cell : kFortressCells) {
+        if (map.in_bounds(cell[0], cell[1])) {
+            const wope::usize idx = static_cast<wope::usize>(cell[1]) * map.width +
+                                    static_cast<wope::usize>(cell[0]);
+            if (idx < map.tiles.size()) {
+                map.tiles[idx] = raw_id;
+            }
+        }
+    }
+}
+
+}  // namespace battle_city

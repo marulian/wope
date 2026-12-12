@@ -24,6 +24,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Project options
 option(WOPE_BUILD_SANDBOX "Build the WOPE sandbox application" ON)
+option(WOPE_BUILD_BATTLE_CITY "Build the WOPE Battle City NES clone application" ON)
 option(WOPE_BUILD_TESTS "Build WOPE unit and smoke tests" ON)
 option(WOPE_ENABLE_WARNINGS "Enable strict compiler warnings on WOPE targets" ON)
 option(WOPE_FETCH_DEPS "Fetch missing dependencies via FetchContent if not found" ON)
@@ -35,6 +36,10 @@ add_subdirectory(engine)
 
 if(WOPE_BUILD_SANDBOX)
     add_subdirectory(apps/sandbox)
+endif()
+
+if(WOPE_BUILD_BATTLE_CITY)
+    add_subdirectory(apps/battle_city)
 endif()
 
 if(WOPE_BUILD_TESTS)

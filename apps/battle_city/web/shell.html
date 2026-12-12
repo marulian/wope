@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WOPE Battle City</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #121212;
+      color: #d8d8d8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      overflow: hidden;
+    }
+    #status {
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      color: #e79c21;
+    }
+    #status.hidden {
+      display: none;
+    }
+    #canvas {
+      display: block;
+      max-width: min(96vw, 1024px);
+      max-height: 84vh;
+      border: 1px solid #333;
+      background: #000;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      outline: none;
+    }
+    #controls {
+      font-size: 12px;
+      color: #9a9a9a;
+      text-align: center;
+      padding: 0 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="status">Loading Battle City WebAssembly...</div>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  <div id="controls">
+    WASD / Arrows: Drive &middot; Space / Z: Fire &middot; P / Enter: Pause &middot; R: Restart &middot; B / F1: Debug
+  </div>
+
+  <script>
+    var statusElement = document.getElementById('status');
+    var canvasElement = document.getElementById('canvas');
+
+    canvasElement.addEventListener('pointerdown', function () {
+      canvasElement.focus();
+    });
+
+    canvasElement.addEventListener('wheel', function (e) {
+      e.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener('keydown', function (e) {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].indexOf(e.code) !== -1) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    var Module = {
+      canvas: canvasElement,
+      setStatus: function (text) {
+        if (!text) {
+          statusElement.classList.add('hidden');
+          canvasElement.focus();
+        } else {
+          statusElement.classList.remove('hidden');
+          statusElement.textContent = text;
+        }
+      },
+      monitorRunDependencies: function (left) {
+        Module.setStatus(left ? 'Loading (' + left + ' remaining)...' : '');
+      }
+    };
+    Module.setStatus('Loading Battle City WebAssembly...');
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>
