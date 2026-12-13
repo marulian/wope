@@ -1,0 +1,172 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [master, dev]
+  pull_request:
+    branches: [master, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  linux-build-test:
+    name: Linux Build & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify zero SDL3/Emscripten leaks in public headers
+        run: |
+          if grep -rnE '#include.*(SDL3|emscripten)' engine/include/wope/; then
+            echo "Forbidden SDL3/Emscripten include found in public headers!"
+            exit 1
+          fi
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libgl1-mesa-dev libasound2-dev
+
+      - name: Configure CMake (ninja-debug)
+        run: cmake --preset ninja-debug -DSDL_SHARED=OFF -DSDL_STATIC=ON
+
+      - name: Build all targets
+        run: cmake --build --preset ninja-debug
+
+      - name: Run CTest
+        run: ctest --test-dir build/ninja-debug --output-on-failure
+
+  windows-build-test:
+    name: Windows Build & Test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure CMake (ninja-debug)
+        run: cmake --preset ninja-debug -DSDL_SHARED=OFF -DSDL_STATIC=ON
+
+      - name: Build all targets
+        run: cmake --build --preset ninja-debug
+
+      - name: Run CTest
+        run: ctest --test-dir build/ninja-debug --output-on-failure
+
+  web-build-and-test:
+    name: WebAssembly Build & Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Configure CMake (web-release)
+        run: cmake --preset web-release
+
+      - name: Build WebAssembly targets
+        run: cmake --build --preset web-release
+
+      - name: Assemble GitHub Pages site bundle
+        run: |
+          rm -rf site
+          mkdir -p site/sandbox site/battle_city
+          touch site/.nojekyll
+          cp web/index.html site/index.html
+          cp build/web-release/apps/sandbox/wope_sandbox.html site/sandbox/index.html
+          cp build/web-release/apps/sandbox/wope_sandbox.js site/sandbox/
+          cp build/web-release/apps/sandbox/wope_sandbox.wasm site/sandbox/
+          cp build/web-release/apps/battle_city/wope_battle_city.html site/battle_city/index.html
+          cp build/web-release/apps/battle_city/wope_battle_city.js site/battle_city/
+          cp build/web-release/apps/battle_city/wope_battle_city.wasm site/battle_city/
+
+      - name: Setup Node.js for Playwright verification
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Verify WebAssembly apps in headless Chromium
+        run: |
+          python3 -m http.server 8080 --directory site &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          sleep 2
+          node scripts/verify-web.mjs --url=http://127.0.0.1:8080
+
+      - name: Configure GitHub Pages
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
+    needs: [linux-build-test, windows-build-test, web-build-and-test]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  remote-verify-pages:
+    name: Remote Verify Published Pages
+    if: needs.deploy-pages.outputs.page_url != ''
+    needs: [deploy-pages]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Remotely verify live GitHub Pages deployment
+        run: |
+          node scripts/verify-web.mjs \
+            --url=${{ needs.deploy-pages.outputs.page_url }} \
+            --retries=8 \
+            --retry-delay-ms=5000

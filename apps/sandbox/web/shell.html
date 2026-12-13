@@ -85,6 +85,9 @@
       },
       monitorRunDependencies: function (left) {
         Module.setStatus(left ? 'Loading (' + left + ' remaining)...' : '');
+      },
+      onRuntimeInitialized: function () {
+        Module.setStatus('');
       }
     };
     Module.setStatus('Loading WebAssembly...');
