@@ -106,4 +106,14 @@ Install the tracked Git `pre-commit` hook (`scripts/git-hooks/pre-commit`) once 
 .\scripts\install-hooks.ps1
 ```
 
+## CI/CD & GitHub Pages
+
+[ci-cd.yml](.github/workflows/ci-cd.yml) runs on pushes and PRs to `dev` and `master`:
+
+1. **Native builds & tests** on Linux (`ubuntu-latest`) and Windows (`windows-latest`), plus public header encapsulation checks.
+2. **WebAssembly build & headless Chromium smoke test** (`scripts/verify-web.mjs`) compiling `wope_sandbox` and `wope_battle_city` with Emscripten.
+3. **GitHub Pages deployment & remote verification** (on pushes to `master` or manual dispatch): publishes `web/index.html`, `./sandbox/`, and `./battle_city/` to GitHub Pages and runs Playwright against the live URL.
+
+In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (note: GitHub Pages on GitHub Free requires the repository to be public).
+
 See [docs/architecture.md](docs/architecture.md) for architecture rules and the phased implementation roadmap.
