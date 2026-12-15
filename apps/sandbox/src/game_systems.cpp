@@ -5,6 +5,7 @@
 #include <entt/entity/registry.hpp>
 
 #include "game_components.hpp"
+#include "gb_art.hpp"
 #include "wope/core/events.hpp"
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/physics2d.hpp"
@@ -363,9 +364,10 @@ void CombatSystem::on_hit(const wope::HitEvent& event) {
     if (auto* dmg = registry_.try_get<DamageFeedbackComponent>(event.hurtbox_entity)) {
         dmg->invuln_timer = dmg->invuln_duration;
         dmg->knockback_timer = 0.14F;
+        const wope::f32 scaled_kb = event.knockback_speed * dmg->knockback_scale;
         dmg->knockback_velocity = wope::Vec2{
-            event.knockback_dir.x * event.knockback_speed,
-            event.knockback_dir.y * event.knockback_speed,
+            event.knockback_dir.x * scaled_kb,
+            event.knockback_dir.y * scaled_kb,
         };
         dmg->blink_timer = 0.0F;
         hurtbox.active = false;
@@ -423,6 +425,67 @@ void CombatSystem::update(entt::registry& registry, wope::f32 dt) {
 }
 
 ScreenCameraSystem::ScreenCameraSystem(const wope::Input& input) : input_(input) {}
+
+void CloudWindSystem::update(entt::registry& registry, wope::f32 dt) {
+    const WindComponent* wind = nullptr;
+    auto wind_view = registry.view<WindComponent>();
+    for (auto wind_entity : wind_view) {
+        if (wind == nullptr) {
+            wind = &wind_view.get<WindComponent>(wind_entity);
+        }
+    }
+
+    if (wind != nullptr && wind->speed != 0.0F) {
+        const wope::f32 len =
+            std::sqrt(wind->direction.x * wind->direction.x + wind->direction.y * wind->direction.y);
+        if (len > 0.0001F) {
+            const wope::f32 dir_x = wind->direction.x / len;
+            const wope::f32 dir_y = wind->direction.y / len;
+
+            auto cloud_view = registry.view<CloudComponent, wope::components::TransformComponent>();
+            for (auto entity : cloud_view) {
+                const auto& cloud = cloud_view.get<CloudComponent>(entity);
+                auto& tf = cloud_view.get<wope::components::TransformComponent>(entity);
+
+                const wope::f32 step = wind->speed * cloud.speed_multiplier * dt;
+                tf.position.x += dir_x * step;
+                tf.position.y += dir_y * step;
+
+                const wope::RectF& b = cloud.wrap_bounds;
+                if (b.w > 0.0F) {
+                    tf.position.x = b.x + std::fmod(std::fmod(tf.position.x - b.x, b.w) + b.w, b.w);
+                }
+                if (b.h > 0.0F) {
+                    tf.position.y = b.y + std::fmod(std::fmod(tf.position.y - b.y, b.h) + b.h, b.h);
+                }
+            }
+        }
+    }
+
+    const auto cam = wope::components::resolve_primary_camera(registry);
+    auto dither_view =
+        registry.view<CloudComponent, wope::components::SpriteComponent,
+                      wope::components::ZoomVisibilityComponent>();
+    for (auto entity : dither_view) {
+        const auto& cloud = dither_view.get<CloudComponent>(entity);
+        auto& sprite = dither_view.get<wope::components::SpriteComponent>(entity);
+        const auto& zoom_vis = dither_view.get<wope::components::ZoomVisibilityComponent>(entity);
+
+        const wope::f32 raw_factor = zoom_vis.visibility_factor(cam.zoom);
+        sprite.visible = raw_factor > 0.0F;
+        if (raw_factor > 0.0F) {
+            const wope::f32 eased = raw_factor * raw_factor * (3.0F - 2.0F * raw_factor);
+            const wope::u32 level = std::clamp(
+                static_cast<wope::u32>(std::ceil(eased * static_cast<wope::f32>(kCloudDitherLevels))),
+                1U, kCloudDitherLevels);
+            const wope::u32 row = level - 1U;
+            sprite.source_rect = {static_cast<wope::f32>(cloud.variant * kCloudWidth),
+                                  static_cast<wope::f32>(row * kCloudHeight),
+                                  static_cast<wope::f32>(kCloudWidth),
+                                  static_cast<wope::f32>(kCloudHeight)};
+        }
+    }
+}
 
 void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
     auto cam_view = registry.view<ScreenCameraComponent, wope::components::TransformComponent,

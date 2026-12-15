@@ -4,6 +4,7 @@
 
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
+#include "wope/renderer/render_types.hpp"
 
 namespace sandbox {
 
@@ -39,6 +40,7 @@ struct DamageFeedbackComponent {
     wope::f32 invuln_duration{1.0F};
     wope::f32 knockback_timer{0.0F};
     wope::Vec2 knockback_velocity{0.0F, 0.0F};
+    wope::f32 knockback_scale{1.0F};
     wope::f32 blink_timer{0.0F};
 };
 
@@ -51,6 +53,17 @@ struct EnemyAIComponent {
 
 struct HeartPickupComponent {
     wope::i32 heal_amount{1};
+};
+
+struct WindComponent {
+    wope::Vec2 direction{1.0F, 0.25F};
+    wope::f32 speed{16.0F};
+};
+
+struct CloudComponent {
+    wope::u32 variant{0U};
+    wope::f32 speed_multiplier{1.0F};
+    wope::RectF wrap_bounds{-304.0F, -224.0F, 928.0F, 704.0F};
 };
 
 struct ScreenCameraComponent {

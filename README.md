@@ -27,6 +27,7 @@ WOPE/
 │   │   └── scene/              # Scene container owning an ECS World
 │   └── src/                    # Stub implementations (SDL3 stays private here)
 ├── apps/
+│   ├── battle_city/            # wope_battle_city NES Battle City clone
 │   └── sandbox/                # wope_sandbox sample application
 ├── tests/                      # CTest smoke test (wope_smoke_test)
 ├── assets/                     # Shaders, textures, audio, fonts, scenes, configs
@@ -78,5 +79,41 @@ cmake --build --preset debug
 # Run tests
 ctest --test-dir build/debug --output-on-failure
 ```
+
+### Building for Web (Emscripten)
+
+Install and activate [Emscripten (`emsdk`)](https://emscripten.org/docs/getting_started/downloads.html) so `EMSDK` is set in your shell:
+
+```powershell
+# Activate emsdk in your PowerShell session (adjust path to your emsdk install)
+.\emsdk_env.ps1
+
+# Configure & build WebAssembly + HTML shell
+cmake --preset web-release
+cmake --build --preset web-release
+
+# Serve locally and open http://localhost:8080/wope_sandbox.html
+python -m http.server --directory build/web-release/apps/sandbox 8080
+```
+
+## Workflow & Git Hooks
+
+WOPE uses a `master` ← `dev` ← `feat/*` branching model documented in [AGENTS.md](AGENTS.md) and `.agents/skills/`.
+
+Install the tracked Git `pre-commit` hook (`scripts/git-hooks/pre-commit`) once per clone:
+
+```powershell
+.\scripts\install-hooks.ps1
+```
+
+## CI/CD & GitHub Pages
+
+[ci-cd.yml](.github/workflows/ci-cd.yml) runs on pushes and PRs to `dev` and `master`:
+
+1. **Native builds & tests** on Linux (`ubuntu-latest`) and Windows (`windows-latest`), plus public header encapsulation checks.
+2. **WebAssembly build & headless Chromium smoke test** (`scripts/verify-web.mjs`) compiling `wope_sandbox` and `wope_battle_city` with Emscripten.
+3. **GitHub Pages deployment & remote verification** (on pushes to `master` or manual dispatch): publishes `web/index.html`, `./sandbox/`, and `./battle_city/` to GitHub Pages and runs Playwright against the live URL.
+
+In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (note: GitHub Pages on GitHub Free requires the repository to be public).
 
 See [docs/architecture.md](docs/architecture.md) for architecture rules and the phased implementation roadmap.

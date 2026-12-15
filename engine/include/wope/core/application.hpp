@@ -53,6 +53,9 @@ protected:
     virtual void on_shutdown() {}
 
 private:
+    bool step_frame(u64& prev_ns, f32& accumulator);
+    void shutdown_runtime();
+
     ApplicationConfig config_{};
     std::unique_ptr<Window> window_{};
     std::unique_ptr<Input> input_{};

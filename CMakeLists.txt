@@ -9,7 +9,12 @@ project(WOPE
 # Enforce C17 and C++20 (C++20 is required by EnTT v4.0.0)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_C_EXTENSIONS OFF)
+if(EMSCRIPTEN)
+    # Emscripten EM_ASM macros used by SDL3 require GNU C extensions (-std=gnu17).
+    set(CMAKE_C_EXTENSIONS ON)
+else()
+    set(CMAKE_C_EXTENSIONS OFF)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +24,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Project options
 option(WOPE_BUILD_SANDBOX "Build the WOPE sandbox application" ON)
+option(WOPE_BUILD_BATTLE_CITY "Build the WOPE Battle City NES clone application" ON)
 option(WOPE_BUILD_TESTS "Build WOPE unit and smoke tests" ON)
 option(WOPE_ENABLE_WARNINGS "Enable strict compiler warnings on WOPE targets" ON)
 option(WOPE_FETCH_DEPS "Fetch missing dependencies via FetchContent if not found" ON)
@@ -30,6 +36,10 @@ add_subdirectory(engine)
 
 if(WOPE_BUILD_SANDBOX)
     add_subdirectory(apps/sandbox)
+endif()
+
+if(WOPE_BUILD_BATTLE_CITY)
+    add_subdirectory(apps/battle_city)
 endif()
 
 if(WOPE_BUILD_TESTS)

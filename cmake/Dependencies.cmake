@@ -14,6 +14,10 @@ if(NOT SDL3_FOUND)
     set(SDL_TESTS OFF CACHE BOOL "" FORCE)
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
     set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    if(EMSCRIPTEN)
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    endif()
 
     FetchContent_Declare(
         SDL3

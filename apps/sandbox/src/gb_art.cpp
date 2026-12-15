@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 
 namespace sandbox {
 
@@ -612,6 +613,106 @@ constexpr TileArt kSpikesArt = {
     "                ",
 };
 
+// --- 32x32 (2x2 = 4 tiles) Giant Slime Mini-Boss ---
+using BigTileArt = std::array<const char*, kBigEnemySize>;
+
+[[nodiscard]] constexpr bool is_valid_big_art(const BigTileArt& art) noexcept {
+    for (const char* row : art) {
+        wope::usize len = 0U;
+        while (row[len] != '\0') {
+            ++len;
+        }
+        if (len != kBigEnemySize) {
+            return false;
+        }
+    }
+    return true;
+}
+
+constexpr BigTileArt kBigSlime0 = {
+    "                                ",
+    "          33    33    33        ",
+    "          303  3003  303        ",
+    "          30133011033103        ",
+    "          31111111111113        ",
+    "          32222222222223        ",
+    "        333333333333333333      ",
+    "      3311111111111111111133    ",
+    "     311000011111111111111223   ",
+    "    31100011111111111111111223  ",
+    "   3110011111111111111111112223 ",
+    "  311001111111111111111111112223",
+    "  311011133311111111133311112223",
+    " 3111111330331111111330331111223",
+    " 3111111333331111111333331111223",
+    " 3111111133311111111133311111223",
+    " 3111111111111111111111111111223",
+    " 3111111111113333331111111111223",
+    " 3111111111132222223111111112223",
+    " 3211111111111111111111111122223",
+    " 3221111111111111111111111222223",
+    " 3222111111111111111111112222223",
+    " 3222211111111111111111122222223",
+    " 3222222222222222222222222222223",
+    "  32222222222222222222222222223 ",
+    "  33222222222222222222222222233 ",
+    "   333333333333333333333333333  ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+};
+
+constexpr BigTileArt kBigSlime1 = {
+    "                                ",
+    "                                ",
+    "                                ",
+    "          33    33    33        ",
+    "          303  3003  303        ",
+    "          30133011033103        ",
+    "          31111111111113        ",
+    "          32222222222223        ",
+    "       33333333333333333333     ",
+    "     331111111111111111111133   ",
+    "   3311000011111111111111112233 ",
+    "  311000111111111111111111112223",
+    " 3110011111111111111111111111223",
+    " 3110111333111111111333111111223",
+    "31111113303311111113303311111223",
+    "31111113333311111113333311111223",
+    "31111111333111111111333111111223",
+    "31111111111111111111111111111223",
+    "31111111111133333311111111112223",
+    "32111111111322222231111111122223",
+    "32211111111111111111111111222223",
+    "32221111111111111111111112222223",
+    "32222111111111111111111122222223",
+    "32222222222222222222222222222223",
+    " 322222222222222222222222222223 ",
+    " 332222222222222222222222222233 ",
+    "  3333333333333333333333333333  ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+    "                                ",
+};
+
+static_assert(is_valid_big_art(kBigSlime0), "kBigSlime0 rows must be 32 chars");
+static_assert(is_valid_big_art(kBigSlime1), "kBigSlime1 rows must be 32 chars");
+
+void blit_32x32(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x,
+                wope::u32 cell_y, const BigTileArt& art, const GbPalette& palette) {
+    for (wope::u32 py = 0U; py < kBigEnemySize; ++py) {
+        const char* row = art[py];
+        for (wope::u32 px = 0U; px < kBigEnemySize; ++px) {
+            plot_char(buffer, buf_w, cell_x * kBigEnemySize + px, cell_y * kBigEnemySize + py,
+                      row[px], palette);
+        }
+    }
+}
+
 }  // namespace
 
 const std::array<GbPalette, 3>& get_palettes() noexcept {
@@ -744,6 +845,20 @@ std::vector<wope::u8> build_enemy_sheet_rgba(const GbPalette& palette) {
     return pixels;
 }
 
+std::vector<wope::u8> build_big_enemy_sheet_rgba(const GbPalette& palette) {
+    static constexpr std::array<const BigTileArt*, 2> kBigEnemyFrames = {&kBigSlime0, &kBigSlime1};
+
+    std::vector<wope::u8> pixels(static_cast<wope::usize>(kBigEnemySheetWidth) *
+                                     static_cast<wope::usize>(kBigEnemySheetHeight) * 4U,
+                                 0U);
+
+    for (wope::u32 col = 0U; col < kBigEnemySheetCols; ++col) {
+        blit_32x32(pixels, kBigEnemySheetWidth, col, 0U, *kBigEnemyFrames[col], palette);
+    }
+
+    return pixels;
+}
+
 std::vector<wope::u8> build_spikes_rgba(const GbPalette& palette) {
     std::vector<wope::u8> pixels(static_cast<wope::usize>(kTileSize) *
                                      static_cast<wope::usize>(kTileSize) * 4U,
@@ -762,6 +877,111 @@ std::vector<wope::u8> build_heart_empty_rgba(const GbPalette& palette) {
 
 std::vector<wope::u8> build_mini_sword_rgba(const GbPalette& palette) {
     return build_8x8_rgba(kMiniSwordArt, palette);
+}
+
+namespace {
+
+struct CloudBlob {
+    wope::f32 cx;
+    wope::f32 cy;
+    wope::f32 rx;
+    wope::f32 ry;
+};
+
+constexpr std::array<std::array<int, 4>, 4> kBayer4x4 = {{
+    {{0, 8, 2, 10}},
+    {{12, 4, 14, 6}},
+    {{3, 11, 1, 9}},
+    {{15, 7, 13, 5}},
+}};
+
+// Procedurally draws a cutout Game Boy cloud (union of ellipses, flat bottom) into one 64x32
+// cell of the sheet using 4 shades: '3' outline, '0' top highlight, '2' underside, '1' body,
+// applying a 4x4 ordered Bayer dissolve mask for dither_row in [0, kCloudDitherLevels - 1].
+template <wope::usize N>
+void blit_cloud(std::vector<wope::u8>& buffer, wope::u32 buf_w, wope::u32 cell_x,
+                wope::u32 dither_row, const std::array<CloudBlob, N>& blobs,
+                const GbPalette& palette) {
+    constexpr int kW = static_cast<int>(kCloudWidth);
+    constexpr int kH = static_cast<int>(kCloudHeight);
+    constexpr int kFlatBottomRow = 26;
+    const int threshold = static_cast<int>((dither_row + 1U) * (16U / kCloudDitherLevels));
+
+    std::array<std::array<bool, kCloudWidth>, kCloudHeight> filled{};
+    for (int y = 0; y <= kFlatBottomRow; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            const wope::f32 px = static_cast<wope::f32>(x) + 0.5F;
+            const wope::f32 py = static_cast<wope::f32>(y) + 0.5F;
+            for (const auto& b : blobs) {
+                const wope::f32 dx = (px - b.cx) / b.rx;
+                const wope::f32 dy = (py - b.cy) / b.ry;
+                if (dx * dx + dy * dy <= 1.0F) {
+                    filled[static_cast<wope::usize>(y)][static_cast<wope::usize>(x)] = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    const auto is_filled = [&filled](int x, int y) {
+        if (x < 0 || y < 0 || x >= kW || y >= kH) {
+            return false;
+        }
+        return filled[static_cast<wope::usize>(y)][static_cast<wope::usize>(x)];
+    };
+    const auto is_edge = [&is_filled](int x, int y) {
+        return is_filled(x, y) &&
+               (!is_filled(x - 1, y) || !is_filled(x + 1, y) || !is_filled(x, y - 1) ||
+                !is_filled(x, y + 1));
+    };
+
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            char ch = ' ';
+            const int bayer =
+                kBayer4x4[static_cast<wope::usize>(y & 3)][static_cast<wope::usize>(x & 3)];
+            if (is_filled(x, y) && bayer < threshold) {
+                if (is_edge(x, y)) {
+                    ch = '3';
+                } else if (is_edge(x, y - 1) || is_edge(x, y - 2)) {
+                    ch = '0';
+                } else if (is_edge(x, y + 1) || is_edge(x, y + 2)) {
+                    ch = '2';
+                } else {
+                    ch = '1';
+                }
+            }
+            plot_char(buffer, buf_w, cell_x * kCloudWidth + static_cast<wope::u32>(x),
+                      dither_row * kCloudHeight + static_cast<wope::u32>(y), ch, palette);
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<wope::u8> build_cloud_sheet_rgba(const GbPalette& palette) {
+    static constexpr std::array<CloudBlob, 5> kLargeCloud = {{
+        {14.0F, 19.0F, 12.0F, 8.0F},
+        {27.0F, 13.0F, 14.0F, 10.0F},
+        {40.0F, 14.0F, 12.0F, 9.0F},
+        {50.0F, 20.0F, 11.0F, 7.0F},
+        {32.0F, 21.0F, 24.0F, 6.0F},
+    }};
+    static constexpr std::array<CloudBlob, 4> kSmallCloud = {{
+        {18.0F, 19.0F, 10.0F, 7.0F},
+        {32.0F, 14.0F, 13.0F, 10.0F},
+        {45.0F, 19.0F, 10.0F, 7.0F},
+        {32.0F, 21.0F, 18.0F, 5.0F},
+    }};
+
+    std::vector<wope::u8> pixels(static_cast<wope::usize>(kCloudSheetWidth) *
+                                     static_cast<wope::usize>(kCloudSheetHeight) * 4U,
+                                 0U);
+    for (wope::u32 row = 0U; row < kCloudDitherLevels; ++row) {
+        blit_cloud(pixels, kCloudSheetWidth, 0U, row, kLargeCloud, palette);
+        blit_cloud(pixels, kCloudSheetWidth, 1U, row, kSmallCloud, palette);
+    }
+    return pixels;
 }
 
 }  // namespace sandbox

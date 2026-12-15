@@ -21,3 +21,17 @@ if(WIN32)
         COMMENT "Copying runtime DLLs for wope_sandbox if present"
     )
 endif()
+
+if(EMSCRIPTEN)
+    set(WOPE_WEB_SHELL "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html")
+    set_target_properties(wope_sandbox PROPERTIES
+        SUFFIX ".html"
+        LINK_DEPENDS "${WOPE_WEB_SHELL}"
+    )
+    target_link_options(wope_sandbox PRIVATE
+        "--shell-file=${WOPE_WEB_SHELL}"
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-sMAX_WEBGL_VERSION=2"
+        "$<$<CONFIG:Debug>:-sASSERTIONS=1>"
+    )
+endif()

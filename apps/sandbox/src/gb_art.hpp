@@ -47,16 +47,30 @@ inline constexpr wope::u32 kEnemySheetCols = 2U;
 inline constexpr wope::u32 kEnemySheetWidth = kTileSize * kEnemySheetCols;
 inline constexpr wope::u32 kEnemySheetHeight = kTileSize;
 
+inline constexpr wope::u32 kBigEnemySize = kTileSize * 2U;  // 32x32 (2x2 = 4 tiles)
+inline constexpr wope::u32 kBigEnemySheetCols = 2U;
+inline constexpr wope::u32 kBigEnemySheetWidth = kBigEnemySize * kBigEnemySheetCols;
+inline constexpr wope::u32 kBigEnemySheetHeight = kBigEnemySize;
+
 inline constexpr wope::u32 kHeartSize = 8U;
+
+inline constexpr wope::u32 kCloudWidth = 64U;
+inline constexpr wope::u32 kCloudHeight = 32U;
+inline constexpr wope::u32 kCloudSheetCols = 2U;
+inline constexpr wope::u32 kCloudDitherLevels = 8U;
+inline constexpr wope::u32 kCloudSheetWidth = kCloudWidth * kCloudSheetCols;
+inline constexpr wope::u32 kCloudSheetHeight = kCloudHeight * kCloudDitherLevels;
 
 [[nodiscard]] const std::array<GbPalette, 3>& get_palettes() noexcept;
 [[nodiscard]] std::vector<wope::u8> build_tileset_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_player_sheet_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_sword_sheet_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_enemy_sheet_rgba(const GbPalette& palette);
+[[nodiscard]] std::vector<wope::u8> build_big_enemy_sheet_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_spikes_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_heart_icon_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_heart_empty_rgba(const GbPalette& palette);
 [[nodiscard]] std::vector<wope::u8> build_mini_sword_rgba(const GbPalette& palette);
+[[nodiscard]] std::vector<wope::u8> build_cloud_sheet_rgba(const GbPalette& palette);
 
 }  // namespace sandbox

@@ -319,5 +319,75 @@ int main() {
         return 23;
     }
 
+    // 8. Zoom-gated visibility with fade_margin (cloud layer) and 0.25x zoom fit
+    const wope::components::ZoomVisibilityComponent cloud_vis{
+        .min_zoom = 0.0F, .max_zoom = 0.50F, .fade_margin = 0.20F};
+    if (!cloud_vis.is_visible_at(0.25F) || !cloud_vis.is_visible_at(0.50F) ||
+        !cloud_vis.is_visible_at(0.60F) || cloud_vis.is_visible_at(0.75F) ||
+        cloud_vis.is_visible_at(1.0F)) {
+        return 24;
+    }
+    if (cloud_vis.visibility_factor(0.25F) != 1.0F || cloud_vis.visibility_factor(0.50F) != 1.0F ||
+        std::abs(cloud_vis.visibility_factor(0.60F) - 0.50F) > 0.001F ||
+        cloud_vis.visibility_factor(0.75F) != 0.0F || cloud_vis.visibility_factor(1.0F) != 0.0F) {
+        return 26;
+    }
+    const auto f_far = wope::components::compute_world_canvas_frame(cam_pos, viewport, 0.25F);
+    if ((f_far.canvas_src.x + f_far.canvas_src.w) > 642.0F ||
+        (f_far.canvas_src.y + f_far.canvas_src.h) > 514.0F) {
+        return 25;
+    }
+
+    // 9. Multi-tile (2x2 = 32x32) enemy wall collision
+    wope::ecs::World big_world{};
+    wope::EventBus big_events{};
+    TestEventRecorder big_recorder{};
+    big_events.dispatcher().sink<wope::WallHitEvent>().connect<&TestEventRecorder::on_wall_hit>(
+        big_recorder);
+    big_world.add_system<wope::systems::CollisionSystem>(wope::ecs::SystemPhase::Update,
+                                                         big_events);
+
+    const auto big_map = big_world.create_entity();
+    big_world.registry().emplace<wope::components::TransformComponent>(big_map);
+    big_world.registry().emplace<wope::components::TilemapComponent>(
+        big_map, wope::components::TilemapComponent{
+                     .width = 4U,
+                     .height = 3U,
+                     .tile_size = 16U,
+                     .tiles =
+                         {
+                             0, 0, 0, 1,
+                             0, 0, 0, 1,
+                             0, 0, 0, 1,
+                         },
+                     .solid_tiles = {0U, 1U},
+                 });
+
+    const auto big_enemy = big_world.create_entity();
+    big_world.registry().emplace<wope::components::TransformComponent>(
+        big_enemy, wope::components::TransformComponent{.position = {0.0F, 0.0F, 0.0F}});
+    big_world.registry().emplace<wope::components::VelocityComponent>(
+        big_enemy, wope::components::VelocityComponent{.velocity = {16.0F, 0.0F}});
+    big_world.registry().emplace<wope::components::WallColliderComponent>(
+        big_enemy, wope::components::WallColliderComponent{
+                       .bounds = {.offset = {4.0F, 14.0F}, .size = {24.0F, 15.0F}},
+                       .corner_nudge = false,
+                       .active = true,
+                   });
+
+    big_world.run_phase(wope::ecs::SystemPhase::Update, 0.5F);
+    big_events.flush();
+    const auto& big_tf = big_world.registry().get<wope::components::TransformComponent>(big_enemy);
+    if (std::abs(big_tf.position.x - 8.0F) > 0.001F || !big_recorder.wall_hits.empty()) {
+        return 27;
+    }
+
+    big_world.run_phase(wope::ecs::SystemPhase::Update, 1.0F);
+    big_events.flush();
+    if (std::abs(big_tf.position.x - 8.0F) > 0.001F || big_recorder.wall_hits.size() != 1U ||
+        !big_recorder.wall_hits[0].hit_x) {
+        return 28;
+    }
+
     return 0;
 }

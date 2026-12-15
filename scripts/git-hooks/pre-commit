@@ -1,0 +1,52 @@
+#!/bin/sh
+# WOPE pre-commit guardrail:
+# 1. Blocks direct non-merge commits to protected branches (master, dev).
+# 2. Blocks staged build artifacts, worktree folders, and common secret files/tokens.
+# 3. Blocks SDL3 header leaks in public headers under engine/include/wope/.
+
+set -eu
+
+# 1. Protected branch check (allows genuine merge commits via MERGE_HEAD).
+branch="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
+merge_head_path="$(git rev-parse --git-path MERGE_HEAD 2>/dev/null || true)"
+
+if [ "$branch" = "master" ] || [ "$branch" = "dev" ]; then
+    if [ -n "$merge_head_path" ] && [ -f "$merge_head_path" ]; then
+        :
+    elif [ "${WOPE_ALLOW_PROTECTED_COMMIT:-0}" = "1" ]; then
+        :
+    else
+        echo "ERROR: Direct commits to '$branch' are blocked by WOPE pre-commit policy." >&2
+        echo "Create a task branch from dev instead:" >&2
+        echo "  git switch -c feat/<name> dev" >&2
+        echo "(Emergency override: WOPE_ALLOW_PROTECTED_COMMIT=1)" >&2
+        exit 1
+    fi
+fi
+
+# 2. Forbidden staged file paths (build artifacts, worktrees, key/env files).
+staged_files="$(git diff --cached --name-only --diff-filter=ACM)"
+if [ -n "$staged_files" ]; then
+    forbidden="$(printf '%s\n' "$staged_files" | grep -E '^(build/|\.worktrees/|(.*/)?\.env(\.|$)|.*\.(pem|key|p12|pfx)$|(.*/)?(id_rsa|id_ed25519|credentials\.json)$)' || true)"
+    if [ -n "$forbidden" ]; then
+        echo "ERROR: Forbidden file(s) staged for commit:" >&2
+        printf '  %s\n' "$forbidden" >&2
+        exit 1
+    fi
+fi
+
+# 3. Secret content scan on staged added lines (excluding this hook script).
+if git diff --cached -U0 -- . ':(exclude)scripts/git-hooks/pre-commit' | grep -E '^\+[^+]' | grep -Eq 'BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|AKIA[0-9A-Z]{16}'; then
+    echo "ERROR: Potential secret, API token, or private key detected in staged changes." >&2
+    echo "Remove sensitive data before committing." >&2
+    exit 1
+fi
+
+# 4. Enforce SDL3 encapsulation in public engine headers.
+if git diff --cached -U0 -- 'engine/include/wope/' | grep -E '^\+[^+]' | grep -Eq '^\+\s*#\s*include\s+[<"]SDL3/'; then
+    echo "ERROR: SDL3 header include detected in engine/include/wope/." >&2
+    echo "Keep SDL3 private inside engine/src/." >&2
+    exit 1
+fi
+
+exit 0
