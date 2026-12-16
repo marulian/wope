@@ -31,8 +31,10 @@
     }
     #canvas {
       display: block;
-      max-width: min(96vw, 1280px);
-      max-height: 84vh;
+      width: min(92vw, calc(84vh * 160 / 144));
+      aspect-ratio: 160 / 144;
+      height: auto;
+      flex-shrink: 0;
       border: 1px solid #2a352c;
       background: #000;
       image-rendering: pixelated;
@@ -49,7 +51,7 @@
 </head>
 <body>
   <div id="status">Loading WebAssembly...</div>
-  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  <canvas id="canvas" width="800" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
   <div id="controls">
     WASD / Arrows: Move &middot; Space: Sword &middot; Wheel / +/- / 0: Zoom &middot; P: Palette &middot; B / F1: Debug &middot; R: Reset
   </div>

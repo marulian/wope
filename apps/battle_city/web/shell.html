@@ -31,8 +31,10 @@
     }
     #canvas {
       display: block;
-      max-width: min(96vw, 1024px);
-      max-height: 84vh;
+      width: min(92vw, calc(84vh * 256 / 240));
+      aspect-ratio: 256 / 240;
+      height: auto;
+      flex-shrink: 0;
       border: 1px solid #333;
       background: #000;
       image-rendering: pixelated;
@@ -49,7 +51,7 @@
 </head>
 <body>
   <div id="status">Loading Battle City WebAssembly...</div>
-  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  <canvas id="canvas" width="768" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
   <div id="controls">
     WASD / Arrows: Drive &middot; Space / Z: Fire &middot; P / Enter: Pause &middot; R: Restart &middot; B / F1: Debug
   </div>

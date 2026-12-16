@@ -262,6 +262,9 @@ void Window::poll_events(Input& input, EventBus* events) {
         for (u32 slot = 0U; slot < kMaxGamepads; ++slot) {
             if (impl_->gamepads[slot] != nullptr && !input.is_gamepad_connected(slot)) {
                 input.set_gamepad_connected(slot, true);
+                if (events != nullptr) {
+                    events->enqueue<GamepadConnectedEvent>(GamepadConnectedEvent{slot});
+                }
             }
         }
     }
@@ -305,8 +308,9 @@ void Window::poll_events(Input& input, EventBus* events) {
                 if (impl_ != nullptr && impl_->gamepad_enabled) {
                     const u32 slot = impl_->open_gamepad(event.gdevice.which);
                     if (slot < kMaxGamepads) {
+                        const bool was_connected = input.is_gamepad_connected(slot);
                         input.set_gamepad_connected(slot, true);
-                        if (events != nullptr) {
+                        if (!was_connected && events != nullptr) {
                             events->enqueue<GamepadConnectedEvent>(GamepadConnectedEvent{slot});
                         }
                     }
