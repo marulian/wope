@@ -198,10 +198,10 @@ void PlayerMovementSystem::update(entt::registry& registry, [[maybe_unused]] wop
                 ctrl.facing = move_x < 0.0F ? FacingDirection::Left : FacingDirection::Right;
             }
 
-            if (move_x != 0.0F && move_y != 0.0F) {
-                constexpr wope::f32 kInvSqrt2 = 0.70710678F;
-                move_x *= kInvSqrt2;
-                move_y *= kInvSqrt2;
+            const wope::f32 move_len = std::sqrt(move_x * move_x + move_y * move_y);
+            if (move_len > 1.0F) {
+                move_x /= move_len;
+                move_y /= move_len;
             }
 
             vel.velocity = wope::Vec2{move_x * ctrl.move_speed, move_y * ctrl.move_speed};

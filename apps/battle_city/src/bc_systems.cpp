@@ -560,19 +560,19 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
         const bool up = input_.is_key_down(wope::KeyCode::Up) ||
                         input_.is_key_down(wope::KeyCode::W) ||
                         input_.is_gamepad_down(0U, wope::GamepadButton::DPadUp) ||
-                        (stick_vert && stick.y < -0.25F);
+                        (stick_vert && stick.y < -0.05F);
         const bool down = input_.is_key_down(wope::KeyCode::Down) ||
                           input_.is_key_down(wope::KeyCode::S) ||
                           input_.is_gamepad_down(0U, wope::GamepadButton::DPadDown) ||
-                          (stick_vert && stick.y > 0.25F);
+                          (stick_vert && stick.y > 0.05F);
         const bool left = input_.is_key_down(wope::KeyCode::Left) ||
                           input_.is_key_down(wope::KeyCode::A) ||
                           input_.is_gamepad_down(0U, wope::GamepadButton::DPadLeft) ||
-                          (!stick_vert && stick.x < -0.25F);
+                          (!stick_vert && stick.x < -0.05F);
         const bool right = input_.is_key_down(wope::KeyCode::Right) ||
                            input_.is_key_down(wope::KeyCode::D) ||
                            input_.is_gamepad_down(0U, wope::GamepadButton::DPadRight) ||
-                           (!stick_vert && stick.x > 0.25F);
+                           (!stick_vert && stick.x > 0.05F);
 
         bool moving = false;
         Direction desired = tank.facing;
