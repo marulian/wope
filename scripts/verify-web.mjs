@@ -79,12 +79,18 @@ async function verifyWasmApp(browser, baseUrl, route, keysToPress) {
 
     await page.waitForSelector('#status.hidden', { state: 'attached', timeout: 25000 });
 
-    const canvasDims = await page.locator('#canvas').evaluate((el) => ({
-      width: el.width,
-      height: el.height,
-    }));
-    if (canvasDims.width <= 0 || canvasDims.height <= 0) {
-      throw new Error(`Canvas has invalid dimensions: ${JSON.stringify(canvasDims)}`);
+    const canvasDims = await page.locator('#canvas').evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        width: el.width,
+        height: el.height,
+        cssWidth: Math.round(rect.width),
+        cssHeight: Math.round(rect.height),
+      };
+    });
+    if (canvasDims.width < 200 || canvasDims.height < 200 ||
+        canvasDims.cssWidth < 200 || canvasDims.cssHeight < 200) {
+      throw new Error(`Canvas is too small: ${JSON.stringify(canvasDims)}`);
     }
 
     await page.click('#canvas');
