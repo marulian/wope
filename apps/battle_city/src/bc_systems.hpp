@@ -6,6 +6,7 @@
 #include "bc_types.hpp"
 #include "wope/ecs/collision_events.hpp"
 #include "wope/ecs/system.hpp"
+#include "wope/platform/input_frame.hpp"
 #include "wope/renderer/render_types.hpp"
 
 namespace wope {
@@ -43,6 +44,7 @@ public:
 private:
     const wope::Input& input_;
     const BattleTextures& textures_;
+    wope::InputActionMap action_map_{};
 };
 
 class EnemyTankAISystem final : public wope::ecs::ISystem {

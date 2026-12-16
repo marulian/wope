@@ -15,8 +15,8 @@ inline constexpr wope::u32 kTilesetCols = 6U;
 inline constexpr wope::u32 kTilesetWidth = kSubTileSize * kTilesetCols;
 inline constexpr wope::u32 kTilesetHeight = kSubTileSize;
 
-inline constexpr wope::u32 kTankSheetCols = 8U;  // 4 directions x 2 tread frames
-inline constexpr wope::u32 kTankSheetRows = 7U;  // Player, Basic, Fast, Power, ArmorG, ArmorY, Bonus
+inline constexpr wope::u32 kTankSheetCols = 8U;   // 4 directions x 2 tread frames
+inline constexpr wope::u32 kTankSheetRows = 10U;  // P1, Basic, Fast, Power, ArmorG, ArmorY, Bonus, P2, P3, P4
 inline constexpr wope::u32 kTankSheetWidth = kTankSize * kTankSheetCols;
 inline constexpr wope::u32 kTankSheetHeight = kTankSize * kTankSheetRows;
 

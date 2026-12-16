@@ -116,4 +116,10 @@ Install the tracked Git `pre-commit` hook (`scripts/git-hooks/pre-commit`) once 
 
 In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (note: GitHub Pages on GitHub Free requires the repository to be public).
 
+## Multiplayer & Controller Support
+
+- **4-Slot Gamepad & Action Mapping**: `wope::Input` + `wope::InputActionMap` + 4-byte `wope::PlayerInputFrame` (`engine/include/wope/platform/`).
+- **Deterministic Rollback Netcode**: `wope::DeterministicRng`, `SnapshotBuffer`, `RollbackSession`, `SessionManager` (4–8 player room codes), `LoopbackTransport`, and console/desktop `UdpTransport` (`engine/include/wope/net/`).
+- **Signaling / UDP Relay Server**: Run `node tools/signaling_server/server.mjs` for local or hosted room-code rendezvous.
+
 See [docs/architecture.md](docs/architecture.md) for architecture rules and the phased implementation roadmap.

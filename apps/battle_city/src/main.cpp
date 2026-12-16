@@ -77,6 +77,25 @@ protected:
         auto& reg = scene_.world().registry();
         auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
 
+        // Drop-in local co-op: Gamepad 1..3 Start/South or 'X' key adds a player (up to 4P).
+        if (state.phase == battle_city::GamePhase::Playing) {
+            for (wope::u32 p = 1U; p < 4U; ++p) {
+                if (!state.player_joined[p] &&
+                    (input().is_gamepad_pressed(p, wope::GamepadButton::Start) ||
+                     input().is_gamepad_pressed(p, wope::GamepadButton::South))) {
+                    drop_in_player(p);
+                }
+            }
+            if (input().is_key_pressed(wope::KeyCode::X)) {
+                for (wope::u32 p = 1U; p < 4U; ++p) {
+                    if (!state.player_joined[p]) {
+                        drop_in_player(p);
+                        break;
+                    }
+                }
+            }
+        }
+
         if (input().is_key_pressed(wope::KeyCode::R) ||
             input().is_gamepad_pressed(0U, wope::GamepadButton::Back)) {
             start_stage(state.stage_index, state.phase == battle_city::GamePhase::GameOver ||
@@ -257,12 +276,30 @@ private:
         wave_queue_ = std::move(stage.enemy_wave);
 
         auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
-        const wope::i32 kept_lives = reset_score_and_lives ? 3 : std::max(1, state.lives);
+        const auto kept_joined = reset_score_and_lives
+                                     ? std::array<bool, 4>{true, false, false, false}
+                                     : state.player_joined;
+        auto kept_player_lives = state.player_lives;
+        wope::u32 kept_players = 0U;
+        wope::i32 total_lives = 0;
+        for (wope::u32 i = 0U; i < 4U; ++i) {
+            if (kept_joined[i]) {
+                kept_player_lives[i] =
+                    reset_score_and_lives ? 3 : std::max(1, kept_player_lives[i]);
+                ++kept_players;
+                total_lives += kept_player_lives[i];
+            } else {
+                kept_player_lives[i] = 0;
+            }
+        }
         const wope::u32 kept_score = reset_score_and_lives ? 0U : state.score;
         state = battle_city::BattleStateComponent{};
         state.phase = battle_city::GamePhase::StageIntro;
         state.stage_index = clamped_stage;
-        state.lives = kept_lives;
+        state.active_player_count = kept_players;
+        state.player_joined = kept_joined;
+        state.player_lives = kept_player_lives;
+        state.lives = total_lives;
         state.score = kept_score;
         state.enemies_remaining_to_spawn = static_cast<wope::u32>(wave_queue_.size());
         state.phase_timer = 1.4F;
@@ -326,32 +363,97 @@ private:
                     });
         }
 
-        // Initial player spawn sparkle at (64, 192) (left of Eagle fortress).
-        const auto player_spawn = world.create_entity();
+        // Initial player spawn sparkles for active players (P1..P4).
+        static constexpr std::array<wope::Vec2, 4> kPlayerPads = {{
+            {64.0F, 192.0F},
+            {128.0F, 192.0F},
+            {32.0F, 192.0F},
+            {160.0F, 192.0F},
+        }};
+        for (wope::u32 p = 0U; p < 4U; ++p) {
+            if (!state.player_joined[p]) {
+                continue;
+            }
+            const auto player_spawn = world.create_entity();
+            reg.emplace<wope::components::TransformComponent>(
+                player_spawn, wope::components::TransformComponent{
+                                  .position = {kPlayerPads[p].x, kPlayerPads[p].y, 0.0F}});
+            reg.emplace<wope::components::SpriteComponent>(
+                player_spawn, wope::components::SpriteComponent{
+                                  .texture = textures_.spawn_stars,
+                                  .source_rect = {0.0F, 0.0F, 16.0F, 16.0F},
+                                  .size = {16.0F, 16.0F},
+                                  .sort_layer = 20,
+                              });
+            reg.emplace<battle_city::SpawnEffectComponent>(
+                player_spawn, battle_city::SpawnEffectComponent{
+                                  .kind = battle_city::TankKind::Player,
+                                  .player_index = p,
+                                  .is_player = true,
+                                  .is_bonus = false,
+                                  .timer = 0.0F,
+                                  .duration = 0.65F,
+                              });
+        }
+    }
+
+    void drop_in_player(wope::u32 player_index) {
+        if (player_index >= 4U) {
+            return;
+        }
+        static constexpr std::array<wope::Vec2, 4> kPlayerPads = {{
+            {64.0F, 192.0F},
+            {128.0F, 192.0F},
+            {32.0F, 192.0F},
+            {160.0F, 192.0F},
+        }};
+        auto& world = scene_.world();
+        auto& reg = world.registry();
+        auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
+        if (state.player_joined[player_index]) {
+            return;
+        }
+        state.player_joined[player_index] = true;
+        state.player_lives[player_index] = 3;
+
+        wope::u32 joined_count = 0U;
+        wope::i32 total_lives = 0;
+        for (wope::u32 i = 0U; i < 4U; ++i) {
+            if (state.player_joined[i]) {
+                ++joined_count;
+                total_lives += std::max(0, state.player_lives[i]);
+            }
+        }
+        state.active_player_count = joined_count;
+        state.lives = total_lives;
+
+        const auto sp = world.create_entity();
         reg.emplace<wope::components::TransformComponent>(
-            player_spawn,
-            wope::components::TransformComponent{.position = {64.0F, 192.0F, 0.0F}});
+            sp, wope::components::TransformComponent{
+                    .position = {kPlayerPads[player_index].x, kPlayerPads[player_index].y, 0.0F}});
         reg.emplace<wope::components::SpriteComponent>(
-            player_spawn, wope::components::SpriteComponent{
-                              .texture = textures_.spawn_stars,
-                              .source_rect = {0.0F, 0.0F, 16.0F, 16.0F},
-                              .size = {16.0F, 16.0F},
-                              .sort_layer = 20,
-                          });
+            sp, wope::components::SpriteComponent{
+                    .texture = textures_.spawn_stars,
+                    .source_rect = {0.0F, 0.0F, 16.0F, 16.0F},
+                    .size = {16.0F, 16.0F},
+                    .sort_layer = 20,
+                });
         reg.emplace<battle_city::SpawnEffectComponent>(
-            player_spawn, battle_city::SpawnEffectComponent{
-                              .kind = battle_city::TankKind::Player,
-                              .is_player = true,
-                              .is_bonus = false,
-                              .timer = 0.0F,
-                              .duration = 0.65F,
-                          });
+            sp, battle_city::SpawnEffectComponent{
+                    .kind = battle_city::TankKind::Player,
+                    .player_index = player_index,
+                    .is_player = true,
+                    .is_bonus = false,
+                    .timer = 0.0F,
+                    .duration = 0.65F,
+                });
     }
 
     void render_hud(const battle_city::BattleStateComponent& state) {
         // Top header strip: Score.
         char score_buf[32]{};
-        std::snprintf(score_buf, sizeof(score_buf), "1P %06u", state.score);
+        std::snprintf(score_buf, sizeof(score_buf), "%uP %06u", state.active_player_count,
+                      state.score);
         battle_city::draw_pixel_text(renderer(), {16.0F, 5.0F}, score_buf, battle_city::kNesWhite,
                                      1.0F);
 
@@ -374,8 +476,10 @@ private:
                             20.0F + static_cast<wope::f32>(row * 9U), 8.0F, 8.0F});
         }
 
-        // 1P lives indicator.
-        battle_city::draw_pixel_text(renderer(), {232.0F, 136.0F}, "1P", battle_city::kNesBlack,
+        // Active player count & total lives indicator.
+        char p_label[8]{};
+        std::snprintf(p_label, sizeof(p_label), "%uP", state.active_player_count);
+        battle_city::draw_pixel_text(renderer(), {232.0F, 136.0F}, p_label, battle_city::kNesBlack,
                                      1.0F);
         renderer().draw_texture(hud_icons_tex_, wope::RectF{8.0F, 0.0F, 8.0F, 8.0F},
                                 wope::RectF{231.0F, 147.0F, 8.0F, 8.0F});

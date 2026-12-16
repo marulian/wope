@@ -1,7 +1,9 @@
 #include "wope/wope.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -705,6 +707,418 @@ int main() {
         }
         if (total_rollbacks == 0U) {
             return 50;
+        }
+    }
+
+    // 13. Phase 4: 4-player SessionManager Lobby -> StartMatch -> RollbackSession + Native UDP
+    {
+        wope::net::LoopbackNetwork lobby_net(wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 20U,
+            .jitter_ms = 5U,
+            .packet_loss_rate = 0.0F,
+            .rng_seed = 0x55555555ULL,
+        });
+
+        wope::net::LoopbackTransport lt0(lobby_net, 0U);
+        wope::net::LoopbackTransport lt1(lobby_net, 1U);
+        wope::net::LoopbackTransport lt2(lobby_net, 2U);
+        wope::net::LoopbackTransport lt3(lobby_net, 3U);
+        wope::net::LoopbackTransport lt4(lobby_net, 4U);
+
+        wope::net::SessionConfig scfg{};
+        scfg.max_players = 4U;
+        scfg.input_delay = 2U;
+        scfg.max_rollback_frames = 12U;
+        scfg.checksum_interval = 30U;
+
+        wope::net::SessionManager sm0(lt0, scfg);
+        wope::net::SessionManager sm1(lt1, scfg);
+        wope::net::SessionManager sm2(lt2, scfg);
+        wope::net::SessionManager sm3(lt3, scfg);
+        wope::net::SessionManager sm4(lt4, scfg);
+
+        (void)sm0.create_room("wope");
+        (void)sm4.join_room(0U, "NOPE");  // wrong room code
+        for (int i = 0; i < 10; ++i) {
+            lobby_net.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm4.update(0.016F);
+        }
+        if (sm4.state() != wope::net::SessionState::Disconnected ||
+            sm4.last_reject_reason() != wope::net::JoinRejectReason::WrongCode) {
+            return 51;
+        }
+
+        (void)sm1.join_room(0U, "WOPE");
+        (void)sm2.join_room(0U, "WOPE");
+        (void)sm3.join_room(0U, "WOPE");
+        for (int i = 0; i < 12; ++i) {
+            lobby_net.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm1.update(0.016F);
+            sm2.update(0.016F);
+            sm3.update(0.016F);
+        }
+        if (sm0.occupied_count() != 4U || sm1.state() != wope::net::SessionState::Lobby ||
+            sm2.state() != wope::net::SessionState::Lobby ||
+            sm3.state() != wope::net::SessionState::Lobby) {
+            return 52;
+        }
+
+        (void)sm4.join_room(0U, "WOPE");  // room full
+        for (int i = 0; i < 10; ++i) {
+            lobby_net.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm4.update(0.016F);
+        }
+        if (sm4.state() != wope::net::SessionState::Disconnected ||
+            sm4.last_reject_reason() != wope::net::JoinRejectReason::RoomFull) {
+            return 53;
+        }
+
+        sm0.set_local_ready(true);
+        sm1.set_local_ready(true);
+        sm2.set_local_ready(true);
+        sm3.set_local_ready(true);
+        for (int i = 0; i < 10; ++i) {
+            lobby_net.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm1.update(0.016F);
+            sm2.update(0.016F);
+            sm3.update(0.016F);
+        }
+        if (!sm0.all_ready() || !sm0.start_match(0x424242ULL)) {
+            return 54;
+        }
+        for (int i = 0; i < 10; ++i) {
+            lobby_net.advance_time_ms(16U);
+            sm1.update(0.016F);
+            sm2.update(0.016F);
+            sm3.update(0.016F);
+        }
+        if (sm1.state() != wope::net::SessionState::InGame ||
+            sm2.state() != wope::net::SessionState::InGame ||
+            sm3.state() != wope::net::SessionState::InGame || sm1.match_seed() != 0x424242ULL) {
+            return 55;
+        }
+
+        std::array<DeterministicArenaSim, 4> handoff_sims{};
+        std::array<wope::net::RollbackSession, 4> handoff_sessions{{
+            {handoff_sims[0], lt0, sm0.build_rollback_config()},
+            {handoff_sims[1], lt1, sm1.build_rollback_config()},
+            {handoff_sims[2], lt2, sm2.build_rollback_config()},
+            {handoff_sims[3], lt3, sm3.build_rollback_config()},
+        }};
+        for (wope::u32 step = 0U; step < 120U; ++step) {
+            for (wope::u32 p = 0U; p < 4U; ++p) {
+                if (handoff_sessions[p].stats().current_tick < 60U) {
+                    const wope::PlayerInputFrame in{
+                        .buttons = static_cast<wope::u16>((step + p) % 3U == 0U ? 1U : 0U),
+                        .move_x = 64,
+                        .move_y = -32,
+                    };
+                    (void)handoff_sessions[p].advance_frame(in);
+                } else {
+                    handoff_sessions[p].poll_network();
+                }
+            }
+            lobby_net.advance_time_ms(16U);
+        }
+        for (wope::u32 f = 0U; f < 10U; ++f) {
+            lobby_net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < 4U; ++p) {
+                handoff_sessions[p].poll_network();
+            }
+        }
+        const wope::u64 h0 = wope::net::compute_simulation_hash(handoff_sims[0]);
+        for (wope::u32 p = 0U; p < 4U; ++p) {
+            if (handoff_sessions[p].stats().current_tick != 60U ||
+                handoff_sessions[p].stats().desync_count != 0U ||
+                wope::net::compute_simulation_hash(handoff_sims[p]) != h0) {
+                return 56;
+            }
+        }
+
+#if !defined(__EMSCRIPTEN__)
+        wope::net::UdpTransport udp_a(0U);
+        wope::net::UdpTransport udp_b(1U);
+        if (!udp_a.bind(0U) || !udp_b.bind(0U) || udp_a.bound_port() == 0U ||
+            udp_b.bound_port() == 0U) {
+            return 57;
+        }
+        if (!udp_a.register_peer({.peer_id = 1U, .host = "127.0.0.1", .port = udp_b.bound_port()}) ||
+            !udp_b.register_peer({.peer_id = 0U, .host = "127.0.0.1", .port = udp_a.bound_port()}) ||
+            udp_a.register_peer({.peer_id = 99U, .host = "invalid-host", .port = 1234U})) {
+            return 57;
+        }
+
+        wope::net::InputBundlePacket udp_pkt{};
+        udp_pkt.player_index = 0U;
+        udp_pkt.newest_tick = 77U;
+        udp_pkt.count = 1U;
+        udp_pkt.frames[0] = {.buttons = 2U, .move_x = 127, .move_y = -127};
+        std::vector<wope::u8> udp_wire{};
+        wope::net::encode_input_bundle(udp_pkt, udp_wire);
+        if (!udp_a.send_unreliable(1U, udp_wire)) {
+            return 58;
+        }
+
+        std::vector<wope::net::NetPacket> rx{};
+        for (int tries = 0; tries < 50 && rx.empty(); ++tries) {
+            udp_b.poll_packets(rx);
+            if (rx.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        wope::net::InputBundlePacket udp_decoded{};
+        if (rx.size() != 1U || rx[0].from_peer != 0U ||
+            !wope::net::decode_input_bundle(rx[0].payload, udp_decoded) ||
+            udp_decoded.newest_tick != 77U || !(udp_decoded.frames[0] == udp_pkt.frames[0])) {
+            return 59;
+        }
+#endif
+
+        // 60. Sparse lobby slot compaction (peer 1 leaves before StartMatch).
+        {
+            wope::net::LoopbackNetwork sparse_net(wope::net::SimulatedLinkConfig{
+                .base_latency_ms = 10U,
+                .jitter_ms = 0U,
+                .packet_loss_rate = 0.0F,
+                .rng_seed = 0x11112222ULL,
+            });
+            wope::net::LoopbackTransport st0(sparse_net, 10U);
+            wope::net::LoopbackTransport st1(sparse_net, 11U);
+            wope::net::LoopbackTransport st2(sparse_net, 12U);
+            wope::net::LoopbackTransport st3(sparse_net, 13U);
+
+            wope::net::SessionManager s0(st0, scfg);
+            wope::net::SessionManager s1(st1, scfg);
+            wope::net::SessionManager s2(st2, scfg);
+            wope::net::SessionManager s3(st3, scfg);
+
+            (void)s0.create_room("SPAR");
+            (void)s1.join_room(10U, "SPAR");
+            (void)s2.join_room(10U, "SPAR");
+            (void)s3.join_room(10U, "SPAR");
+            for (int i = 0; i < 10; ++i) {
+                sparse_net.advance_time_ms(16U);
+                s0.update(0.016F);
+                s1.update(0.016F);
+                s2.update(0.016F);
+                s3.update(0.016F);
+            }
+            s1.leave_room();
+            for (int i = 0; i < 6; ++i) {
+                sparse_net.advance_time_ms(16U);
+                s0.update(0.016F);
+                s2.update(0.016F);
+                s3.update(0.016F);
+            }
+            if (!s0.start_match(0xABCDULL)) {
+                return 60;
+            }
+            for (int i = 0; i < 8; ++i) {
+                sparse_net.advance_time_ms(16U);
+                s0.update(0.016F);
+                s2.update(0.016F);
+                s3.update(0.016F);
+            }
+            const auto rc0 = s0.build_rollback_config();
+            const auto rc2 = s2.build_rollback_config();
+            const auto rc3 = s3.build_rollback_config();
+            if (rc0.player_count != 3U || rc0.local_player_index != 0U ||
+                rc2.player_count != 3U || rc2.local_player_index != 1U ||
+                rc3.player_count != 3U || rc3.local_player_index != 2U) {
+                return 60;
+            }
+
+            std::array<DeterministicArenaSim, 3> sparse_sims{};
+            std::array<wope::net::RollbackSession, 3> sparse_sessions{{
+                {sparse_sims[0], st0, rc0},
+                {sparse_sims[1], st2, rc2},
+                {sparse_sims[2], st3, rc3},
+            }};
+            for (wope::u32 step = 0U; step < 60U; ++step) {
+                for (wope::u32 p = 0U; p < 3U; ++p) {
+                    if (sparse_sessions[p].stats().current_tick < 30U) {
+                        (void)sparse_sessions[p].advance_frame(wope::PlayerInputFrame{
+                            .buttons = static_cast<wope::u16>(p & 1U),
+                            .move_x = 32,
+                            .move_y = 0,
+                        });
+                    } else {
+                        sparse_sessions[p].poll_network();
+                    }
+                }
+                sparse_net.advance_time_ms(16U);
+            }
+            for (int i = 0; i < 6; ++i) {
+                sparse_net.advance_time_ms(16U);
+                for (wope::u32 p = 0U; p < 3U; ++p) {
+                    sparse_sessions[p].poll_network();
+                }
+            }
+            const wope::u64 sh0 = wope::net::compute_simulation_hash(sparse_sims[0]);
+            for (wope::u32 p = 0U; p < 3U; ++p) {
+                if (sparse_sessions[p].stats().desync_count != 0U ||
+                    wope::net::compute_simulation_hash(sparse_sims[p]) != sh0) {
+                    return 60;
+                }
+            }
+        }
+
+        // 61. Packet loss (25%) during ReadyToggle and StartMatch.
+        {
+            wope::net::LoopbackNetwork lossy_net(wope::net::SimulatedLinkConfig{
+                .base_latency_ms = 15U,
+                .jitter_ms = 5U,
+                .packet_loss_rate = 0.25F,
+                .rng_seed = 0x77778888ULL,
+            });
+            wope::net::LoopbackTransport lt_a(lossy_net, 0U);
+            wope::net::LoopbackTransport lt_b(lossy_net, 1U);
+            wope::net::LoopbackTransport lt_c(lossy_net, 2U);
+            wope::net::SessionManager sa(lt_a, scfg);
+            wope::net::SessionManager sb(lt_b, scfg);
+            wope::net::SessionManager sc(lt_c, scfg);
+
+            (void)sa.create_room("LOSS");
+            (void)sb.join_room(0U, "LOSS");
+            (void)sc.join_room(0U, "LOSS");
+            for (int i = 0; i < 60 &&
+                            (sb.state() != wope::net::SessionState::Lobby ||
+                             sc.state() != wope::net::SessionState::Lobby);
+                 ++i) {
+                lossy_net.advance_time_ms(20U);
+                sa.update(0.020F);
+                sb.update(0.020F);
+                sc.update(0.020F);
+            }
+            if (sb.state() != wope::net::SessionState::Lobby ||
+                sc.state() != wope::net::SessionState::Lobby) {
+                return 61;
+            }
+            sa.set_local_ready(true);
+            sb.set_local_ready(true);
+            sc.set_local_ready(true);
+            for (int i = 0; i < 60 && !sa.all_ready(); ++i) {
+                lossy_net.advance_time_ms(20U);
+                sa.update(0.020F);
+                sb.update(0.020F);
+                sc.update(0.020F);
+            }
+            if (!sa.all_ready() || !sa.start_match(0x9999ULL)) {
+                return 61;
+            }
+            for (int i = 0; i < 30 &&
+                            (sb.state() != wope::net::SessionState::InGame ||
+                             sc.state() != wope::net::SessionState::InGame);
+                 ++i) {
+                lossy_net.advance_time_ms(20U);
+                sa.update(0.020F);
+                sb.update(0.020F);
+                sc.update(0.020F);
+            }
+            if (sb.state() != wope::net::SessionState::InGame ||
+                sc.state() != wope::net::SessionState::InGame) {
+                return 61;
+            }
+        }
+
+        // 62. Reordered LobbyState arriving while client is Joining (JoinAccept dropped).
+        {
+            wope::net::LoopbackNetwork order_net(wope::net::SimulatedLinkConfig{
+                .base_latency_ms = 0U,
+                .jitter_ms = 0U,
+                .packet_loss_rate = 0.0F,
+                .rng_seed = 1ULL,
+            });
+            wope::net::LoopbackTransport ot0(order_net, 0U);
+            wope::net::LoopbackTransport ot1(order_net, 1U);
+            wope::net::SessionManager os0(ot0, scfg);
+            wope::net::SessionManager os1(ot1, scfg);
+
+            (void)os0.create_room("ORDR");
+            (void)os1.join_room(0U, "ORDR");
+            // Drop JoinRequest from wire so client stays in Joining, then inject LobbyState directly.
+            std::vector<wope::net::NetPacket> drained{};
+            ot0.poll_packets(drained);
+
+            wope::net::LobbyStatePacket ls{};
+            ls.room_code = {'O', 'R', 'D', 'R'};
+            ls.max_players = 4U;
+            ls.occupied_mask = 0b0011U;
+            ls.ready_mask = 0U;
+            ls.roster_peers = {0U, 1U, wope::net::kInvalidPeerId, wope::net::kInvalidPeerId};
+            std::vector<wope::u8> ls_wire{};
+            wope::net::encode_lobby_state(ls, ls_wire);
+            (void)ot0.send_unreliable(1U, ls_wire);
+            os1.update(0.016F);
+            if (os1.state() != wope::net::SessionState::Lobby || os1.local_slot() != 1U) {
+                return 62;
+            }
+
+            // 63. Client host heartbeat timeout transitions to Disconnected.
+            for (int i = 0; i < 400 && os1.state() == wope::net::SessionState::Lobby; ++i) {
+                os1.update(0.020F);
+            }
+            if (os1.state() != wope::net::SessionState::Disconnected) {
+                return 63;
+            }
+        }
+
+        // 64. Protocol bounds validation & kInvalidPeerId JoinRequest rejection.
+        {
+            wope::net::JoinAcceptPacket bad_acc{};
+            bad_acc.max_players = 4U;
+            bad_acc.assigned_slot = 4U;
+            std::vector<wope::u8> bad_wire{};
+            wope::net::encode_join_accept(bad_acc, bad_wire);
+            wope::net::JoinAcceptPacket decoded{};
+            if (wope::net::decode_join_accept(bad_wire, decoded)) {
+                return 64;
+            }
+
+            bad_acc.max_players = 12U;
+            bad_acc.assigned_slot = 0U;
+            wope::net::encode_join_accept(bad_acc, bad_wire);
+            if (wope::net::decode_join_accept(bad_wire, decoded)) {
+                return 64;
+            }
+
+            class SpoofInvalidPeerTransport final : public wope::net::INetworkTransport {
+            public:
+                [[nodiscard]] wope::net::PeerId local_peer_id() const noexcept override {
+                    return 0U;
+                }
+                bool send_unreliable(wope::net::PeerId, std::span<const wope::u8>) override {
+                    return true;
+                }
+                void poll_packets(std::vector<wope::net::NetPacket>& out) override {
+                    if (!sent_) {
+                        sent_ = true;
+                        wope::net::JoinRequestPacket req{.room_code = {'T', 'E', 'S', 'T'},
+                                                         .client_peer = wope::net::kInvalidPeerId};
+                        std::vector<wope::u8> wire{};
+                        wope::net::encode_join_request(req, wire);
+                        out.push_back({.from_peer = wope::net::kInvalidPeerId,
+                                       .payload = std::move(wire)});
+                    }
+                }
+                [[nodiscard]] wope::u32 peer_rtt_ms(wope::net::PeerId) const noexcept override {
+                    return 0U;
+                }
+
+            private:
+                bool sent_{false};
+            } spoof_tp;
+
+            wope::net::SessionManager host_sm(spoof_tp, scfg);
+            (void)host_sm.create_room("TEST");
+            host_sm.update(0.016F);
+            if (host_sm.occupied_count() != 1U) {
+                return 64;
+            }
         }
     }
 
