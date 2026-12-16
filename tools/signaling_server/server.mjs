@@ -27,8 +27,38 @@ function removeClient(key) {
   }
 }
 
+udp.on('error', (err) => {
+  console.error('WOPE UDP error:', err);
+});
+
 udp.on('message', (msg, rinfo) => {
   const key = endpointKey(rinfo);
+
+  // Fast-path binary WRLY relay envelope: ['W','R','L','Y', fromPeer(u32LE), toPeer(u32LE), payload...]
+  if (msg.length >= 12 && msg[0] === 0x57 && msg[1] === 0x52 && msg[2] === 0x4C && msg[3] === 0x59) {
+    const membership = endpointToRoom.get(key);
+    if (!membership) return;
+    const room = rooms.get(membership.roomCode);
+    if (!room) return;
+
+    const self = room.get(key);
+    if (self) self.lastSeen = Date.now();
+
+    const targetPeer = msg.readUInt32LE(8);
+    for (const [memberKey, member] of room.entries()) {
+      if (memberKey !== key && Number(member.peerId) === targetPeer) {
+        udp.send(msg, member.port, member.address);
+        return;
+      }
+    }
+    for (const [memberKey, member] of room.entries()) {
+      if (memberKey !== key) {
+        udp.send(msg, member.port, member.address);
+      }
+    }
+    return;
+  }
+
   const text = msg.toString('utf8');
 
   if (text.startsWith('JOIN ')) {
@@ -104,6 +134,10 @@ const healthServer = http.createServer((req, res) => {
   }
   res.writeHead(404);
   res.end('Not Found');
+});
+
+healthServer.on('error', (err) => {
+  console.error('WOPE HTTP error:', err);
 });
 
 udp.bind(UDP_PORT, () => {

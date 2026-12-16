@@ -77,17 +77,22 @@ protected:
         auto& reg = scene_.world().registry();
         auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
 
-        // Drop-in local co-op: Gamepad 1..3 Start/South or 'X' key adds next player (up to 4P).
-        if (state.phase == battle_city::GamePhase::Playing && state.active_player_count < 4U) {
+        // Drop-in local co-op: Gamepad 1..3 Start/South or 'X' key adds a player (up to 4P).
+        if (state.phase == battle_city::GamePhase::Playing) {
             for (wope::u32 p = 1U; p < 4U; ++p) {
-                if (state.player_lives[p] == 0 && state.player_entities[p] == entt::null &&
+                if (!state.player_joined[p] &&
                     (input().is_gamepad_pressed(p, wope::GamepadButton::Start) ||
                      input().is_gamepad_pressed(p, wope::GamepadButton::South))) {
                     drop_in_player(p);
                 }
             }
-            if (input().is_key_pressed(wope::KeyCode::X) && state.active_player_count < 4U) {
-                drop_in_player(state.active_player_count);
+            if (input().is_key_pressed(wope::KeyCode::X)) {
+                for (wope::u32 p = 1U; p < 4U; ++p) {
+                    if (!state.player_joined[p]) {
+                        drop_in_player(p);
+                        break;
+                    }
+                }
             }
         }
 
@@ -271,24 +276,28 @@ private:
         wave_queue_ = std::move(stage.enemy_wave);
 
         auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
-        const wope::u32 kept_players = reset_score_and_lives ? 1U : state.active_player_count;
+        const auto kept_joined = reset_score_and_lives
+                                     ? std::array<bool, 4>{true, false, false, false}
+                                     : state.player_joined;
         auto kept_player_lives = state.player_lives;
-        if (reset_score_and_lives) {
-            kept_player_lives = {3, 0, 0, 0};
-        } else {
-            for (wope::u32 i = 0U; i < kept_players; ++i) {
-                kept_player_lives[i] = std::max(1, kept_player_lives[i]);
-            }
-        }
+        wope::u32 kept_players = 0U;
         wope::i32 total_lives = 0;
-        for (wope::u32 i = 0U; i < kept_players; ++i) {
-            total_lives += kept_player_lives[i];
+        for (wope::u32 i = 0U; i < 4U; ++i) {
+            if (kept_joined[i]) {
+                kept_player_lives[i] =
+                    reset_score_and_lives ? 3 : std::max(1, kept_player_lives[i]);
+                ++kept_players;
+                total_lives += kept_player_lives[i];
+            } else {
+                kept_player_lives[i] = 0;
+            }
         }
         const wope::u32 kept_score = reset_score_and_lives ? 0U : state.score;
         state = battle_city::BattleStateComponent{};
         state.phase = battle_city::GamePhase::StageIntro;
         state.stage_index = clamped_stage;
         state.active_player_count = kept_players;
+        state.player_joined = kept_joined;
         state.player_lives = kept_player_lives;
         state.lives = total_lives;
         state.score = kept_score;
@@ -361,7 +370,10 @@ private:
             {32.0F, 192.0F},
             {160.0F, 192.0F},
         }};
-        for (wope::u32 p = 0U; p < state.active_player_count; ++p) {
+        for (wope::u32 p = 0U; p < 4U; ++p) {
+            if (!state.player_joined[p]) {
+                continue;
+            }
             const auto player_spawn = world.create_entity();
             reg.emplace<wope::components::TransformComponent>(
                 player_spawn, wope::components::TransformComponent{
@@ -398,9 +410,22 @@ private:
         auto& world = scene_.world();
         auto& reg = world.registry();
         auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
-        state.active_player_count = std::max(state.active_player_count, player_index + 1U);
+        if (state.player_joined[player_index]) {
+            return;
+        }
+        state.player_joined[player_index] = true;
         state.player_lives[player_index] = 3;
-        state.lives += 3;
+
+        wope::u32 joined_count = 0U;
+        wope::i32 total_lives = 0;
+        for (wope::u32 i = 0U; i < 4U; ++i) {
+            if (state.player_joined[i]) {
+                ++joined_count;
+                total_lives += std::max(0, state.player_lives[i]);
+            }
+        }
+        state.active_player_count = joined_count;
+        state.lives = total_lives;
 
         const auto sp = world.create_entity();
         reg.emplace<wope::components::TransformComponent>(
@@ -427,7 +452,8 @@ private:
     void render_hud(const battle_city::BattleStateComponent& state) {
         // Top header strip: Score.
         char score_buf[32]{};
-        std::snprintf(score_buf, sizeof(score_buf), "1P %06u", state.score);
+        std::snprintf(score_buf, sizeof(score_buf), "%uP %06u", state.active_player_count,
+                      state.score);
         battle_city::draw_pixel_text(renderer(), {16.0F, 5.0F}, score_buf, battle_city::kNesWhite,
                                      1.0F);
 
