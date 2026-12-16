@@ -1,5 +1,6 @@
 #include "wope/wope.hpp"
 
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -13,6 +14,70 @@ struct TestEventRecorder {
     void on_wall_hit(const wope::WallHitEvent& e) { wall_hits.push_back(e); }
     void on_hit(const wope::HitEvent& e) { hits.push_back(e); }
     void on_trigger(const wope::TriggerEvent& e) { triggers.push_back(e); }
+};
+
+class DeterministicArenaSim final : public wope::net::ISimulation {
+public:
+    DeterministicArenaSim() : rng_(0xCAFEBABE12345678ULL) {
+        for (wope::u32 i = 0U; i < wope::net::kDefaultMaxPlayers; ++i) {
+            const auto e = world_.create_entity();
+            players_[i] = e;
+            world_.registry().emplace<wope::components::TransformComponent>(
+                e, wope::components::TransformComponent{
+                       .position = {static_cast<wope::f32>(i * 32U), 16.0F, 0.0F}});
+            world_.registry().emplace<wope::components::VelocityComponent>(e);
+        }
+    }
+
+    void advance_tick([[maybe_unused]] wope::u32 tick,
+                      std::span<const wope::PlayerInputFrame> inputs) override {
+        constexpr wope::f32 kDt = 1.0F / 60.0F;
+        auto& reg = world_.registry();
+        for (wope::u32 i = 0U; i < wope::net::kDefaultMaxPlayers; ++i) {
+            const wope::PlayerInputFrame in =
+                i < inputs.size() ? inputs[i] : wope::PlayerInputFrame{};
+            auto& tf = reg.get<wope::components::TransformComponent>(players_[i]);
+            auto& vel = reg.get<wope::components::VelocityComponent>(players_[i]);
+            const wope::Vec2 move = in.move_vec();
+            vel.velocity = wope::Vec2{move.x * 60.0F, move.y * 60.0F};
+            tf.position.x += vel.velocity.x * kDt;
+            tf.position.y += vel.velocity.y * kDt;
+            if (in.has_button(1U)) {
+                score_[i] += 10U + rng_.next_range(5U);
+            }
+        }
+    }
+
+    void save_state(wope::net::ByteWriter& writer) const override {
+        writer.write_rng(rng_);
+        const auto& reg = world_.registry();
+        for (wope::u32 i = 0U; i < wope::net::kDefaultMaxPlayers; ++i) {
+            const auto& tf = reg.get<wope::components::TransformComponent>(players_[i]);
+            const auto& vel = reg.get<wope::components::VelocityComponent>(players_[i]);
+            writer.write_vec3(tf.position);
+            writer.write_vec2(vel.velocity);
+            writer.write_u32(score_[i]);
+        }
+    }
+
+    bool load_state(wope::net::ByteReader& reader) override {
+        reader.read_rng(rng_);
+        auto& reg = world_.registry();
+        for (wope::u32 i = 0U; i < wope::net::kDefaultMaxPlayers; ++i) {
+            auto& tf = reg.get<wope::components::TransformComponent>(players_[i]);
+            auto& vel = reg.get<wope::components::VelocityComponent>(players_[i]);
+            tf.position = reader.read_vec3();
+            vel.velocity = reader.read_vec2();
+            score_[i] = reader.read_u32();
+        }
+        return reader.ok();
+    }
+
+private:
+    wope::ecs::World world_{};
+    std::array<wope::ecs::Entity, wope::net::kDefaultMaxPlayers> players_{};
+    std::array<wope::u32, wope::net::kDefaultMaxPlayers> score_{};
+    wope::DeterministicRng rng_{};
 };
 
 }  // namespace
@@ -445,6 +510,74 @@ int main() {
     if (pad_input.is_gamepad_down(0U, wope::GamepadButton::South) ||
         pad_input.connected_gamepad_count() != 1U) {
         return 36;
+    }
+
+    // 11. DeterministicRng, ByteWriter/ByteReader (-0.0F normalization), and SnapshotBuffer
+    wope::DeterministicRng rng_a(42ULL);
+    wope::DeterministicRng rng_b(42ULL);
+    for (int i = 0; i < 8; ++i) {
+        if (rng_a.next_u32() != rng_b.next_u32() || rng_a.next_range(7U) != rng_b.next_range(7U) ||
+            rng_a.next_range(7U) >= 7U || rng_b.next_range(7U) >= 7U) {
+            return 37;
+        }
+    }
+
+    std::vector<wope::u8> buf_pos{};
+    std::vector<wope::u8> buf_neg{};
+    wope::net::ByteWriter w_pos(buf_pos);
+    wope::net::ByteWriter w_neg(buf_neg);
+    w_pos.write_f32(+0.0F);
+    w_neg.write_f32(-0.0F);
+    if (wope::net::fnv1a_64(buf_pos) != wope::net::fnv1a_64(buf_neg)) {
+        return 38;
+    }
+
+    wope::net::ByteReader bad_reader(buf_pos);
+    (void)bad_reader.read_u32();
+    (void)bad_reader.read_u8();  // Out of bounds
+    if (bad_reader.ok()) {
+        return 39;
+    }
+
+    // 4-player ECS SnapshotBuffer save / rollback / resimulation determinism
+    DeterministicArenaSim sim{};
+    wope::net::SnapshotBuffer snapshots(16U);
+    std::array<std::array<wope::PlayerInputFrame, 4>, 60> tape{};
+    for (wope::u32 t = 0U; t < 60U; ++t) {
+        for (wope::u32 p = 0U; p < 4U; ++p) {
+            tape[t][p] = wope::PlayerInputFrame{
+                .buttons = static_cast<wope::u16>((t + p) % 5U == 0U ? 1U : 0U),
+                .move_x = static_cast<wope::i8>((p % 2U == 0U) ? 80 : -60),
+                .move_y = static_cast<wope::i8>((t % 3U == 0U) ? 40 : -20),
+            };
+        }
+        (void)snapshots.save(t, sim);
+        sim.advance_tick(t, tape[t]);
+    }
+    const wope::u64 hash_at_60 = wope::net::compute_simulation_hash(sim);
+    if (snapshots.has_tick(0U) || !snapshots.has_tick(52U)) {
+        return 40;
+    }
+
+    if (!snapshots.load(52U, sim)) {
+        return 41;
+    }
+    for (wope::u32 t = 52U; t < 60U; ++t) {
+        sim.advance_tick(t, tape[t]);
+    }
+    if (wope::net::compute_simulation_hash(sim) != hash_at_60) {
+        return 42;
+    }
+
+    if (!snapshots.load(52U, sim)) {
+        return 43;
+    }
+    tape[53][1].buttons ^= 1U;
+    for (wope::u32 t = 52U; t < 60U; ++t) {
+        sim.advance_tick(t, tape[t]);
+    }
+    if (wope::net::compute_simulation_hash(sim) == hash_at_60) {
+        return 44;
     }
 
     return 0;
