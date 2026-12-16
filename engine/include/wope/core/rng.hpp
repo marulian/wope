@@ -1,0 +1,62 @@
+#pragma once
+
+/**
+ * @file rng.hpp
+ * @brief Deterministic PCG32 PRNG suitable for rollback netcode and replay synchronization.
+ */
+
+#include "wope/core/types.hpp"
+
+namespace wope {
+
+class DeterministicRng {
+public:
+    explicit constexpr DeterministicRng(u64 seed = 0x853C49E6748FEA9BULL,
+                                        u64 stream = 0xDA3E39CB94B95BDBULL) noexcept
+        : state_(0ULL), inc_((stream << 1U) | 1ULL) {
+        (void)next_u32();
+        state_ += seed;
+        (void)next_u32();
+    }
+
+    constexpr u32 next_u32() noexcept {
+        const u64 old_state = state_;
+        state_ = old_state * 6364136223846793005ULL + inc_;
+        const u32 xorshifted = static_cast<u32>(((old_state >> 18U) ^ old_state) >> 27U);
+        const u32 rot = static_cast<u32>(old_state >> 59U);
+        return (xorshifted >> rot) | (xorshifted << ((0U - rot) & 31U));
+    }
+
+    constexpr u32 next_range(u32 bound) noexcept {
+        if (bound == 0U) {
+            return 0U;
+        }
+        const u32 threshold = (0U - bound) % bound;
+        for (;;) {
+            const u32 r = next_u32();
+            if (r >= threshold) {
+                return r % bound;
+            }
+        }
+    }
+
+    constexpr f32 next_unit_f32() noexcept {
+        return static_cast<f32>(next_u32() >> 8U) * (1.0F / 16777216.0F);
+    }
+
+    [[nodiscard]] constexpr u64 raw_state() const noexcept { return state_; }
+    [[nodiscard]] constexpr u64 raw_inc() const noexcept { return inc_; }
+
+    constexpr void set_raw_state(u64 state, u64 inc) noexcept {
+        state_ = state;
+        inc_ = inc | 1ULL;
+    }
+
+    [[nodiscard]] constexpr bool operator==(const DeterministicRng&) const noexcept = default;
+
+private:
+    u64 state_{0ULL};
+    u64 inc_{1ULL};
+};
+
+}  // namespace wope
