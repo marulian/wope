@@ -12,9 +12,7 @@ target_link_libraries(wope_sandbox
 
 if(WIN32)
     add_custom_command(TARGET wope_sandbox POST_BUILD
-        COMMAND $<$<BOOL:$<TARGET_RUNTIME_DLLS:wope_sandbox>>:${CMAKE_COMMAND}>
-        ARGS
-            -E copy_if_different
+        COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_sandbox>>,copy_if_different,true>
             $<TARGET_RUNTIME_DLLS:wope_sandbox>
             $<TARGET_FILE_DIR:wope_sandbox>
         COMMAND_EXPAND_LISTS

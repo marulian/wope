@@ -13,9 +13,7 @@ target_link_libraries(wope_battle_city
 
 if(WIN32)
     add_custom_command(TARGET wope_battle_city POST_BUILD
-        COMMAND $<$<BOOL:$<TARGET_RUNTIME_DLLS:wope_battle_city>>:${CMAKE_COMMAND}>
-        ARGS
-            -E copy_if_different
+        COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_battle_city>>,copy_if_different,true>
             $<TARGET_RUNTIME_DLLS:wope_battle_city>
             $<TARGET_FILE_DIR:wope_battle_city>
         COMMAND_EXPAND_LISTS
