@@ -11,6 +11,9 @@ add_library(wope_engine STATIC
     src/platform/input.cpp
     src/renderer/renderer.cpp
     src/audio/audio_device.cpp
+    src/net/loopback_transport.cpp
+    src/net/protocol.cpp
+    src/net/rollback_session.cpp
     src/net/snapshot_buffer.cpp
     src/scene/scene.cpp
 )
