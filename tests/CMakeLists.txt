@@ -12,9 +12,7 @@ target_link_libraries(wope_smoke_test
 
 if(WIN32)
     add_custom_command(TARGET wope_smoke_test POST_BUILD
-        COMMAND $<$<BOOL:$<TARGET_RUNTIME_DLLS:wope_smoke_test>>:${CMAKE_COMMAND}>
-        ARGS
-            -E copy_if_different
+        COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_smoke_test>>,copy_if_different,true>
             $<TARGET_RUNTIME_DLLS:wope_smoke_test>
             $<TARGET_FILE_DIR:wope_smoke_test>
         COMMAND_EXPAND_LISTS
