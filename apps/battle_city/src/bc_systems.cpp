@@ -563,7 +563,17 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
 }
 
 PlayerTankSystem::PlayerTankSystem(const wope::Input& input, const BattleTextures& textures)
-    : input_(input), textures_(textures) {}
+    : input_(input), textures_(textures) {
+    constexpr wope::u16 kFireButtonMask = 1U << 0U;
+    action_map_.stick_deadzone = 0.25F;
+    action_map_.bind_action(wope::ActionBinding{
+        .button_mask = kFireButtonMask,
+        .primary_key = wope::KeyCode::Space,
+        .secondary_key = wope::KeyCode::Z,
+        .primary_gamepad = wope::GamepadButton::South,
+        .secondary_gamepad = wope::GamepadButton::East,
+    });
+}
 
 void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
     const auto* state = find_battle_state(registry);
@@ -577,15 +587,6 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
             : nullptr;
 
     constexpr wope::u16 kFireButtonMask = 1U << 0U;
-    wope::InputActionMap action_map{};
-    action_map.stick_deadzone = 0.25F;
-    action_map.bind_action(wope::ActionBinding{
-        .button_mask = kFireButtonMask,
-        .primary_key = wope::KeyCode::Space,
-        .secondary_key = wope::KeyCode::Z,
-        .primary_gamepad = wope::GamepadButton::South,
-        .secondary_gamepad = wope::GamepadButton::East,
-    });
 
     auto view = registry.view<PlayerTankComponent, TankComponent,
                               wope::components::TransformComponent,
@@ -606,7 +607,7 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
         }
 
         const wope::PlayerInputFrame frame =
-            action_map.sample(input_, player.player_index, player.player_index == 0U);
+            action_map_.sample(input_, player.player_index, player.player_index == 0U);
         const wope::Vec2 move_vec = frame.move_vec();
         const bool stick_vert = std::abs(move_vec.y) >= std::abs(move_vec.x);
         const bool up = stick_vert && move_vec.y < -0.05F;
@@ -1004,8 +1005,10 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
                     const wope::u32 p_idx = tank.player_index % 4U;
                     --state->player_lives[p_idx];
                     wope::i32 total_lives = 0;
-                    for (wope::u32 i = 0U; i < state->active_player_count; ++i) {
-                        total_lives += std::max(0, state->player_lives[i]);
+                    for (wope::u32 i = 0U; i < 4U; ++i) {
+                        if (state->player_joined[i]) {
+                            total_lives += std::max(0, state->player_lives[i]);
+                        }
                     }
                     state->lives = total_lives;
                     if (state->player_lives[p_idx] > 0) {

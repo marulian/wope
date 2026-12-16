@@ -227,7 +227,8 @@ bool decode_join_accept(std::span<const u8> payload, JoinAcceptPacket& out) noex
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         out.roster_peers[i] = reader.read_u32();
     }
-    return reader.ok() && reader.remaining() == 0U;
+    return reader.ok() && reader.remaining() == 0U && out.max_players >= 1U &&
+           out.max_players <= kMaxSupportedPlayers && out.assigned_slot < out.max_players;
 }
 
 bool decode_join_reject(std::span<const u8> payload, JoinRejectPacket& out) noexcept {
@@ -255,7 +256,8 @@ bool decode_lobby_state(std::span<const u8> payload, LobbyStatePacket& out) noex
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         out.roster_peers[i] = reader.read_u32();
     }
-    return reader.ok() && reader.remaining() == 0U;
+    return reader.ok() && reader.remaining() == 0U && out.max_players >= 1U &&
+           out.max_players <= kMaxSupportedPlayers;
 }
 
 bool decode_ready_toggle(std::span<const u8> payload, ReadyTogglePacket& out) noexcept {
@@ -267,7 +269,7 @@ bool decode_ready_toggle(std::span<const u8> payload, ReadyTogglePacket& out) no
     (void)reader.read_u8();
     out.player_slot = reader.read_u8();
     out.ready = reader.read_bool();
-    return reader.ok() && reader.remaining() == 0U;
+    return reader.ok() && reader.remaining() == 0U && out.player_slot < kMaxSupportedPlayers;
 }
 
 bool decode_start_match(std::span<const u8> payload, StartMatchPacket& out) noexcept {
@@ -284,7 +286,8 @@ bool decode_start_match(std::span<const u8> payload, StartMatchPacket& out) noex
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         out.player_peers[i] = reader.read_u32();
     }
-    return reader.ok() && reader.remaining() == 0U;
+    return reader.ok() && reader.remaining() == 0U && out.player_count >= 1U &&
+           out.player_count <= kMaxSupportedPlayers;
 }
 
 bool decode_heartbeat(std::span<const u8> payload, HeartbeatPacket& out) noexcept {
@@ -306,7 +309,7 @@ bool decode_leave_room(std::span<const u8> payload, LeaveRoomPacket& out) noexce
     (void)reader.read_u8();
     (void)reader.read_u8();
     out.player_slot = reader.read_u8();
-    return reader.ok() && reader.remaining() == 0U;
+    return reader.ok() && reader.remaining() == 0U && out.player_slot < kMaxSupportedPlayers;
 }
 
 }  // namespace wope::net

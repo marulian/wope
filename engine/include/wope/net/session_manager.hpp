@@ -93,6 +93,13 @@ private:
     std::array<SessionMember, kMaxSupportedPlayers> members_{};
     f32 heartbeat_timer_{0.0F};
     f32 join_retry_timer_{0.0F};
+    bool local_ready_desired_{false};
+    bool host_confirmed_ready_{false};
+    f32 ready_retry_timer_{0.0F};
+    f32 host_heartbeat_timer_{0.0F};
+    u32 start_match_retries_left_{0U};
+    f32 start_match_retry_timer_{0.0F};
+    std::vector<u8> start_match_wire_{};
     std::vector<NetPacket> rx_scratch_{};
     std::vector<u8> tx_scratch_{};
 };

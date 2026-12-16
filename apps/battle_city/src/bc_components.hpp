@@ -87,6 +87,7 @@ struct BattleStateComponent {
     wope::u32 stage_index{0U};
     wope::i32 lives{3};
     wope::u32 active_player_count{1U};
+    std::array<bool, 4> player_joined{true, false, false, false};
     std::array<wope::i32, 4> player_lives{3, 0, 0, 0};
     wope::u32 score{0U};
     wope::u32 enemies_remaining_to_spawn{0U};

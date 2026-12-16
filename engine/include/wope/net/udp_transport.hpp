@@ -29,8 +29,10 @@ public:
     [[nodiscard]] bool is_bound() const noexcept;
     [[nodiscard]] u16 bound_port() const noexcept;
 
-    void register_peer(const PeerEndpoint& endpoint);
+    bool register_peer(const PeerEndpoint& endpoint);
     void remove_peer(PeerId peer_id);
+    bool set_relay_server(const std::string& host, u16 port);
+    void clear_relay_server();
 
     [[nodiscard]] PeerId local_peer_id() const noexcept override { return local_id_; }
     bool send_unreliable(PeerId to_peer, std::span<const u8> payload) override;
