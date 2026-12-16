@@ -2,8 +2,11 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <array>
 #include <utility>
 
+#include "wope/core/events.hpp"
 #include "wope/core/log.hpp"
 #include "wope/platform/input.hpp"
 
@@ -64,20 +67,135 @@ namespace {
     }
 }
 
+[[nodiscard]] GamepadButton translate_gamepad_button(Uint8 button) noexcept {
+    switch (static_cast<SDL_GamepadButton>(button)) {
+        case SDL_GAMEPAD_BUTTON_SOUTH:
+            return GamepadButton::South;
+        case SDL_GAMEPAD_BUTTON_EAST:
+            return GamepadButton::East;
+        case SDL_GAMEPAD_BUTTON_WEST:
+            return GamepadButton::West;
+        case SDL_GAMEPAD_BUTTON_NORTH:
+            return GamepadButton::North;
+        case SDL_GAMEPAD_BUTTON_BACK:
+            return GamepadButton::Back;
+        case SDL_GAMEPAD_BUTTON_GUIDE:
+            return GamepadButton::Guide;
+        case SDL_GAMEPAD_BUTTON_START:
+            return GamepadButton::Start;
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK:
+            return GamepadButton::LeftStick;
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
+            return GamepadButton::RightStick;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+            return GamepadButton::LeftShoulder;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+            return GamepadButton::RightShoulder;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            return GamepadButton::DPadUp;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            return GamepadButton::DPadDown;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            return GamepadButton::DPadLeft;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            return GamepadButton::DPadRight;
+        default:
+            return GamepadButton::Unknown;
+    }
+}
+
+[[nodiscard]] bool translate_gamepad_axis(Uint8 sdl_axis, GamepadAxis& out_axis) noexcept {
+    switch (static_cast<SDL_GamepadAxis>(sdl_axis)) {
+        case SDL_GAMEPAD_AXIS_LEFTX:
+            out_axis = GamepadAxis::LeftX;
+            return true;
+        case SDL_GAMEPAD_AXIS_LEFTY:
+            out_axis = GamepadAxis::LeftY;
+            return true;
+        case SDL_GAMEPAD_AXIS_RIGHTX:
+            out_axis = GamepadAxis::RightX;
+            return true;
+        case SDL_GAMEPAD_AXIS_RIGHTY:
+            out_axis = GamepadAxis::RightY;
+            return true;
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+            out_axis = GamepadAxis::LeftTrigger;
+            return true;
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+            out_axis = GamepadAxis::RightTrigger;
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] f32 normalize_sdl_axis(Sint16 raw) noexcept {
+    return raw < 0 ? (static_cast<f32>(raw) / 32768.0F) : (static_cast<f32>(raw) / 32767.0F);
+}
+
 }  // namespace
 
 struct Window::Impl {
     SDL_Window* window{nullptr};
     bool sdl_initialized{false};
+    bool gamepad_enabled{false};
+    std::array<SDL_Gamepad*, kMaxGamepads> gamepads{};
+    std::array<SDL_JoystickID, kMaxGamepads> gamepad_ids{};
+
+    [[nodiscard]] u32 find_gamepad_slot(SDL_JoystickID id) const noexcept {
+        for (u32 slot = 0U; slot < kMaxGamepads; ++slot) {
+            if (gamepads[slot] != nullptr && gamepad_ids[slot] == id) {
+                return slot;
+            }
+        }
+        return kMaxGamepads;
+    }
+
+    u32 open_gamepad(SDL_JoystickID id) {
+        const u32 existing = find_gamepad_slot(id);
+        if (existing < kMaxGamepads) {
+            return existing;
+        }
+        for (u32 slot = 0U; slot < kMaxGamepads; ++slot) {
+            if (gamepads[slot] == nullptr) {
+                SDL_Gamepad* pad = SDL_OpenGamepad(id);
+                if (pad != nullptr) {
+                    gamepads[slot] = pad;
+                    gamepad_ids[slot] = id;
+                    return slot;
+                }
+                Log::write(LogLevel::Warn, "Window", SDL_GetError());
+                return kMaxGamepads;
+            }
+        }
+        return kMaxGamepads;
+    }
+
+    u32 close_gamepad(SDL_JoystickID id) {
+        const u32 slot = find_gamepad_slot(id);
+        if (slot < kMaxGamepads) {
+            SDL_CloseGamepad(gamepads[slot]);
+            gamepads[slot] = nullptr;
+            gamepad_ids[slot] = 0;
+        }
+        return slot;
+    }
 };
 
 Window::Window(WindowConfig config)
     : impl_(std::make_unique<Impl>()), config_(std::move(config)) {
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        Log::write(LogLevel::Critical, "Window", SDL_GetError());
-        return;
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+        impl_->sdl_initialized = true;
+        impl_->gamepad_enabled = true;
+    } else {
+        Log::write(LogLevel::Warn, "Window",
+                   "SDL_INIT_GAMEPAD failed; retrying with SDL_INIT_VIDEO only");
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            Log::write(LogLevel::Critical, "Window", SDL_GetError());
+            return;
+        }
+        impl_->sdl_initialized = true;
     }
-    impl_->sdl_initialized = true;
 
     SDL_WindowFlags flags = 0;
     if (config_.resizable) {
@@ -91,11 +209,29 @@ Window::Window(WindowConfig config)
         return;
     }
 
+    if (impl_->gamepad_enabled) {
+        int count = 0;
+        SDL_JoystickID* ids = SDL_GetGamepads(&count);
+        if (ids != nullptr) {
+            for (int i = 0; i < count; ++i) {
+                impl_->open_gamepad(ids[i]);
+            }
+            SDL_free(ids);
+        }
+    }
+
     open_ = true;
 }
 
 Window::~Window() {
     if (impl_ != nullptr) {
+        for (u32 slot = 0U; slot < kMaxGamepads; ++slot) {
+            if (impl_->gamepads[slot] != nullptr) {
+                SDL_CloseGamepad(impl_->gamepads[slot]);
+                impl_->gamepads[slot] = nullptr;
+                impl_->gamepad_ids[slot] = 0;
+            }
+        }
         if (impl_->window != nullptr) {
             SDL_DestroyWindow(impl_->window);
             impl_->window = nullptr;
@@ -113,10 +249,23 @@ void* Window::native_handle() const noexcept {
 
 void Window::poll_events() {
     Input unused{};
-    poll_events(unused);
+    poll_events(unused, nullptr);
 }
 
 void Window::poll_events(Input& input) {
+    poll_events(input, nullptr);
+}
+
+void Window::poll_events(Input& input, EventBus* events) {
+    if (impl_ != nullptr && impl_->gamepad_enabled) {
+        // Ensure pre-opened gamepads are marked connected in Input.
+        for (u32 slot = 0U; slot < kMaxGamepads; ++slot) {
+            if (impl_->gamepads[slot] != nullptr && !input.is_gamepad_connected(slot)) {
+                input.set_gamepad_connected(slot, true);
+            }
+        }
+    }
+
     SDL_Event event{};
     while (SDL_PollEvent(&event)) {
         switch (event.type) {
@@ -146,16 +295,74 @@ void Window::poll_events(Input& input) {
 
             case SDL_EVENT_MOUSE_WHEEL: {
                 const f32 wheel_y = (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
-                    ? -event.wheel.y
-                    : event.wheel.y;
+                                        ? -event.wheel.y
+                                        : event.wheel.y;
                 input.add_scroll_delta(wheel_y);
                 break;
             }
+
+            case SDL_EVENT_GAMEPAD_ADDED:
+                if (impl_ != nullptr && impl_->gamepad_enabled) {
+                    const u32 slot = impl_->open_gamepad(event.gdevice.which);
+                    if (slot < kMaxGamepads) {
+                        input.set_gamepad_connected(slot, true);
+                        if (events != nullptr) {
+                            events->enqueue<GamepadConnectedEvent>(GamepadConnectedEvent{slot});
+                        }
+                    }
+                }
+                break;
+
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                if (impl_ != nullptr && impl_->gamepad_enabled) {
+                    const u32 slot = impl_->close_gamepad(event.gdevice.which);
+                    if (slot < kMaxGamepads) {
+                        input.set_gamepad_connected(slot, false);
+                        if (events != nullptr) {
+                            events->enqueue<GamepadDisconnectedEvent>(
+                                GamepadDisconnectedEvent{slot});
+                        }
+                    }
+                }
+                break;
+
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            case SDL_EVENT_GAMEPAD_BUTTON_UP:
+                if (impl_ != nullptr && impl_->gamepad_enabled) {
+                    const u32 slot = impl_->find_gamepad_slot(event.gbutton.which);
+                    if (slot < kMaxGamepads) {
+                        input.set_gamepad_button(slot,
+                                                 translate_gamepad_button(event.gbutton.button),
+                                                 event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+                    }
+                }
+                break;
+
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+                if (impl_ != nullptr && impl_->gamepad_enabled) {
+                    const u32 slot = impl_->find_gamepad_slot(event.gaxis.which);
+                    GamepadAxis axis{};
+                    if (slot < kMaxGamepads && translate_gamepad_axis(event.gaxis.axis, axis)) {
+                        input.set_gamepad_axis(slot, axis, normalize_sdl_axis(event.gaxis.value));
+                    }
+                }
+                break;
 
             default:
                 break;
         }
     }
+}
+
+bool Window::rumble_gamepad(u32 slot, f32 low_frequency, f32 high_frequency, u32 duration_ms) {
+    if (impl_ == nullptr || slot >= kMaxGamepads || impl_->gamepads[slot] == nullptr) {
+        return false;
+    }
+    const auto low =
+        static_cast<Uint16>(std::clamp(low_frequency, 0.0F, 1.0F) * 65535.0F);
+    const auto high =
+        static_cast<Uint16>(std::clamp(high_frequency, 0.0F, 1.0F) * 65535.0F);
+    return SDL_RumbleGamepad(impl_->gamepads[slot], low, high, duration_ms);
 }
 
 }  // namespace wope

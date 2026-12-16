@@ -30,6 +30,7 @@
 
 #include "wope/math/math.hpp"
 #include "wope/platform/input.hpp"
+#include "wope/platform/input_frame.hpp"
 #include "wope/platform/window.hpp"
 #include "wope/renderer/render_types.hpp"
 #include "wope/renderer/renderer.hpp"

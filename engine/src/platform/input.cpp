@@ -1,5 +1,8 @@
 #include "wope/platform/input.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace wope {
 
 namespace {
@@ -9,11 +12,36 @@ namespace {
     return idx < static_cast<usize>(KeyCode::Count) ? idx : 0U;
 }
 
+[[nodiscard]] constexpr usize gamepad_button_index(GamepadButton button) noexcept {
+    const auto idx = static_cast<usize>(button);
+    return idx < static_cast<usize>(GamepadButton::Count) ? idx : 0U;
+}
+
+[[nodiscard]] constexpr usize gamepad_axis_index(GamepadAxis axis) noexcept {
+    const auto idx = static_cast<usize>(axis);
+    return idx < static_cast<usize>(GamepadAxis::Count) ? idx : 0U;
+}
+
+[[nodiscard]] Vec2 apply_radial_deadzone(Vec2 raw, f32 deadzone) noexcept {
+    const f32 dz = std::clamp(deadzone, 0.0F, 0.99F);
+    const f32 len = std::sqrt(raw.x * raw.x + raw.y * raw.y);
+    if (len <= dz || len <= 0.00001F) {
+        return Vec2{0.0F, 0.0F};
+    }
+
+    const f32 scaled_len = std::min(1.0F, (len - dz) / (1.0F - dz));
+    const f32 scale = scaled_len / len;
+    return Vec2{raw.x * scale, raw.y * scale};
+}
+
 }  // namespace
 
 void Input::begin_frame() {
     previous_ = current_;
     scroll_delta_ = 0.0F;
+    for (auto& pad : gamepads_) {
+        pad.previous_buttons = pad.current_buttons;
+    }
 }
 
 void Input::add_scroll_delta(f32 delta) noexcept {
@@ -40,6 +68,120 @@ bool Input::is_key_pressed(KeyCode key) const noexcept {
 bool Input::is_key_released(KeyCode key) const noexcept {
     const usize idx = key_index(key);
     return idx != 0U && !current_[idx] && previous_[idx];
+}
+
+void Input::set_gamepad_connected(u32 slot, bool connected) noexcept {
+    if (slot >= kMaxGamepads) {
+        return;
+    }
+    auto& pad = gamepads_[slot];
+    pad.connected = connected;
+    if (!connected) {
+        pad.current_buttons.fill(false);
+        pad.previous_buttons.fill(false);
+        pad.axes.fill(0.0F);
+    }
+}
+
+void Input::set_gamepad_button(u32 slot, GamepadButton button, bool down) noexcept {
+    if (slot >= kMaxGamepads) {
+        return;
+    }
+    const usize idx = gamepad_button_index(button);
+    if (idx != 0U) {
+        gamepads_[slot].current_buttons[idx] = down;
+    }
+}
+
+void Input::set_gamepad_axis(u32 slot, GamepadAxis axis, f32 value) noexcept {
+    if (slot >= kMaxGamepads) {
+        return;
+    }
+    const usize idx = gamepad_axis_index(axis);
+    if (axis == GamepadAxis::LeftTrigger || axis == GamepadAxis::RightTrigger) {
+        gamepads_[slot].axes[idx] = std::clamp(value, 0.0F, 1.0F);
+    } else {
+        gamepads_[slot].axes[idx] = std::clamp(value, -1.0F, 1.0F);
+    }
+}
+
+bool Input::is_gamepad_connected(u32 slot) const noexcept {
+    return slot < kMaxGamepads && gamepads_[slot].connected;
+}
+
+u32 Input::connected_gamepad_count() const noexcept {
+    u32 count = 0U;
+    for (const auto& pad : gamepads_) {
+        if (pad.connected) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool Input::is_gamepad_down(u32 slot, GamepadButton button) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return false;
+    }
+    const usize idx = gamepad_button_index(button);
+    return idx != 0U && gamepads_[slot].current_buttons[idx];
+}
+
+bool Input::is_gamepad_pressed(u32 slot, GamepadButton button) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return false;
+    }
+    const usize idx = gamepad_button_index(button);
+    return idx != 0U && gamepads_[slot].current_buttons[idx] && !gamepads_[slot].previous_buttons[idx];
+}
+
+bool Input::is_gamepad_released(u32 slot, GamepadButton button) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return false;
+    }
+    const usize idx = gamepad_button_index(button);
+    return idx != 0U && !gamepads_[slot].current_buttons[idx] && gamepads_[slot].previous_buttons[idx];
+}
+
+f32 Input::gamepad_axis_raw(u32 slot, GamepadAxis axis) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return 0.0F;
+    }
+    return gamepads_[slot].axes[gamepad_axis_index(axis)];
+}
+
+Vec2 Input::gamepad_left_stick(u32 slot, f32 deadzone) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return Vec2{0.0F, 0.0F};
+    }
+    const auto& axes = gamepads_[slot].axes;
+    return apply_radial_deadzone(
+        Vec2{axes[gamepad_axis_index(GamepadAxis::LeftX)],
+             axes[gamepad_axis_index(GamepadAxis::LeftY)]},
+        deadzone);
+}
+
+Vec2 Input::gamepad_right_stick(u32 slot, f32 deadzone) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return Vec2{0.0F, 0.0F};
+    }
+    const auto& axes = gamepads_[slot].axes;
+    return apply_radial_deadzone(
+        Vec2{axes[gamepad_axis_index(GamepadAxis::RightX)],
+             axes[gamepad_axis_index(GamepadAxis::RightY)]},
+        deadzone);
+}
+
+f32 Input::gamepad_trigger(u32 slot, bool right, f32 deadzone) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return 0.0F;
+    }
+    const f32 dz = std::clamp(deadzone, 0.0F, 0.99F);
+    const f32 raw = gamepad_axis_raw(slot, right ? GamepadAxis::RightTrigger : GamepadAxis::LeftTrigger);
+    if (raw <= dz) {
+        return 0.0F;
+    }
+    return std::min(1.0F, (raw - dz) / (1.0F - dz));
 }
 
 }  // namespace wope

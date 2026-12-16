@@ -77,14 +77,16 @@ protected:
         auto& reg = scene_.world().registry();
         auto& state = reg.get<battle_city::BattleStateComponent>(state_entity_);
 
-        if (input().is_key_pressed(wope::KeyCode::R)) {
+        if (input().is_key_pressed(wope::KeyCode::R) ||
+            input().is_gamepad_pressed(0U, wope::GamepadButton::Back)) {
             start_stage(state.stage_index, state.phase == battle_city::GamePhase::GameOver ||
                                                state.phase == battle_city::GamePhase::Victory);
             return;
         }
 
         if (input().is_key_pressed(wope::KeyCode::P) ||
-            input().is_key_pressed(wope::KeyCode::Enter)) {
+            input().is_key_pressed(wope::KeyCode::Enter) ||
+            input().is_gamepad_pressed(0U, wope::GamepadButton::Start)) {
             if (state.phase == battle_city::GamePhase::Playing) {
                 state.phase = battle_city::GamePhase::Paused;
             } else if (state.phase == battle_city::GamePhase::Paused) {

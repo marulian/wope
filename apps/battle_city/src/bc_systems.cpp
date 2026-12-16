@@ -555,14 +555,24 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
             tank.shield_timer = std::max(0.0F, tank.shield_timer - dt);
         }
 
-        const bool up =
-            input_.is_key_down(wope::KeyCode::Up) || input_.is_key_down(wope::KeyCode::W);
-        const bool down =
-            input_.is_key_down(wope::KeyCode::Down) || input_.is_key_down(wope::KeyCode::S);
-        const bool left =
-            input_.is_key_down(wope::KeyCode::Left) || input_.is_key_down(wope::KeyCode::A);
-        const bool right =
-            input_.is_key_down(wope::KeyCode::Right) || input_.is_key_down(wope::KeyCode::D);
+        const wope::Vec2 stick = input_.gamepad_left_stick(0U, 0.25F);
+        const bool stick_vert = std::abs(stick.y) >= std::abs(stick.x);
+        const bool up = input_.is_key_down(wope::KeyCode::Up) ||
+                        input_.is_key_down(wope::KeyCode::W) ||
+                        input_.is_gamepad_down(0U, wope::GamepadButton::DPadUp) ||
+                        (stick_vert && stick.y < -0.25F);
+        const bool down = input_.is_key_down(wope::KeyCode::Down) ||
+                          input_.is_key_down(wope::KeyCode::S) ||
+                          input_.is_gamepad_down(0U, wope::GamepadButton::DPadDown) ||
+                          (stick_vert && stick.y > 0.25F);
+        const bool left = input_.is_key_down(wope::KeyCode::Left) ||
+                          input_.is_key_down(wope::KeyCode::A) ||
+                          input_.is_gamepad_down(0U, wope::GamepadButton::DPadLeft) ||
+                          (!stick_vert && stick.x < -0.25F);
+        const bool right = input_.is_key_down(wope::KeyCode::Right) ||
+                           input_.is_key_down(wope::KeyCode::D) ||
+                           input_.is_gamepad_down(0U, wope::GamepadButton::DPadRight) ||
+                           (!stick_vert && stick.x > 0.25F);
 
         bool moving = false;
         Direction desired = tank.facing;
@@ -628,7 +638,9 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
         const bool fire_input = input_.is_key_pressed(wope::KeyCode::Space) ||
                                 input_.is_key_pressed(wope::KeyCode::Z) ||
                                 input_.is_key_down(wope::KeyCode::Space) ||
-                                input_.is_key_down(wope::KeyCode::Z);
+                                input_.is_key_down(wope::KeyCode::Z) ||
+                                input_.is_gamepad_down(0U, wope::GamepadButton::South) ||
+                                input_.is_gamepad_down(0U, wope::GamepadButton::East);
         if (fire_input && tank.fire_timer <= 0.0F && player.active_bullets < player.max_bullets) {
             spawn_bullet_for_tank(registry, textures_, entity, tank, tf.position);
             ++player.active_bullets;
