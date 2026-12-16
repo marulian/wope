@@ -580,5 +580,133 @@ int main() {
         return 44;
     }
 
+    // 12. Wire protocol round-trip & 4-player 600-tick RollbackSession under 120ms RTT + 10% loss
+    {
+        wope::net::InputBundlePacket pkt{};
+        pkt.player_index = 2U;
+        pkt.newest_tick = 123U;
+        pkt.ack_tick = 115U;
+        pkt.frame_advantage_hint = -1;
+        pkt.count = 3U;
+        pkt.frames[0] = {.buttons = 3U, .move_x = 127, .move_y = -64};
+        pkt.frames[1] = {.buttons = 1U, .move_x = 0, .move_y = 100};
+        pkt.frames[2] = {.buttons = 0U, .move_x = -127, .move_y = 0};
+
+        std::vector<wope::u8> wire{};
+        wope::net::encode_input_bundle(pkt, wire);
+        wope::net::InputBundlePacket decoded{};
+        if (!wope::net::decode_input_bundle(wire, decoded) || decoded.player_index != 2U ||
+            decoded.newest_tick != 123U || decoded.count != 3U ||
+            !(decoded.frames[0] == pkt.frames[0]) || !(decoded.frames[2] == pkt.frames[2])) {
+            return 45;
+        }
+        wire.pop_back();
+        if (wope::net::decode_input_bundle(wire, decoded)) {
+            return 46;
+        }
+
+        constexpr wope::u32 kTotalTicks = 600U;
+        constexpr wope::u32 kInputDelay = 2U;
+        wope::net::LoopbackNetwork net(wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 60U,
+            .jitter_ms = 15U,
+            .packet_loss_rate = 0.10F,
+            .rng_seed = 0x1337C0DEULL,
+        });
+
+        std::array<DeterministicArenaSim, 4> peer_sims{};
+        std::array<wope::net::LoopbackTransport, 4> transports{{
+            {net, 0U},
+            {net, 1U},
+            {net, 2U},
+            {net, 3U},
+        }};
+
+        wope::net::RollbackConfig base_cfg{};
+        base_cfg.player_count = 4U;
+        base_cfg.player_peers = {0U, 1U, 2U, 3U, 0U, 0U, 0U, 0U};
+        base_cfg.input_delay = kInputDelay;
+        base_cfg.max_rollback_frames = 12U;
+        base_cfg.checksum_interval = 30U;
+
+        std::array<wope::net::RollbackConfig, 4> cfgs{base_cfg, base_cfg, base_cfg, base_cfg};
+        for (wope::u32 p = 0U; p < 4U; ++p) {
+            cfgs[p].local_player_index = p;
+        }
+        std::array<wope::net::RollbackSession, 4> sessions{{
+            {peer_sims[0], transports[0], cfgs[0]},
+            {peer_sims[1], transports[1], cfgs[1]},
+            {peer_sims[2], transports[2], cfgs[2]},
+            {peer_sims[3], transports[3], cfgs[3]},
+        }};
+
+        std::vector<std::array<wope::PlayerInputFrame, 4>> full_tape(kTotalTicks);
+        wope::DeterministicRng tape_rng(0xABCDEF0123456789ULL);
+        for (wope::u32 t = 0U; t < kTotalTicks; ++t) {
+            for (wope::u32 p = 0U; p < 4U; ++p) {
+                full_tape[t][p] = wope::PlayerInputFrame{
+                    .buttons = static_cast<wope::u16>(tape_rng.next_range(4U) == 0U ? 1U : 0U),
+                    .move_x = static_cast<wope::i8>(
+                        static_cast<wope::i32>(tape_rng.next_range(255U)) - 127),
+                    .move_y = static_cast<wope::i8>(
+                        static_cast<wope::i32>(tape_rng.next_range(255U)) - 127),
+                };
+            }
+        }
+
+        for (wope::u32 step = 0U; step < 2000U; ++step) {
+            bool all_done = true;
+            for (wope::u32 p = 0U; p < 4U; ++p) {
+                const wope::u32 tick = sessions[p].stats().current_tick;
+                if (tick < kTotalTicks) {
+                    all_done = false;
+                    (void)sessions[p].advance_frame(full_tape[tick][p]);
+                } else {
+                    sessions[p].poll_network();
+                }
+            }
+            if (all_done) {
+                break;
+            }
+            net.advance_time_ms((step % 3U == 0U) ? 16U : 17U);
+        }
+
+        // Flush remaining in-flight packets & checksums.
+        for (wope::u32 flush = 0U; flush < 30U; ++flush) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < 4U; ++p) {
+                sessions[p].poll_network();
+            }
+        }
+
+        DeterministicArenaSim ref_sim{};
+        for (wope::u32 t = 0U; t < kTotalTicks; ++t) {
+            std::array<wope::PlayerInputFrame, 4> ref_in{};
+            if (t >= kInputDelay) {
+                ref_in = full_tape[t - kInputDelay];
+            }
+            ref_sim.advance_tick(t, ref_in);
+        }
+        const wope::u64 ref_hash = wope::net::compute_simulation_hash(ref_sim);
+
+        wope::u32 total_rollbacks = 0U;
+        for (wope::u32 p = 0U; p < 4U; ++p) {
+            const auto& st = sessions[p].stats();
+            if (st.current_tick != kTotalTicks || st.confirmed_tick != kTotalTicks) {
+                return 47;
+            }
+            if (st.desync_count != 0U) {
+                return 48;
+            }
+            if (wope::net::compute_simulation_hash(peer_sims[p]) != ref_hash) {
+                return 49;
+            }
+            total_rollbacks += st.rollback_count;
+        }
+        if (total_rollbacks == 0U) {
+            return 50;
+        }
+    }
+
     return 0;
 }

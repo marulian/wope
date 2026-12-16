@@ -30,9 +30,13 @@
 #include "wope/ecs/world.hpp"
 
 #include "wope/math/math.hpp"
+#include "wope/net/loopback_transport.hpp"
+#include "wope/net/protocol.hpp"
+#include "wope/net/rollback_session.hpp"
 #include "wope/net/serializer.hpp"
 #include "wope/net/simulation.hpp"
 #include "wope/net/snapshot_buffer.hpp"
+#include "wope/net/transport.hpp"
 #include "wope/platform/input.hpp"
 #include "wope/platform/input_frame.hpp"
 #include "wope/platform/window.hpp"
