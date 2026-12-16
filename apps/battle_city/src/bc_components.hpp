@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <entt/entity/entity.hpp>
 
 #include "bc_types.hpp"
@@ -8,6 +9,7 @@ namespace battle_city {
 
 struct TankComponent {
     TankKind kind{TankKind::Player};
+    wope::u32 player_index{0U};
     Direction facing{Direction::Up};
     wope::f32 move_speed{56.0F};
     wope::f32 fire_cooldown{0.25F};
@@ -27,6 +29,7 @@ struct TankComponent {
 };
 
 struct PlayerTankComponent {
+    wope::u32 player_index{0U};
     wope::u32 active_bullets{0U};
     wope::u32 max_bullets{1U};
 };
@@ -65,6 +68,7 @@ struct ExplosionComponent {
 
 struct SpawnEffectComponent {
     TankKind kind{TankKind::Basic};
+    wope::u32 player_index{0U};
     bool is_player{false};
     bool is_bonus{false};
     wope::f32 timer{0.0F};
@@ -82,6 +86,8 @@ struct BattleStateComponent {
     GamePhase phase{GamePhase::StageIntro};
     wope::u32 stage_index{0U};
     wope::i32 lives{3};
+    wope::u32 active_player_count{1U};
+    std::array<wope::i32, 4> player_lives{3, 0, 0, 0};
     wope::u32 score{0U};
     wope::u32 enemies_remaining_to_spawn{0U};
     wope::u32 enemies_alive{0U};
@@ -97,6 +103,7 @@ struct BattleStateComponent {
     entt::entity tilemap_entity{entt::null};
     entt::entity eagle_entity{entt::null};
     entt::entity player_entity{entt::null};
+    std::array<entt::entity, 4> player_entities{entt::null, entt::null, entt::null, entt::null};
     bool request_next_stage{false};
     bool request_restart_stage{false};
     bool request_restart_game{false};

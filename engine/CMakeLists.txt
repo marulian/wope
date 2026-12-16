@@ -14,7 +14,9 @@ add_library(wope_engine STATIC
     src/net/loopback_transport.cpp
     src/net/protocol.cpp
     src/net/rollback_session.cpp
+    src/net/session_manager.cpp
     src/net/snapshot_buffer.cpp
+    src/net/udp_transport.cpp
     src/scene/scene.cpp
 )
 
@@ -33,6 +35,7 @@ target_link_libraries(wope_engine
     PRIVATE
         SDL3::SDL3
         wope_project_options
+        $<$<PLATFORM_ID:Windows>:ws2_32>
 )
 
 target_compile_features(wope_engine

@@ -48,13 +48,16 @@ struct TankPalette {
 
 [[nodiscard]] constexpr std::array<TankPalette, kTankSheetRows> get_tank_palettes() noexcept {
     return {{
-        {kNesGoldLight, kNesGold, kNesGoldDark, kNesSilverDark},      // 0: Player Gold
-        {kNesWhite, kNesSilver, kNesSilverDark, {72, 72, 72, 255}},   // 1: Basic Silver
-        {{180, 236, 252, 255}, kNesCyan, kNesCyanDark, kNesSilverDark}, // 2: Fast Cyan
-        {kNesOrange, kNesRed, kNesRedDark, kNesSilverDark},           // 3: Power Red
-        {{168, 244, 164, 255}, kNesGreen, kNesGreenDark, kNesSilverDark}, // 4: Armor Green
-        {kNesGoldLight, kNesGold, kNesGoldDark, kNesSilverDark},      // 5: Armor Yellow
-        {kNesGoldLight, kNesRed, kNesGoldDark, kNesWhite},            // 6: Bonus Flash
+        {kNesGoldLight, kNesGold, kNesGoldDark, kNesSilverDark},           // 0: P1 Gold
+        {kNesWhite, kNesSilver, kNesSilverDark, {72, 72, 72, 255}},        // 1: Basic Silver
+        {{180, 236, 252, 255}, kNesCyan, kNesCyanDark, kNesSilverDark},    // 2: Fast Cyan
+        {kNesOrange, kNesRed, kNesRedDark, kNesSilverDark},                // 3: Power Red
+        {{168, 244, 164, 255}, kNesGreen, kNesGreenDark, kNesSilverDark},  // 4: Armor Green
+        {kNesGoldLight, kNesGold, kNesGoldDark, kNesSilverDark},           // 5: Armor Yellow
+        {kNesGoldLight, kNesRed, kNesGoldDark, kNesWhite},                 // 6: Bonus Flash
+        {{168, 244, 164, 255}, kNesGreen, kNesGreenDark, kNesSilverDark},  // 7: P2 Green
+        {{180, 236, 252, 255}, kNesCyan, kNesCyanDark, kNesSilverDark},    // 8: P3 Cyan
+        {{252, 180, 224, 255}, {216, 72, 168, 255}, {140, 32, 104, 255}, kNesSilverDark}, // 9: P4 Coral
     }};
 }
 
@@ -295,8 +298,9 @@ std::vector<wope::u8> build_tank_sheet_rgba() {
     const auto palettes = get_tank_palettes();
 
     static constexpr std::array<TankKind, kTankSheetRows> kShapes = {
-        TankKind::Player, TankKind::Basic, TankKind::Fast, TankKind::Power,
-        TankKind::Armor,  TankKind::Armor, TankKind::Power,
+        TankKind::Player, TankKind::Basic,  TankKind::Fast,   TankKind::Power,
+        TankKind::Armor,  TankKind::Armor,  TankKind::Power,  TankKind::Player,
+        TankKind::Player, TankKind::Player,
     };
 
     for (wope::u32 row = 0U; row < kTankSheetRows; ++row) {
