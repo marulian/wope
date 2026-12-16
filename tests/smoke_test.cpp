@@ -389,5 +389,63 @@ int main() {
         return 28;
     }
 
+    // 10. 4-slot Gamepad Input, radial deadzones, PlayerInputFrame, and InputActionMap
+    wope::Input pad_input{};
+    pad_input.set_gamepad_connected(0U, true);
+    pad_input.set_gamepad_connected(2U, true);
+    if (pad_input.connected_gamepad_count() != 2U || !pad_input.is_gamepad_connected(0U) ||
+        pad_input.is_gamepad_connected(1U)) {
+        return 29;
+    }
+
+    pad_input.set_gamepad_button(0U, wope::GamepadButton::South, true);
+    if (!pad_input.is_gamepad_down(0U, wope::GamepadButton::South) ||
+        !pad_input.is_gamepad_pressed(0U, wope::GamepadButton::South)) {
+        return 30;
+    }
+    pad_input.begin_frame();
+    if (!pad_input.is_gamepad_down(0U, wope::GamepadButton::South) ||
+        pad_input.is_gamepad_pressed(0U, wope::GamepadButton::South)) {
+        return 31;
+    }
+    pad_input.set_gamepad_button(0U, wope::GamepadButton::South, false);
+    if (!pad_input.is_gamepad_released(0U, wope::GamepadButton::South)) {
+        return 32;
+    }
+
+    // Radial deadzone check: inside deadzone -> 0, outside deadzone -> rescaled, clamped to 1.0
+    pad_input.set_gamepad_axis(0U, wope::GamepadAxis::LeftX, 0.10F);
+    pad_input.set_gamepad_axis(0U, wope::GamepadAxis::LeftY, 0.05F);
+    const auto stick_inside = pad_input.gamepad_left_stick(0U, 0.20F);
+    if (stick_inside.x != 0.0F || stick_inside.y != 0.0F) {
+        return 33;
+    }
+
+    pad_input.set_gamepad_axis(0U, wope::GamepadAxis::LeftX, 0.60F);
+    pad_input.set_gamepad_axis(0U, wope::GamepadAxis::LeftY, 0.0F);
+    const auto stick_mid = pad_input.gamepad_left_stick(0U, 0.20F);
+    if (std::abs(stick_mid.x - 0.50F) > 0.001F || std::abs(stick_mid.y) > 0.001F) {
+        return 34;
+    }
+
+    wope::InputActionMap action_map{};
+    constexpr wope::u16 kActionFire = 1U << 0U;
+    action_map.bind_action(wope::ActionBinding{
+        .button_mask = kActionFire,
+        .primary_key = wope::KeyCode::Space,
+        .primary_gamepad = wope::GamepadButton::South,
+    });
+    pad_input.set_gamepad_button(0U, wope::GamepadButton::South, true);
+    const wope::PlayerInputFrame sampled = action_map.sample(pad_input, 0U, false);
+    if (!sampled.has_button(kActionFire) || std::abs(sampled.move_vec().x - 0.50F) > 0.02F) {
+        return 35;
+    }
+
+    pad_input.set_gamepad_connected(0U, false);
+    if (pad_input.is_gamepad_down(0U, wope::GamepadButton::South) ||
+        pad_input.connected_gamepad_count() != 1U) {
+        return 36;
+    }
+
     return 0;
 }

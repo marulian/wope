@@ -110,7 +110,7 @@ bool Application::step_frame(u64& prev_ns, f32& accumulator) {
     ++time_.frame_count;
 
     input_->begin_frame();
-    window_->poll_events(*input_);
+    window_->poll_events(*input_, &events_);
     if (!window_->is_open()) {
         return false;
     }

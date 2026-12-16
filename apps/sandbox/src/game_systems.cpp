@@ -158,17 +158,29 @@ void PlayerMovementSystem::update(entt::registry& registry, [[maybe_unused]] wop
         wope::f32 move_x = 0.0F;
         wope::f32 move_y = 0.0F;
 
-        if (input_.is_key_down(wope::KeyCode::Left) || input_.is_key_down(wope::KeyCode::A)) {
+        if (input_.is_key_down(wope::KeyCode::Left) || input_.is_key_down(wope::KeyCode::A) ||
+            input_.is_gamepad_down(0U, wope::GamepadButton::DPadLeft)) {
             move_x -= 1.0F;
         }
-        if (input_.is_key_down(wope::KeyCode::Right) || input_.is_key_down(wope::KeyCode::D)) {
+        if (input_.is_key_down(wope::KeyCode::Right) || input_.is_key_down(wope::KeyCode::D) ||
+            input_.is_gamepad_down(0U, wope::GamepadButton::DPadRight)) {
             move_x += 1.0F;
         }
-        if (input_.is_key_down(wope::KeyCode::Up) || input_.is_key_down(wope::KeyCode::W)) {
+        if (input_.is_key_down(wope::KeyCode::Up) || input_.is_key_down(wope::KeyCode::W) ||
+            input_.is_gamepad_down(0U, wope::GamepadButton::DPadUp)) {
             move_y -= 1.0F;
         }
-        if (input_.is_key_down(wope::KeyCode::Down) || input_.is_key_down(wope::KeyCode::S)) {
+        if (input_.is_key_down(wope::KeyCode::Down) || input_.is_key_down(wope::KeyCode::S) ||
+            input_.is_gamepad_down(0U, wope::GamepadButton::DPadDown)) {
             move_y += 1.0F;
+        }
+
+        const wope::Vec2 stick = input_.gamepad_left_stick(0U, 0.20F);
+        if (std::abs(stick.x) > std::abs(move_x)) {
+            move_x = stick.x;
+        }
+        if (std::abs(stick.y) > std::abs(move_y)) {
+            move_y = stick.y;
         }
 
         ctrl.is_moving = (move_x != 0.0F || move_y != 0.0F);
@@ -223,7 +235,10 @@ void PlayerActionSystem::update(entt::registry& registry, wope::f32 dt) {
         }
 
         const bool attack_pressed =
-            input_.is_key_pressed(wope::KeyCode::Space) || input_.is_key_pressed(wope::KeyCode::Z);
+            input_.is_key_pressed(wope::KeyCode::Space) ||
+            input_.is_key_pressed(wope::KeyCode::Z) ||
+            input_.is_gamepad_pressed(0U, wope::GamepadButton::South) ||
+            input_.is_gamepad_pressed(0U, wope::GamepadButton::West);
 
         if (!camera_transitioning && !action.attacking && action.cooldown_timer <= 0.0F &&
             attack_pressed) {
@@ -531,14 +546,16 @@ void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
         auto& cam_tf = cam_view.get<wope::components::TransformComponent>(cam_entity);
         auto& cam = cam_view.get<wope::components::CameraComponent>(cam_entity);
 
-        // Handle zoom controls (+/-, numpad +/-, 0 reset, and quantized precision wheel delta).
+        // Handle zoom controls (+/-, numpad +/-, shoulders, 0/R3 reset, and mouse wheel).
         constexpr wope::f32 kZoomStep = 0.25F;
         if (input_.is_key_pressed(wope::KeyCode::Equals) ||
-            input_.is_key_pressed(wope::KeyCode::KpPlus)) {
+            input_.is_key_pressed(wope::KeyCode::KpPlus) ||
+            input_.is_gamepad_pressed(0U, wope::GamepadButton::RightShoulder)) {
             sc.target_zoom = std::clamp(sc.target_zoom + kZoomStep, cam.min_zoom, cam.max_zoom);
         }
         if (input_.is_key_pressed(wope::KeyCode::Minus) ||
-            input_.is_key_pressed(wope::KeyCode::KpMinus)) {
+            input_.is_key_pressed(wope::KeyCode::KpMinus) ||
+            input_.is_gamepad_pressed(0U, wope::GamepadButton::LeftShoulder)) {
             sc.target_zoom = std::clamp(sc.target_zoom - kZoomStep, cam.min_zoom, cam.max_zoom);
         }
         if (input_.scroll_delta() != 0.0F) {
@@ -555,7 +572,8 @@ void ScreenCameraSystem::update(entt::registry& registry, wope::f32 dt) {
                 sc.target_zoom = next_zoom;
             }
         }
-        if (input_.is_key_pressed(wope::KeyCode::Num0)) {
+        if (input_.is_key_pressed(wope::KeyCode::Num0) ||
+            input_.is_gamepad_pressed(0U, wope::GamepadButton::RightStick)) {
             sc.target_zoom = 1.0F;
             sc.scroll_accum = 0.0F;
         }
