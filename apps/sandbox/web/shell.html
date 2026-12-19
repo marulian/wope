@@ -2,9 +2,23 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#111512">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>WOPE Sandbox</title>
   <style>
+    :root {
+      --wope-bg: #111512;
+      --wope-surface: #1a231c;
+      --wope-border: #314234;
+      --wope-text: #d8e5d8;
+      --wope-muted: #8fa391;
+      --wope-accent: #7ec986;
+      --wope-accent-strong: #9be0a2;
+      --wope-aspect-w: 160;
+      --wope-aspect-h: 144;
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -48,14 +62,18 @@
       padding: 0 12px;
     }
   </style>
+  <link rel="stylesheet" href="../mobile-controls.css">
 </head>
 <body>
   <div id="status">Loading WebAssembly...</div>
-  <canvas id="canvas" width="800" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  <div id="stage-wrap">
+    <canvas id="canvas" width="800" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  </div>
   <div id="controls">
     WASD / Arrows: Move &middot; Space: Sword &middot; Wheel / +/- / 0: Zoom &middot; P: Palette &middot; B / F1: Debug &middot; R: Reset
   </div>
 
+  <script src="../mobile-controls.js"></script>
   <script>
     var statusElement = document.getElementById('status');
     var canvasElement = document.getElementById('canvas');
@@ -73,6 +91,22 @@
         e.preventDefault();
       }
     }, { passive: false });
+
+    if (window.WopeMobileControls) {
+      window.WopeMobileControls.init({
+        canvas: canvasElement,
+        dpadMode: '8way',
+        backHref: '../',
+        primaryButton: { label: 'A', sublabel: 'SWORD', code: 'Space' },
+        secondaryButton: { label: 'B', sublabel: 'PAL', code: 'KeyP' },
+        utilityButtons: [
+          { label: '\u2212', title: 'Zoom Out', code: 'Minus' },
+          { label: '1:1', title: 'Reset Zoom', code: 'Digit0' },
+          { label: '+', title: 'Zoom In', code: 'Equal' },
+          { label: 'DBG', title: 'Toggle Debug', code: 'KeyB' }
+        ]
+      });
+    }
 
     var Module = {
       canvas: canvasElement,

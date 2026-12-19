@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1210">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <title>WOPE Engine — Web Builds</title>
   <style>
     * { box-sizing: border-box; }
@@ -10,6 +13,7 @@
       margin: 0;
       padding: 0;
       min-height: 100%;
+      min-height: 100dvh;
       background: #0f1210;
       color: #dbe3dc;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -17,11 +21,16 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
+      -webkit-tap-highlight-color: transparent;
     }
     main {
       width: 100%;
       max-width: 860px;
-      padding: 36px 20px;
+      padding:
+        max(28px, env(safe-area-inset-top))
+        max(18px, env(safe-area-inset-right))
+        max(28px, env(safe-area-inset-bottom))
+        max(18px, env(safe-area-inset-left));
     }
     header {
       margin-bottom: 28px;
@@ -42,7 +51,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
       gap: 18px;
     }
     .card {
@@ -55,14 +64,20 @@
       padding: 20px;
       text-decoration: none;
       color: inherit;
+      touch-action: manipulation;
       transition: border-color 0.15s ease, transform 0.15s ease;
     }
-    .card:hover {
+    .card:hover,
+    .card:active {
       border-color: #63b36d;
       transform: translateY(-2px);
     }
-    .card.battle-city:hover {
+    .card.battle-city:hover,
+    .card.battle-city:active {
       border-color: #e79c21;
+    }
+    .card:active {
+      transform: translateY(0);
     }
     .tag {
       display: inline-block;
@@ -112,6 +127,29 @@
       font-size: 12px;
       color: #6f7f72;
       text-align: center;
+      line-height: 1.5;
+    }
+    @media (max-width: 520px) {
+      main {
+        padding:
+          max(20px, env(safe-area-inset-top))
+          max(14px, env(safe-area-inset-right))
+          max(22px, env(safe-area-inset-bottom))
+          max(14px, env(safe-area-inset-left));
+      }
+      header {
+        margin-bottom: 20px;
+        padding-bottom: 12px;
+      }
+      h1 {
+        font-size: 21px;
+      }
+      .card {
+        padding: 16px;
+      }
+      .grid {
+        gap: 14px;
+      }
     }
   </style>
 </head>
@@ -120,7 +158,7 @@
     <header>
       <h1>WOPE Engine &mdash; Web Builds</h1>
       <p class="subtitle">
-        ECS-first C++20 game engine powered by SDL3 &amp; EnTT, compiled to WebAssembly via Emscripten.
+        ECS-first C++20 game engine powered by SDL3 &amp; EnTT, compiled to WebAssembly via Emscripten. On-screen touch controls appear automatically on mobile devices.
       </p>
     </header>
 
