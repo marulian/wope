@@ -32,4 +32,11 @@ if(EMSCRIPTEN)
         "-sMAX_WEBGL_VERSION=2"
         "$<$<CONFIG:Debug>:-sASSERTIONS=1>"
     )
+    add_custom_command(TARGET wope_sandbox POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/web/mobile-controls.css"
+            "${CMAKE_SOURCE_DIR}/web/mobile-controls.js"
+            "${CMAKE_BINARY_DIR}/apps/"
+        COMMENT "Copying shared mobile controls assets for wope_sandbox"
+    )
 endif()
