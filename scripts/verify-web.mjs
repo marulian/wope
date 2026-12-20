@@ -93,6 +93,11 @@ async function verifyWasmApp(browser, baseUrl, route, keysToPress) {
       throw new Error(`Canvas is too small: ${JSON.stringify(canvasDims)}`);
     }
 
+    const touchVisibleOnDesktop = await page.locator('#touch-controls').isVisible();
+    if (touchVisibleOnDesktop) {
+      throw new Error('#touch-controls should be hidden on desktop');
+    }
+
     await page.click('#canvas');
     for (const key of keysToPress) {
       await page.keyboard.down(key);
@@ -105,6 +110,137 @@ async function verifyWasmApp(browser, baseUrl, route, keysToPress) {
       throw new Error(errors.join('\n'));
     }
     console.log(`[PASS] ${route} (${targetUrl}) canvas=${canvasDims.width}x${canvasDims.height}`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyMobileLauncher(browser, baseUrl) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+
+  try {
+    const response = await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    if (!response || response.status() !== 200) {
+      throw new Error(`Expected HTTP 200 for mobile launcher ${baseUrl}, got ${response ? response.status() : 'null'}`);
+    }
+
+    const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
+    if (!links.includes('./sandbox/') || !links.includes('./battle_city/')) {
+      throw new Error(`Mobile launcher missing expected app links; found: ${JSON.stringify(links)}`);
+    }
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    if (overflow.scrollWidth > overflow.innerWidth + 1) {
+      throw new Error(`Mobile launcher horizontal overflow: ${JSON.stringify(overflow)}`);
+    }
+
+    if (errors.length > 0) {
+      throw new Error(errors.join('\n'));
+    }
+    console.log(`[PASS] Mobile Launcher (${baseUrl})`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyMobileWasmApp(browser, baseUrl, route, viewport, label) {
+  const targetUrl = new URL(route, baseUrl).toString();
+  const context = await browser.newContext({
+    viewport,
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+
+  try {
+    const response = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    if (!response || response.status() !== 200) {
+      throw new Error(`Expected HTTP 200 for mobile ${targetUrl}, got ${response ? response.status() : 'null'}`);
+    }
+
+    await page.waitForSelector('#status.hidden', { state: 'attached', timeout: 25000 });
+
+    const layout = await page.evaluate(() => {
+      const mobileMode = document.body.classList.contains('mobile-mode');
+      const controls = document.getElementById('touch-controls');
+      const dpad = document.querySelector('.wope-dpad');
+      const primaryBtn = document.querySelector('.wope-btn-primary');
+      const canvas = document.getElementById('canvas');
+      const controlsRect = controls ? controls.getBoundingClientRect() : null;
+      const dpadRect = dpad ? dpad.getBoundingClientRect() : null;
+      const btnRect = primaryBtn ? primaryBtn.getBoundingClientRect() : null;
+      const canvasRect = canvas ? canvas.getBoundingClientRect() : null;
+      const controlsStyle = controls ? getComputedStyle(controls) : null;
+      return {
+        mobileMode,
+        controlsDisplay: controlsStyle ? controlsStyle.display : 'missing',
+        controlsVisible: Boolean(controlsRect && controlsRect.width > 0 && controlsRect.height > 0) ||
+          Boolean(dpadRect && dpadRect.width > 0 && dpadRect.height > 0 && btnRect && btnRect.width > 0 && btnRect.height > 0),
+        dpadRect: dpadRect ? { x: dpadRect.x, y: dpadRect.y, width: dpadRect.width, height: dpadRect.height } : null,
+        btnRect: btnRect ? { x: btnRect.x, y: btnRect.y, width: btnRect.width, height: btnRect.height } : null,
+        canvasRect: canvasRect ? {
+          left: canvasRect.left,
+          top: canvasRect.top,
+          right: canvasRect.right,
+          bottom: canvasRect.bottom,
+          width: canvasRect.width,
+          height: canvasRect.height,
+        } : null,
+        canvasBuffer: canvas ? { width: canvas.width, height: canvas.height } : null,
+        scrollWidth: document.documentElement.scrollWidth,
+        scrollHeight: document.documentElement.scrollHeight,
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      };
+    });
+
+    if (!layout.mobileMode) {
+      throw new Error(`Expected body.mobile-mode on ${label} ${route}`);
+    }
+    if (layout.controlsDisplay === 'none' || !layout.controlsVisible) {
+      throw new Error(`Expected visible #touch-controls on ${label} ${route}; got ${JSON.stringify(layout)}`);
+    }
+    if (!layout.canvasRect || layout.canvasRect.width < 150 || layout.canvasRect.height < 150 ||
+        !layout.canvasBuffer || layout.canvasBuffer.width < 150 || layout.canvasBuffer.height < 150) {
+      throw new Error(`Mobile canvas too small on ${label} ${route}: ${JSON.stringify({ rect: layout.canvasRect, buffer: layout.canvasBuffer })}`);
+    }
+    if (layout.canvasRect.right > layout.innerWidth + 1 || layout.canvasRect.bottom > layout.innerHeight + 1) {
+      throw new Error(`Mobile canvas exceeds viewport on ${label} ${route}: ${JSON.stringify(layout)}`);
+    }
+    if (layout.scrollWidth > layout.innerWidth + 1) {
+      throw new Error(`Mobile horizontal overflow on ${label} ${route}: ${JSON.stringify(layout)}`);
+    }
+
+    await page.locator('.wope-dpad').tap({ position: { x: layout.dpadRect.width * 0.8, y: layout.dpadRect.height * 0.5 } });
+    await page.locator('.wope-btn-primary').tap();
+    await sleep(200);
+
+    if (errors.length > 0) {
+      throw new Error(errors.join('\n'));
+    }
+    console.log(`[PASS] Mobile ${label} ${route} (${viewport.width}x${viewport.height})`);
   } finally {
     await context.close();
   }
@@ -130,6 +266,11 @@ async function main() {
         await verifyLauncher(browser, opts.url);
         await verifyWasmApp(browser, opts.url, 'sandbox/', ['ArrowRight', 'KeyB']);
         await verifyWasmApp(browser, opts.url, 'battle_city/', ['ArrowUp', 'Space']);
+        await verifyMobileLauncher(browser, opts.url);
+        await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 390, height: 844 }, 'portrait');
+        await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 844, height: 390 }, 'landscape');
+        await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 390, height: 844 }, 'portrait');
+        await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 844, height: 390 }, 'landscape');
         console.log('All web verification checks passed!');
         return;
       } catch (err) {
