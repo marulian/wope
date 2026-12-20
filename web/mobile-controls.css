@@ -1,6 +1,6 @@
 /* Shared mobile layout and tactile touch controls for WOPE web apps. */
 
-:root {
+:where(:root) {
   --wope-bg: #111512;
   --wope-surface: #1a231c;
   --wope-border: #314234;
@@ -173,11 +173,15 @@ body.mobile-mode #stage-wrap {
 
 body.mobile-mode #canvas {
   display: block;
-  width: auto;
+  width: min(
+    calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)),
+    calc((100dvh - 224px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * var(--wope-aspect-w) / var(--wope-aspect-h))
+  );
   height: auto;
-  max-width: 100%;
-  max-height: 100%;
+  max-width: none;
+  max-height: none;
   aspect-ratio: var(--wope-aspect-w) / var(--wope-aspect-h);
+  flex-shrink: 0;
   border: 1px solid var(--wope-border);
   background: #000;
   image-rendering: pixelated;
@@ -411,8 +415,15 @@ body.mobile-mode #canvas {
   }
 
   body.mobile-mode #canvas {
-    max-height: calc(100dvh - 48px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-    max-width: calc(100vw - 290px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    width: min(
+      calc(100vw - 320px - env(safe-area-inset-left) - env(safe-area-inset-right)),
+      calc((100dvh - 56px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * var(--wope-aspect-w) / var(--wope-aspect-h))
+    );
+    height: auto;
+    max-width: none;
+    max-height: none;
+    aspect-ratio: var(--wope-aspect-w) / var(--wope-aspect-h);
+    flex-shrink: 0;
   }
 
   body.mobile-mode #touch-controls {
