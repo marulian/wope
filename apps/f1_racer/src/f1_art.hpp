@@ -1,0 +1,17 @@
+#pragma once
+
+#include <vector>
+
+#include "f1_tracks.hpp"
+#include "f1_types.hpp"
+#include "wope/core/types.hpp"
+
+namespace f1_racer {
+
+inline constexpr wope::u32 kCarSheetWidth = kCarAngleCount * kCarSpriteSize;
+inline constexpr wope::u32 kCarSheetHeight = kCarCount * kCarSpriteSize;
+
+[[nodiscard]] std::vector<wope::u8> build_track_texture_rgba(const TrackData& track);
+[[nodiscard]] std::vector<wope::u8> build_car_sheet_rgba();
+
+}  // namespace f1_racer

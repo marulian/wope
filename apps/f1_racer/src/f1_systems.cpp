@@ -1,0 +1,999 @@
+#include "f1_systems.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <entt/entity/registry.hpp>
+#include <string>
+#include <vector>
+
+#include "wope/core/events.hpp"
+#include "wope/core/log.hpp"
+#include "wope/ecs/components/camera.hpp"
+#include "wope/ecs/components/sprite.hpp"
+#include "wope/ecs/components/transform.hpp"
+#include "wope/platform/input.hpp"
+#include "wope/renderer/bitmap_font.hpp"
+#include "wope/renderer/renderer.hpp"
+
+namespace f1_racer {
+
+namespace {
+
+constexpr wope::usize kMaxSkids = 260U;
+
+struct SurfaceParams {
+    wope::f32 max_speed{185.0F};
+    wope::f32 accel{175.0F};
+    wope::f32 lateral_grip{6.2F};
+    wope::f32 drag{0.25F};
+};
+
+[[nodiscard]] constexpr SurfaceParams get_surface_params(SurfaceType surface) noexcept {
+    switch (surface) {
+        case SurfaceType::Asphalt:
+            return SurfaceParams{185.0F, 175.0F, 6.2F, 0.25F};
+        case SurfaceType::Kerb:
+            return SurfaceParams{172.0F, 162.0F, 5.4F, 0.35F};
+        case SurfaceType::Gravel:
+            return SurfaceParams{92.0F, 98.0F, 3.2F, 1.90F};
+        case SurfaceType::Grass:
+        case SurfaceType::Barrier:
+            return SurfaceParams{112.0F, 115.0F, 3.8F, 1.20F};
+    }
+    return SurfaceParams{};
+}
+
+[[nodiscard]] entt::entity find_race_state_entity(entt::registry& registry) {
+    auto view = registry.view<RaceStateComponent>();
+    for (auto entity : view) {
+        return entity;
+    }
+    return entt::null;
+}
+
+[[nodiscard]] entt::entity find_car_entity(const entt::registry& registry, wope::u32 car_index) {
+    auto view = registry.view<const CarIdentityComponent>();
+    for (auto entity : view) {
+        if (view.get<const CarIdentityComponent>(entity).car_index == car_index) {
+            return entity;
+        }
+    }
+    return entt::null;
+}
+
+void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
+              wope::u8 size) {
+    if (state.skids.size() >= kMaxSkids) {
+        state.skids.erase(state.skids.begin());
+    }
+    state.skids.push_back(SkidParticle{
+        .pos = pos,
+        .color = color,
+        .life = life,
+        .size = size,
+    });
+}
+
+}  // namespace
+
+void sort_race_standings(entt::registry& registry, RaceStateComponent& race_state) {
+    struct Entry {
+        entt::entity entity{entt::null};
+        wope::u32 car_index{0U};
+        bool finished{false};
+        bool dnf{false};
+        wope::f32 finish_time{0.0F};
+        wope::f32 race_progress{0.0F};
+    };
+
+    std::vector<Entry> entries{};
+    entries.reserve(kCarCount);
+    auto view = registry.view<CarIdentityComponent, RacerTimingComponent>();
+    for (auto entity : view) {
+        const auto& id = view.get<CarIdentityComponent>(entity);
+        const auto& timing = view.get<RacerTimingComponent>(entity);
+        entries.push_back(Entry{
+            .entity = entity,
+            .car_index = id.car_index,
+            .finished = timing.finished,
+            .dnf = timing.dnf,
+            .finish_time = timing.finish_time,
+            .race_progress = timing.race_progress,
+        });
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.finished != b.finished) {
+            return a.finished;
+        }
+        if (a.finished) {
+            if (a.finish_time != b.finish_time) {
+                return a.finish_time < b.finish_time;
+            }
+            return a.car_index < b.car_index;
+        }
+        if (a.dnf != b.dnf) {
+            return !a.dnf;
+        }
+        if (a.race_progress != b.race_progress) {
+            return a.race_progress > b.race_progress;
+        }
+        return a.car_index < b.car_index;
+    });
+
+    for (wope::usize i = 0U; i < entries.size(); ++i) {
+        const wope::u32 pos = static_cast<wope::u32>(i + 1U);
+        registry.get<RacerTimingComponent>(entries[i].entity).position = pos;
+        if (i < race_state.standings.size()) {
+            race_state.standings[i] = entries[i].car_index;
+        }
+    }
+}
+
+void log_final_leaderboard(const entt::registry& registry, const RaceStateComponent& race_state,
+                           const TrackData& track) {
+    const auto& roster = get_driver_roster();
+    char header[128]{};
+    std::snprintf(header, sizeof(header), "=== FINAL CLASSIFICATION: %s (%u LAPS) ===",
+                  track.name != nullptr ? track.name : "CIRCUIT", race_state.total_laps);
+    wope::Log::write(wope::LogLevel::Info, "F1Results", header);
+
+    wope::f32 leader_time = 0.0F;
+    for (wope::u32 slot = 0U; slot < kCarCount; ++slot) {
+        const wope::u32 car_idx = race_state.standings[slot];
+        const entt::entity e = find_car_entity(registry, car_idx);
+        if (e == entt::null || !registry.all_of<RacerTimingComponent>(e)) {
+            continue;
+        }
+        const auto& timing = registry.get<RacerTimingComponent>(e);
+        if (slot == 0U && timing.finished) {
+            leader_time = timing.finish_time;
+        }
+
+        const std::string total_str =
+            timing.finished ? format_lap_time(timing.finish_time) : (timing.dnf ? "DNF" : "RACING");
+        const std::string gap_str =
+            (slot == 0U || !timing.finished)
+                ? std::string("LEADER")
+                : format_gap_time(std::max(0.0F, timing.finish_time - leader_time));
+        const std::string best_str = format_lap_time(timing.best_lap_time);
+
+        std::string laps_str{};
+        for (wope::usize li = 0U; li < timing.lap_times.size(); ++li) {
+            if (li > 0U) {
+                laps_str += " ";
+            }
+            laps_str += "L" + std::to_string(li + 1U) + ":" + format_lap_time(timing.lap_times[li]);
+        }
+
+        char row[256]{};
+        std::snprintf(row, sizeof(row), "P%u %s | TOTAL %s | %s | BEST %s | %s", slot + 1U,
+                      roster[car_idx].code, total_str.c_str(), gap_str.c_str(), best_str.c_str(),
+                      laps_str.c_str());
+        wope::Log::write(wope::LogLevel::Info, "F1Results", row);
+    }
+
+    if (race_state.overall_best_lap > 0.0F && race_state.overall_best_car < kCarCount) {
+        char fl[128]{};
+        std::snprintf(fl, sizeof(fl), "FASTEST LAP: %s L%u %s",
+                      roster[race_state.overall_best_car].code, race_state.overall_best_lap_num,
+                      format_lap_time(race_state.overall_best_lap).c_str());
+        wope::Log::write(wope::LogLevel::Info, "F1Results", fl);
+    }
+}
+
+void finish_remaining_ai_racers(entt::registry& registry, const TrackData& track,
+                                wope::EventBus& events, wope::u32 max_steps) {
+    const entt::entity state_e = find_race_state_entity(registry);
+    if (state_e == entt::null) {
+        return;
+    }
+
+    auto ai_view = registry.view<AIControllerComponent, RacerTimingComponent>();
+    for (auto entity : ai_view) {
+        auto& ai = ai_view.get<AIControllerComponent>(entity);
+        ai.autopilot_enabled = true;
+    }
+
+    AIRacerSystem ai_sys{&track};
+    CarPhysicsSystem phys_sys{&track, events};
+    RaceTimingSystem timing_sys{&track, events, state_e};
+
+    constexpr wope::f32 kStepDt = 1.0F / 60.0F;
+    for (wope::u32 step = 0U; step < max_steps; ++step) {
+        bool all_done = true;
+        auto view = registry.view<RacerTimingComponent>();
+        for (auto entity : view) {
+            if (!view.get<RacerTimingComponent>(entity).finished) {
+                all_done = false;
+                break;
+            }
+        }
+        if (all_done) {
+            break;
+        }
+        ai_sys.update(registry, kStepDt);
+        phys_sys.update(registry, kStepDt);
+        timing_sys.update(registry, kStepDt);
+        events.flush();
+    }
+
+    auto& state = registry.get<RaceStateComponent>(state_e);
+    auto mark_view = registry.view<RacerTimingComponent>();
+    for (auto entity : mark_view) {
+        auto& timing = mark_view.get<RacerTimingComponent>(entity);
+        if (!timing.finished) {
+            timing.dnf = true;
+        }
+    }
+
+    sort_race_standings(registry, state);
+    if (!state.results_logged) {
+        state.results_logged = true;
+        log_final_leaderboard(registry, state, track);
+    }
+}
+
+PlayerInputSystem::PlayerInputSystem(const wope::Input& input) : input_(input) {}
+
+void PlayerInputSystem::update(entt::registry& registry, [[maybe_unused]] wope::f32 dt) {
+    auto view =
+        registry.view<CarIdentityComponent, CarInputComponent, AIControllerComponent>();
+    for (auto entity : view) {
+        const auto& id = view.get<CarIdentityComponent>(entity);
+        const auto& ai = view.get<AIControllerComponent>(entity);
+        if (!id.is_player || ai.autopilot_enabled) {
+            continue;
+        }
+
+        auto& out = view.get<CarInputComponent>(entity);
+        const bool gas = input_.is_key_down(wope::KeyCode::W) ||
+                         input_.is_key_down(wope::KeyCode::Up) ||
+                         input_.is_key_down(wope::KeyCode::Space) ||
+                         input_.is_key_down(wope::KeyCode::Z) ||
+                         input_.is_gamepad_down(0U, wope::GamepadButton::South);
+        const bool brk = input_.is_key_down(wope::KeyCode::S) ||
+                         input_.is_key_down(wope::KeyCode::Down) ||
+                         input_.is_key_down(wope::KeyCode::X) ||
+                         input_.is_gamepad_down(0U, wope::GamepadButton::East);
+        const bool left = input_.is_key_down(wope::KeyCode::A) ||
+                          input_.is_key_down(wope::KeyCode::Left) ||
+                          input_.is_gamepad_down(0U, wope::GamepadButton::DPadLeft);
+        const bool right = input_.is_key_down(wope::KeyCode::D) ||
+                           input_.is_key_down(wope::KeyCode::Right) ||
+                           input_.is_gamepad_down(0U, wope::GamepadButton::DPadRight);
+        const bool ers = input_.is_key_down(wope::KeyCode::LeftShift) ||
+                         input_.is_key_down(wope::KeyCode::RightShift) ||
+                         input_.is_key_down(wope::KeyCode::E) ||
+                         input_.is_gamepad_down(0U, wope::GamepadButton::West) ||
+                         input_.is_gamepad_down(0U, wope::GamepadButton::RightShoulder);
+
+        const wope::f32 rt = input_.gamepad_trigger(0U, true);
+        const wope::f32 lt = input_.gamepad_trigger(0U, false);
+        const wope::Vec2 stick = input_.gamepad_left_stick(0U, 0.18F);
+
+        out.throttle = gas ? 1.0F : std::clamp(rt, 0.0F, 1.0F);
+        out.brake = brk ? 1.0F : std::clamp(lt, 0.0F, 1.0F);
+
+        wope::f32 steer = 0.0F;
+        if (left) {
+            steer -= 1.0F;
+        }
+        if (right) {
+            steer += 1.0F;
+        }
+        if (steer == 0.0F && std::abs(stick.x) > 0.0F) {
+            steer = std::clamp(stick.x, -1.0F, 1.0F);
+        }
+        out.steer = steer;
+        out.ers = ers;
+    }
+}
+
+AIRacerSystem::AIRacerSystem(const TrackData* track) : track_(track) {}
+
+void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
+    if (track_ == nullptr || track_->samples.empty()) {
+        return;
+    }
+
+    struct OtherCar {
+        entt::entity entity{entt::null};
+        wope::Vec2 pos{};
+        wope::f32 spline_s{0.0F};
+        wope::f32 signed_offset{0.0F};
+    };
+
+    std::vector<OtherCar> cars{};
+    cars.reserve(kCarCount);
+    auto all_view = registry.view<wope::components::TransformComponent, CarPhysicsComponent>();
+    for (auto e : all_view) {
+        const auto& tf = all_view.get<wope::components::TransformComponent>(e);
+        const wope::Vec2 p{tf.position.x, tf.position.y};
+        const TrackQueryResult q = track_->sample_at(p);
+        cars.push_back(OtherCar{
+            .entity = e,
+            .pos = p,
+            .spline_s = q.spline_s,
+            .signed_offset = q.signed_offset,
+        });
+    }
+
+    auto view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
+                              CarInputComponent, CarPhysicsComponent, AIControllerComponent>();
+    for (auto entity : view) {
+        const auto& id = view.get<CarIdentityComponent>(entity);
+        auto& ai = view.get<AIControllerComponent>(entity);
+        if (id.is_player && !ai.autopilot_enabled) {
+            continue;
+        }
+
+        const auto& tf = view.get<wope::components::TransformComponent>(entity);
+        const auto& phys = view.get<CarPhysicsComponent>(entity);
+        auto& input = view.get<CarInputComponent>(entity);
+
+        const wope::Vec2 pos{tf.position.x, tf.position.y};
+        const TrackQueryResult q = track_->sample_at(pos);
+        const wope::f32 speed = std::max(0.0F, phys.forward_speed);
+
+        // Stuck-car reverse recovery.
+        if (ai.recovery_timer > 0.0F) {
+            ai.recovery_timer = std::max(0.0F, ai.recovery_timer - dt);
+            input.throttle = 0.0F;
+            input.brake = 1.0F;
+            input.steer = ai.recovery_steer;
+            input.ers = false;
+            continue;
+        }
+
+        if (phys.forward_speed < 18.0F && phys.surface != SurfaceType::Asphalt) {
+            ai.stuck_timer += dt * 1.4F;
+        } else if (phys.forward_speed < 14.0F) {
+            ai.stuck_timer += dt;
+        } else {
+            ai.stuck_timer = std::max(0.0F, ai.stuck_timer - dt * 1.5F);
+        }
+        if (ai.stuck_timer > 0.90F) {
+            ai.stuck_timer = 0.0F;
+            ai.recovery_timer = 0.65F;
+            ai.recovery_steer = q.signed_offset >= 0.0F ? -1.0F : 1.0F;
+            continue;
+        }
+
+        // Look ahead along the racing spline proportional to speed.
+        const wope::f32 look_dist = std::clamp(30.0F + speed * 0.24F, 32.0F, 68.0F);
+        const SplineSample look = track_->sample_at_distance(q.spline_s + look_dist);
+
+        // Scan upcoming curvature for safe corner braking speed.
+        wope::f32 max_curv = std::abs(track_->sample_at_distance(q.spline_s + 18.0F).curvature);
+        const std::array<wope::f32, 5> probe_dists = {45.0F, 70.0F, 95.0F, 120.0F, 145.0F};
+        wope::f32 apex_curv = 0.0F;
+        for (wope::usize pi = 0U; pi < probe_dists.size(); ++pi) {
+            const wope::f32 c = track_->sample_at_distance(q.spline_s + probe_dists[pi]).curvature;
+            if (std::abs(c) > max_curv) {
+                max_curv = std::abs(c);
+            }
+            if (pi == 0U || pi == 1U) {
+                apex_curv += c * 0.5F;
+            }
+        }
+
+        // Compute lane offset: preferred line + apex bias + overtake avoidance.
+        wope::f32 desired_lane = ai.preferred_lane * track_->road_half_width * 0.42F;
+        const wope::f32 curv_sign = apex_curv > 0.002F ? 1.0F : (apex_curv < -0.002F ? -1.0F : 0.0F);
+        if (curv_sign != 0.0F) {
+            desired_lane = curv_sign * track_->road_half_width *
+                           std::clamp(std::abs(apex_curv) * 28.0F, 0.10F, 0.42F);
+        }
+
+        wope::f32 avoid_shift = 0.0F;
+        wope::f32 nearest_ahead = 999.0F;
+        for (const auto& other : cars) {
+            if (other.entity == entity) {
+                continue;
+            }
+            wope::f32 ds = other.spline_s - q.spline_s;
+            if (ds < -track_->total_length * 0.5F) {
+                ds += track_->total_length;
+            } else if (ds > track_->total_length * 0.5F) {
+                ds -= track_->total_length;
+            }
+            if (ds > 4.0F && ds < 40.0F && ds < nearest_ahead &&
+                std::abs(other.signed_offset - q.signed_offset) < 15.0F) {
+                nearest_ahead = ds;
+                avoid_shift = other.signed_offset >= 0.0F ? -track_->road_half_width * 0.58F
+                                                          : track_->road_half_width * 0.58F;
+            }
+        }
+        if (avoid_shift != 0.0F) {
+            desired_lane = avoid_shift;
+        }
+
+        const wope::f32 lane_limit = std::max(4.0F, track_->road_half_width - 10.0F);
+        desired_lane = std::clamp(desired_lane, -lane_limit, lane_limit);
+        ai.current_lane_offset += (desired_lane - ai.current_lane_offset) * std::min(1.0F, dt * 3.8F);
+
+        const wope::Vec2 target = look.pos + look.normal * ai.current_lane_offset;
+        ai.lookahead_target = target;
+
+        const wope::Vec2 to_target = target - pos;
+        const wope::f32 target_angle = std::atan2(to_target.y, to_target.x);
+        const wope::f32 angle_err = wrap_angle(target_angle - phys.heading);
+
+        const wope::f32 steer = std::clamp(angle_err * 2.65F, -1.0F, 1.0F);
+        input.steer = steer;
+
+        // Safe target speed from upcoming curvature and driver pace.
+        const wope::f32 base_target = 185.0F / (1.0F + max_curv * 62.0F);
+        const wope::f32 turn_penalty = std::clamp(1.0F - std::abs(angle_err) * 0.32F, 0.55F, 1.0F);
+        const wope::f32 target_speed =
+            std::clamp(base_target * turn_penalty * ai.pace * ai.lap_pace_variance, 58.0F, 185.0F);
+
+        if (phys.forward_speed > target_speed + 10.0F) {
+            input.throttle = 0.0F;
+            input.brake = std::clamp((phys.forward_speed - target_speed) / 40.0F, 0.25F, 1.0F);
+        } else if (phys.forward_speed > target_speed + 2.0F) {
+            input.throttle = 0.25F;
+            input.brake = 0.0F;
+        } else {
+            input.throttle = std::abs(angle_err) > 0.85F ? 0.65F : 1.0F;
+            input.brake = 0.0F;
+        }
+
+        // Deploy ERS cleanly on straights.
+        input.ers = (max_curv < 0.0055F && std::abs(angle_err) < 0.20F &&
+                     phys.ers_energy > 0.35F && input.throttle > 0.8F &&
+                     phys.surface == SurfaceType::Asphalt);
+    }
+}
+
+CarPhysicsSystem::CarPhysicsSystem(const TrackData* track, wope::EventBus& events)
+    : track_(track), events_(events) {}
+
+void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
+    if (track_ == nullptr || track_->samples.empty() || dt <= 0.0F) {
+        return;
+    }
+
+    struct CarState {
+        entt::entity entity{entt::null};
+        wope::Vec2 pos{};
+        wope::Vec2 fwd{};
+        bool is_player{false};
+    };
+
+    std::vector<CarState> snapshot{};
+    snapshot.reserve(kCarCount);
+    auto snap_view =
+        registry.view<wope::components::TransformComponent, CarPhysicsComponent,
+                      CarIdentityComponent>();
+    for (auto e : snap_view) {
+        const auto& tf = snap_view.get<wope::components::TransformComponent>(e);
+        const auto& phys = snap_view.get<CarPhysicsComponent>(e);
+        const auto& id = snap_view.get<CarIdentityComponent>(e);
+        snapshot.push_back(CarState{
+            .entity = e,
+            .pos = {tf.position.x, tf.position.y},
+            .fwd = wope::angle_to_vec2(phys.heading),
+            .is_player = id.is_player,
+        });
+    }
+
+    auto view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
+                              CarInputComponent, CarPhysicsComponent>();
+    for (auto entity : view) {
+        auto& tf = view.get<wope::components::TransformComponent>(entity);
+        const auto& id = view.get<CarIdentityComponent>(entity);
+        const auto& input = view.get<CarInputComponent>(entity);
+        auto& phys = view.get<CarPhysicsComponent>(entity);
+
+        phys.hit_cooldown = std::max(0.0F, phys.hit_cooldown - dt);
+        phys.kerb_sfx_cooldown = std::max(0.0F, phys.kerb_sfx_cooldown - dt);
+        phys.ers_sfx_cooldown = std::max(0.0F, phys.ers_sfx_cooldown - dt);
+
+        const wope::Vec2 pos{tf.position.x, tf.position.y};
+        const TrackQueryResult q = track_->sample_at(pos);
+        phys.surface = q.surface;
+
+        const SurfaceParams surf = get_surface_params(q.surface);
+        wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
+        wope::Vec2 right{-fwd.y, fwd.x};
+
+        // Slipstream drafting check.
+        wope::f32 slipstream = 0.0F;
+        for (const auto& other : snapshot) {
+            if (other.entity == entity) {
+                continue;
+            }
+            const wope::Vec2 delta = other.pos - pos;
+            const wope::f32 d = wope::length(delta);
+            if (d >= 20.0F && d <= 72.0F) {
+                const wope::f32 align = wope::dot(delta / d, fwd);
+                if (align >= 0.951F) {
+                    slipstream = std::max(slipstream, 1.0F - (d - 20.0F) / 52.0F);
+                }
+            }
+        }
+        phys.slipstream_factor = slipstream;
+
+        // ERS boost energy & recharge.
+        const bool want_ers = input.ers && input.throttle > 0.2F && phys.ers_energy > 0.05F;
+        if (want_ers) {
+            const bool just_activated = !phys.ers_active;
+            phys.ers_active = true;
+            phys.ers_energy = std::max(0.0F, phys.ers_energy - 0.42F * dt);
+            if (id.is_player && just_activated && phys.ers_sfx_cooldown <= 0.0F) {
+                phys.ers_sfx_cooldown = 0.45F;
+                events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::ErsBoost, .pitch_hint = 1.0F});
+            }
+        } else {
+            phys.ers_active = false;
+            const wope::f32 recharge = 0.10F + input.brake * 0.28F;
+            phys.ers_energy = std::min(1.0F, phys.ers_energy + recharge * dt);
+        }
+
+        // Decompose velocity into forward & lateral components.
+        wope::f32 v_fwd = wope::dot(phys.velocity, fwd);
+        wope::f32 v_lat = wope::dot(phys.velocity, right);
+
+        const wope::f32 max_speed =
+            surf.max_speed + (phys.ers_active ? 30.0F : 0.0F) + slipstream * 14.0F;
+        const wope::f32 accel_power =
+            surf.accel * (phys.ers_active ? 1.38F : 1.0F) + slipstream * 22.0F;
+
+        if (input.throttle > 0.0F) {
+            v_fwd += input.throttle * accel_power * dt;
+        }
+        if (input.brake > 0.0F) {
+            if (v_fwd > 4.0F) {
+                v_fwd = std::max(0.0F, v_fwd - input.brake * 250.0F * dt);
+            } else {
+                v_fwd = std::max(-55.0F, v_fwd - input.brake * 70.0F * dt);
+            }
+        }
+
+        // Aerodynamic & surface drag.
+        const wope::f32 drag_factor = std::exp(-surf.drag * dt);
+        v_fwd *= drag_factor;
+        if (v_fwd > max_speed) {
+            v_fwd += (max_speed - v_fwd) * std::min(1.0F, dt * 3.8F);
+        }
+
+        // Speed-scaled steering.
+        const wope::f32 speed_abs = std::abs(v_fwd);
+        const wope::f32 low_speed_scale = std::clamp(speed_abs / 35.0F, 0.0F, 1.0F);
+        const wope::f32 high_speed_damp = 1.0F - 0.18F * std::clamp(speed_abs / 210.0F, 0.0F, 1.0F);
+        const wope::f32 rev_sign = v_fwd < -4.0F ? -1.0F : 1.0F;
+        phys.heading = wrap_angle(phys.heading +
+                                  input.steer * 2.95F * low_speed_scale * high_speed_damp *
+                                      rev_sign * dt);
+
+        // Rotate car frame and damp lateral slip for crisp F1 grip with subtle drift.
+        fwd = wope::angle_to_vec2(phys.heading);
+        right = wope::Vec2{-fwd.y, fwd.x};
+        const wope::f32 old_lat = v_lat;
+        v_lat *= std::exp(-surf.lateral_grip * dt);
+
+        phys.forward_speed = v_fwd;
+        phys.lateral_speed = v_lat;
+        phys.velocity = fwd * v_fwd + right * v_lat;
+        phys.drifting = std::abs(old_lat) > 22.0F && speed_abs > 55.0F;
+        phys.wrong_way = wope::dot(fwd, q.tangent) < -0.35F && speed_abs > 20.0F;
+
+        if (id.is_player && q.surface == SurfaceType::Kerb && speed_abs > 55.0F &&
+            phys.kerb_sfx_cooldown <= 0.0F) {
+            phys.kerb_sfx_cooldown = 0.09F;
+            events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::KerbRumble, .pitch_hint = 1.0F});
+        }
+
+        // Integrate position and enforce barrier wall containment.
+        wope::Vec2 next_pos = pos + phys.velocity * dt;
+        const TrackQueryResult next_q = track_->sample_at(next_pos);
+        const wope::f32 max_off = std::max(8.0F, next_q.corridor_half_width - phys.collision_radius);
+        if (std::abs(next_q.signed_offset) > max_off) {
+            const wope::f32 sign = next_q.signed_offset >= 0.0F ? 1.0F : -1.0F;
+            const wope::f32 push = max_off - std::abs(next_q.signed_offset);
+            next_pos += next_q.normal * (sign * push);
+
+            const wope::f32 out_v = wope::dot(phys.velocity, next_q.normal) * sign;
+            if (out_v > 0.0F) {
+                const wope::f32 tan_v = wope::dot(phys.velocity, next_q.tangent);
+                phys.velocity = next_q.tangent * (tan_v * 0.80F) - next_q.normal * (sign * out_v * 0.15F);
+                phys.forward_speed = wope::dot(phys.velocity, fwd);
+                phys.lateral_speed = wope::dot(phys.velocity, right);
+
+                if (id.is_player && out_v > 20.0F && phys.hit_cooldown <= 0.0F) {
+                    phys.hit_cooldown = 0.18F;
+                    events_.enqueue<SfxEvent>(
+                        SfxEvent{.id = SfxId::Collision, .pitch_hint = 0.9F});
+                }
+            }
+        }
+
+        next_pos.x = std::clamp(next_pos.x, phys.collision_radius,
+                                static_cast<wope::f32>(kTrackWidth) - phys.collision_radius);
+        next_pos.y = std::clamp(next_pos.y, phys.collision_radius,
+                                static_cast<wope::f32>(kTrackHeight) - phys.collision_radius);
+        tf.position.x = next_pos.x;
+        tf.position.y = next_pos.y;
+    }
+
+    // Pairwise circle-circle car-to-car collision separation and elastic bounce.
+    std::vector<entt::entity> entities{};
+    entities.reserve(kCarCount);
+    for (auto e : view) {
+        entities.push_back(e);
+    }
+
+    for (wope::usize i = 0U; i < entities.size(); ++i) {
+        for (wope::usize j = i + 1U; j < entities.size(); ++j) {
+            auto& tfa = registry.get<wope::components::TransformComponent>(entities[i]);
+            auto& tfb = registry.get<wope::components::TransformComponent>(entities[j]);
+            auto& pa = registry.get<CarPhysicsComponent>(entities[i]);
+            auto& pb = registry.get<CarPhysicsComponent>(entities[j]);
+            const auto& ida = registry.get<CarIdentityComponent>(entities[i]);
+            const auto& idb = registry.get<CarIdentityComponent>(entities[j]);
+
+            const wope::Vec2 pa_pos{tfa.position.x, tfa.position.y};
+            const wope::Vec2 pb_pos{tfb.position.x, tfb.position.y};
+            wope::Vec2 delta = pb_pos - pa_pos;
+            wope::f32 d = wope::length(delta);
+            const wope::f32 min_d = pa.collision_radius + pb.collision_radius;
+            if (d >= min_d) {
+                continue;
+            }
+            if (d < 0.001F) {
+                delta = {1.0F, 0.0F};
+                d = 1.0F;
+            }
+            const wope::Vec2 n = delta / d;
+            const wope::f32 overlap = (min_d - d) * 0.5F;
+            tfa.position.x -= n.x * overlap;
+            tfa.position.y -= n.y * overlap;
+            tfb.position.x += n.x * overlap;
+            tfb.position.y += n.y * overlap;
+
+            const wope::Vec2 rel_v = pb.velocity - pa.velocity;
+            const wope::f32 sep_v = wope::dot(rel_v, n);
+            if (sep_v < 0.0F) {
+                const wope::f32 impulse = -(1.0F + 0.35F) * sep_v * 0.5F;
+                pa.velocity -= n * impulse;
+                pb.velocity += n * impulse;
+                const wope::Vec2 fa = wope::angle_to_vec2(pa.heading);
+                const wope::Vec2 fb = wope::angle_to_vec2(pb.heading);
+                pa.forward_speed = wope::dot(pa.velocity, fa);
+                pb.forward_speed = wope::dot(pb.velocity, fb);
+
+                if ((ida.is_player || idb.is_player) && std::abs(sep_v) > 22.0F &&
+                    pa.hit_cooldown <= 0.0F && pb.hit_cooldown <= 0.0F) {
+                    pa.hit_cooldown = 0.20F;
+                    pb.hit_cooldown = 0.20F;
+                    events_.enqueue<SfxEvent>(
+                        SfxEvent{.id = SfxId::Collision, .pitch_hint = 1.15F});
+                }
+            }
+        }
+    }
+}
+
+RaceTimingSystem::RaceTimingSystem(const TrackData* track, wope::EventBus& events,
+                                   entt::entity state_entity)
+    : track_(track), events_(events), state_entity_(state_entity) {}
+
+void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
+    if (track_ == nullptr || track_->total_length <= 1.0F || state_entity_ == entt::null ||
+        !registry.valid(state_entity_)) {
+        return;
+    }
+
+    auto& race_state = registry.get<RaceStateComponent>(state_entity_);
+    race_state.race_clock += dt;
+    if (race_state.player_banner_timer > 0.0F) {
+        race_state.player_banner_timer = std::max(0.0F, race_state.player_banner_timer - dt);
+    }
+
+    const wope::f32 L = track_->total_length;
+    const auto& roster = get_driver_roster();
+
+    auto view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
+                              RacerTimingComponent>();
+    for (auto entity : view) {
+        const auto& tf = view.get<wope::components::TransformComponent>(entity);
+        const auto& id = view.get<CarIdentityComponent>(entity);
+        auto& timing = view.get<RacerTimingComponent>(entity);
+
+        if (timing.finished) {
+            continue;
+        }
+
+        const wope::f32 prev_s = timing.curr_spline_s;
+        const wope::f32 curr_s = track_->sample_at({tf.position.x, tf.position.y}).spline_s;
+        timing.prev_spline_s = prev_s;
+        timing.curr_spline_s = curr_s;
+
+        timing.current_lap_time += dt;
+        timing.total_race_time += dt;
+
+        // Ordered anti-cheat sector progression: 1 -> 2 -> 3 -> finish line wrap.
+        if (timing.next_sector == 1U && curr_s >= 0.25F * L && curr_s <= 0.58F * L) {
+            timing.next_sector = 2U;
+        } else if (timing.next_sector == 2U && curr_s >= 0.58F * L && curr_s <= 0.90F * L) {
+            timing.next_sector = 3U;
+        } else if (timing.next_sector == 3U && prev_s >= 0.78F * L && curr_s < 0.22F * L) {
+            const wope::f32 dist_to_line = std::max(0.0F, L - prev_s);
+            const wope::f32 span = dist_to_line + curr_s;
+            const wope::f32 frac = span > 0.001F ? std::clamp(dist_to_line / span, 0.0F, 1.0F) : 1.0F;
+            const wope::f32 rem_dt = dt * (1.0F - frac);
+
+            const wope::f32 exact_lap_time = std::max(0.01F, timing.current_lap_time - rem_dt);
+            const wope::f32 exact_total_time = std::max(0.01F, timing.total_race_time - rem_dt);
+
+            ++timing.laps_completed;
+            timing.next_sector = 1U;
+            timing.current_lap_time = rem_dt;
+            timing.lap_times.push_back(exact_lap_time);
+
+            const bool is_pb =
+                timing.best_lap_time <= 0.0F || exact_lap_time < timing.best_lap_time;
+            if (is_pb) {
+                timing.best_lap_time = exact_lap_time;
+            }
+
+            const bool is_overall_best =
+                race_state.overall_best_lap <= 0.0F || exact_lap_time < race_state.overall_best_lap;
+            if (is_overall_best) {
+                race_state.overall_best_lap = exact_lap_time;
+                race_state.overall_best_car = id.car_index;
+                race_state.overall_best_lap_num = timing.laps_completed;
+            }
+
+            const LapLogEntry entry{
+                .car_index = id.car_index,
+                .lap_number = timing.laps_completed,
+                .race_position = timing.position,
+                .lap_time_sec = exact_lap_time,
+                .total_time_sec = exact_total_time,
+                .is_player = id.is_player,
+                .is_personal_best = is_pb,
+                .is_overall_best = is_overall_best,
+            };
+            race_state.lap_log.push_back(entry);
+
+            const char* tag = is_overall_best ? " [FASTEST LAP]" : (is_pb ? " [PB]" : "");
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg), "%s LAP %u/%u: %s (TOTAL %s)%s",
+                          roster[id.car_index].code, timing.laps_completed, race_state.total_laps,
+                          format_lap_time(exact_lap_time).c_str(),
+                          format_lap_time(exact_total_time).c_str(), tag);
+            wope::Log::write(wope::LogLevel::Info, "F1Timing", msg);
+
+            events_.enqueue<LapCompletedEvent>(LapCompletedEvent{.entry = entry});
+
+            if (id.is_player) {
+                race_state.player_banner_timer = 2.4F;
+                if (is_overall_best) {
+                    race_state.player_banner_text =
+                        "FASTEST LAP " + format_lap_time(exact_lap_time);
+                    race_state.player_banner_color = {216U, 96U, 255U, 255U};
+                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::FastestLap});
+                } else if (is_pb) {
+                    race_state.player_banner_text = "PERSONAL BEST " + format_lap_time(exact_lap_time);
+                    race_state.player_banner_color = {68U, 228U, 120U, 255U};
+                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::LapComplete});
+                } else {
+                    race_state.player_banner_text =
+                        "LAP " + std::to_string(timing.laps_completed) + " " +
+                        format_lap_time(exact_lap_time);
+                    race_state.player_banner_color = {244U, 246U, 248U, 255U};
+                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::LapComplete});
+                }
+            } else if (is_overall_best) {
+                events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::FastestLap});
+            }
+
+            if (timing.laps_completed >= race_state.total_laps) {
+                timing.finished = true;
+                timing.finish_time = exact_total_time;
+                timing.race_progress = static_cast<wope::f32>(race_state.total_laps) * L + 100.0F;
+
+                char fmsg[160]{};
+                std::snprintf(fmsg, sizeof(fmsg), "%s FINISHED RACE IN %s",
+                              roster[id.car_index].code,
+                              format_lap_time(exact_total_time).c_str());
+                wope::Log::write(wope::LogLevel::Info, "F1Timing", fmsg);
+
+                if (id.is_player) {
+                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::CheckeredFlag});
+                }
+                events_.enqueue<RaceFinishedEvent>(RaceFinishedEvent{
+                    .car_index = id.car_index,
+                    .position = timing.position,
+                    .finish_time = exact_total_time,
+                    .is_player = id.is_player,
+                });
+                continue;
+            }
+        }
+
+        // Compute monotonic progress (pre-start grid slot behind s=0 stays negative on Lap 0).
+        wope::f32 eff_s = curr_s;
+        if (timing.laps_completed == 0U && timing.next_sector == 1U && curr_s > 0.75F * L) {
+            eff_s = curr_s - L;
+        }
+        timing.race_progress = static_cast<wope::f32>(timing.laps_completed) * L + eff_s;
+    }
+
+    sort_race_standings(registry, race_state);
+}
+
+CarVisualSyncSystem::CarVisualSyncSystem(entt::entity state_entity, entt::entity camera_entity)
+    : state_entity_(state_entity), camera_entity_(camera_entity) {}
+
+void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
+    if (state_entity_ == entt::null || !registry.valid(state_entity_)) {
+        return;
+    }
+    auto& state = registry.get<RaceStateComponent>(state_entity_);
+
+    // Decay skid/dust particles.
+    for (auto it = state.skids.begin(); it != state.skids.end();) {
+        it->life -= dt;
+        if (it->life <= 0.0F) {
+            it = state.skids.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    auto view = registry.view<wope::components::TransformComponent,
+                              wope::components::SpriteComponent, CarIdentityComponent,
+                              CarPhysicsComponent>();
+    for (auto entity : view) {
+        const auto& tf = view.get<wope::components::TransformComponent>(entity);
+        auto& sprite = view.get<wope::components::SpriteComponent>(entity);
+        const auto& id = view.get<CarIdentityComponent>(entity);
+        const auto& phys = view.get<CarPhysicsComponent>(entity);
+
+        wope::f32 norm_ang = std::fmod(phys.heading, kTwoPi);
+        if (norm_ang < 0.0F) {
+            norm_ang += kTwoPi;
+        }
+        const wope::u32 col =
+            static_cast<wope::u32>(std::lround(norm_ang / kTwoPi * static_cast<wope::f32>(kCarAngleCount))) %
+            kCarAngleCount;
+        sprite.source_rect = wope::RectF{
+            static_cast<wope::f32>(col * kCarSpriteSize),
+            static_cast<wope::f32>(id.livery_index * kCarSpriteSize),
+            static_cast<wope::f32>(kCarSpriteSize),
+            static_cast<wope::f32>(kCarSpriteSize),
+        };
+
+        const wope::Vec2 pos{tf.position.x, tf.position.y};
+        const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
+        const wope::Vec2 right{-fwd.y, fwd.x};
+        const wope::Vec2 rear_l = pos - fwd * 8.0F - right * 3.5F;
+        const wope::Vec2 rear_r = pos - fwd * 8.0F + right * 3.5F;
+
+        if (phys.drifting && phys.surface == SurfaceType::Asphalt) {
+            const wope::Color skid_col{24U, 26U, 30U, 255U};
+            add_skid(state, rear_l, skid_col, 2.2F, 2U);
+            add_skid(state, rear_r, skid_col, 2.2F, 2U);
+        } else if ((phys.surface == SurfaceType::Gravel || phys.surface == SurfaceType::Grass) &&
+                   std::abs(phys.forward_speed) > 28.0F) {
+            const wope::Color dust_col = phys.surface == SurfaceType::Gravel
+                                             ? wope::Color{206U, 190U, 148U, 255U}
+                                             : wope::Color{96U, 144U, 72U, 255U};
+            add_skid(state, rear_l, dust_col, 0.45F, 2U);
+            add_skid(state, rear_r, dust_col, 0.45F, 2U);
+        }
+        if (phys.ers_active) {
+            const wope::Color spark =
+                (state.rng.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
+                                                  : wope::Color{64U, 232U, 255U, 255U};
+            add_skid(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
+        }
+
+        if (id.is_player && camera_entity_ != entt::null && registry.valid(camera_entity_) &&
+            registry.all_of<wope::components::CameraFollow2DComponent>(camera_entity_)) {
+            auto& follow =
+                registry.get<wope::components::CameraFollow2DComponent>(camera_entity_);
+            follow.target_look_offset = wope::Vec2{
+                std::clamp(phys.velocity.x * 0.24F, -38.0F, 38.0F),
+                std::clamp(phys.velocity.y * 0.24F, -28.0F, 28.0F),
+            };
+        }
+    }
+}
+
+TrackOverlayRenderSystem::TrackOverlayRenderSystem(wope::Renderer& renderer,
+                                                   wope::Vec2 viewport_size,
+                                                   const TrackData* track,
+                                                   entt::entity state_entity)
+    : renderer_(renderer),
+      viewport_size_(viewport_size),
+      track_(track),
+      state_entity_(state_entity) {}
+
+void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]] wope::f32 dt) {
+    if (track_ == nullptr || state_entity_ == entt::null || !registry.valid(state_entity_)) {
+        return;
+    }
+
+    const auto& state = registry.get<RaceStateComponent>(state_entity_);
+    const auto cam = wope::components::resolve_primary_camera(registry);
+    const auto frame =
+        wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
+
+    // Skid marks & ERS exhaust sparks.
+    for (const auto& s : state.skids) {
+        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
+        const wope::f32 sz = static_cast<wope::f32>(s.size);
+        renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
+    }
+
+    // Overhead start/finish gantry arch so cars visibly pass beneath it.
+    if (!track_->samples.empty()) {
+        const SplineSample s0 = track_->sample_at_distance(0.0F);
+        const wope::f32 half = track_->road_half_width + 7.0F;
+        const wope::Vec2 p_l = s0.pos - s0.normal * half;
+        const wope::Vec2 p_r = s0.pos + s0.normal * half;
+        const wope::Vec2 cl = wope::components::snap_to_canvas_grid(p_l, frame.world_origin);
+        const wope::Vec2 cr = wope::components::snap_to_canvas_grid(p_r, frame.world_origin);
+        renderer_.draw_line(cl, cr, {36U, 40U, 48U, 255U});
+        renderer_.draw_line({cl.x, cl.y - 1.0F}, {cr.x, cr.y - 1.0F}, {225U, 28U, 32U, 255U});
+        renderer_.draw_line({cl.x, cl.y + 1.0F}, {cr.x, cr.y + 1.0F}, {238U, 240U, 244U, 255U});
+        // Support pillars.
+        renderer_.draw_rect_filled({cl.x - 2.0F, cl.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
+        renderer_.draw_rect_filled({cr.x - 2.0F, cr.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
+    }
+
+    // Crisp player indicator chevron above the player car.
+    const auto& roster = get_driver_roster();
+    auto car_view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
+                                  CarPhysicsComponent>();
+    for (auto entity : car_view) {
+        const auto& tf = car_view.get<wope::components::TransformComponent>(entity);
+        const auto& id = car_view.get<CarIdentityComponent>(entity);
+        const auto& phys = car_view.get<CarPhysicsComponent>(entity);
+        const wope::Vec2 cp =
+            wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
+
+        if (id.is_player) {
+            const wope::Color marker{250U, 214U, 48U, 255U};
+            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 13.0F, 3.0F, 2.0F}, marker);
+            renderer_.draw_point({cp.x, cp.y - 11.0F}, marker);
+            renderer_.draw_point({cp.x, cp.y - 14.0F}, {18U, 20U, 24U, 255U});
+        } else if (state.show_debug) {
+            wope::draw_pixel_text(renderer_, {cp.x - 5.0F, cp.y - 16.0F}, roster[id.car_index].code,
+                                  {242U, 244U, 248U, 255U}, 1);
+        }
+
+        if (state.show_debug) {
+            renderer_.draw_circle_outline(cp, static_cast<wope::i32>(phys.collision_radius),
+                                          {64U, 255U, 128U, 255U});
+            if (const auto* ai = registry.try_get<AIControllerComponent>(entity);
+                ai != nullptr && (!id.is_player || ai->autopilot_enabled)) {
+                const wope::Vec2 lt =
+                    wope::components::snap_to_canvas_grid(ai->lookahead_target, frame.world_origin);
+                renderer_.draw_line(cp, lt, {255U, 224U, 64U, 255U});
+                renderer_.draw_rect_filled({lt.x - 1.0F, lt.y - 1.0F, 3.0F, 3.0F},
+                                           {255U, 80U, 80U, 255U});
+            }
+        }
+    }
+
+    if (state.show_debug) {
+        const wope::usize n = track_->samples.size();
+        for (wope::usize i = 0U; i < n; i += 2U) {
+            const wope::Vec2 a =
+                wope::components::snap_to_canvas_grid(track_->samples[i].pos, frame.world_origin);
+            const wope::Vec2 b = wope::components::snap_to_canvas_grid(
+                track_->samples[(i + 2U) % n].pos, frame.world_origin);
+            renderer_.draw_line(a, b, {255U, 255U, 255U, 255U});
+        }
+    }
+}
+
+}  // namespace f1_racer
