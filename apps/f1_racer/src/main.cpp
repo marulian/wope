@@ -300,7 +300,18 @@ protected:
             return;
         }
 
-        if (input().is_key_pressed(wope::KeyCode::P) || confirm_pressed) {
+        if (state.phase == f1_racer::RacePhase::CheckeredFlag) {
+            if (action_pressed) {
+                f1_racer::finish_remaining_ai_racers(reg, track_, events());
+                state.phase = f1_racer::RacePhase::Results;
+                state.results_tab = f1_racer::ResultsTab::Leaderboard;
+            }
+            return;
+        }
+
+        if ((state.phase == f1_racer::RacePhase::Racing ||
+             state.phase == f1_racer::RacePhase::Paused) &&
+            (input().is_key_pressed(wope::KeyCode::P) || confirm_pressed)) {
             state.phase = (state.phase == f1_racer::RacePhase::Paused)
                               ? f1_racer::RacePhase::Racing
                               : f1_racer::RacePhase::Paused;
@@ -581,12 +592,12 @@ private:
         auto& world = scene_.world();
         auto& reg = world.registry();
 
-        if (reg.valid(track_entity_)) {
+        if (track_entity_ != entt::null && reg.valid(track_entity_)) {
             reg.destroy(track_entity_);
             track_entity_ = entt::null;
         }
         for (auto e : car_entities_) {
-            if (reg.valid(e)) {
+            if (e != entt::null && reg.valid(e)) {
                 reg.destroy(e);
             }
         }
@@ -1088,7 +1099,8 @@ private:
     entt::entity camera_entity_{entt::null};
     entt::entity track_entity_{entt::null};
     entt::entity player_entity_{entt::null};
-    std::array<entt::entity, f1_racer::kCarCount> car_entities_{};
+    std::array<entt::entity, f1_racer::kCarCount> car_entities_{
+        entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
 
     f1_racer::AIRacerSystem* ai_system_{nullptr};
     f1_racer::CarPhysicsSystem* physics_system_{nullptr};
