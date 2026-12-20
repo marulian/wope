@@ -33,9 +33,6 @@ struct MissionStateComponent {
     wope::u32 total_alerts{0U};
     wope::f32 mission_time{0.0F};
     wope::f32 briefing_timer{0.0F};
-    bool request_next_stage{false};
-    bool request_restart_stage{false};
-    bool request_restart_game{false};
 };
 
 struct SnakeComponent {
@@ -53,7 +50,6 @@ struct SnakeComponent {
     wope::f32 noisy_step_timer{0.0F};
     wope::f32 invuln_timer{0.0F};
     wope::f32 blink_timer{0.0F};
-    wope::f32 peek_amount{0.0F};
     bool peeking{false};
     bool is_moving{false};
     bool has_box{false};

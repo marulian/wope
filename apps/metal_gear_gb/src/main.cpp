@@ -60,7 +60,8 @@ protected:
         world.add_system<wope::systems::CollisionSystem>(wope::ecs::SystemPhase::Update, events());
         world.add_system<metal_gear::ProjectileAndInteractionSystem>(
             wope::ecs::SystemPhase::Update, reg, events());
-        world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
+        camera_system_ =
+            &world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
         world.add_system<wope::systems::SpriteAnimationSystem>(wope::ecs::SystemPhase::Update);
 
         world.add_system<wope::systems::RenderSystem>(wope::ecs::SystemPhase::Render, renderer(),
@@ -179,6 +180,34 @@ protected:
         renderer().clear(pal.bg);
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
 
+        // Pass 2: Render 160x16 tactical bottom HUD.
+        renderer().set_render_target(hud_canvas_);
+        render_hud(state, pal);
+
+        // Pass 3: Composite world + HUD onto 160x144 screen canvas, then draw pixel-locked UI.
+        renderer().set_render_target(screen_canvas_);
+        renderer().clear(pal.black);
+        renderer().draw_texture(
+            world_canvas_, canvas_frame.canvas_src,
+            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
+                        static_cast<wope::f32>(metal_gear::kPlayfieldHeight)});
+        renderer().draw_texture(
+            hud_canvas_,
+            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
+                        static_cast<wope::f32>(metal_gear::kHudHeight)},
+            wope::RectF{0.0F, static_cast<wope::f32>(metal_gear::kPlayfieldHeight),
+                        static_cast<wope::f32>(metal_gear::kScreenWidth),
+                        static_cast<wope::f32>(metal_gear::kHudHeight)});
+
+        if (reg.valid(snake_entity_) &&
+            reg.get<metal_gear::SnakeComponent>(snake_entity_).peeking &&
+            state.status == metal_gear::StageStatus::Playing) {
+            renderer().draw_rect_outline(
+                wope::RectF{1.0F, 1.0F, static_cast<wope::f32>(metal_gear::kScreenWidth) - 2.0F,
+                            static_cast<wope::f32>(metal_gear::kPlayfieldHeight) - 2.0F},
+                pal.accent);
+        }
+
         if (state.radar_enabled && state.status == metal_gear::StageStatus::Playing) {
             render_soliton_radar(state, pal);
         }
@@ -198,25 +227,6 @@ protected:
         if (state.status != metal_gear::StageStatus::Playing) {
             render_status_overlay(state, pal);
         }
-
-        // Pass 2: Render 160x16 tactical bottom HUD.
-        renderer().set_render_target(hud_canvas_);
-        render_hud(state, pal);
-
-        // Pass 3: Composite onto 160x144 screen canvas.
-        renderer().set_render_target(screen_canvas_);
-        renderer().clear(pal.black);
-        renderer().draw_texture(
-            world_canvas_, canvas_frame.canvas_src,
-            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
-                        static_cast<wope::f32>(metal_gear::kPlayfieldHeight)});
-        renderer().draw_texture(
-            hud_canvas_,
-            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
-                        static_cast<wope::f32>(metal_gear::kHudHeight)},
-            wope::RectF{0.0F, static_cast<wope::f32>(metal_gear::kPlayfieldHeight),
-                        static_cast<wope::f32>(metal_gear::kScreenWidth),
-                        static_cast<wope::f32>(metal_gear::kHudHeight)});
 
         // Pass 4: Present aspect-preserving 160:144 canvas to window.
         renderer().set_render_target({});
@@ -403,6 +413,11 @@ private:
             reg.view<metal_gear::PickupComponent, wope::components::SpriteComponent>();
         for (auto p : pickup_view) {
             pickup_view.get<wope::components::SpriteComponent>(p).texture = icon_tex_;
+        }
+        auto proj_view =
+            reg.view<metal_gear::ProjectileComponent, wope::components::SpriteComponent>();
+        for (auto p : proj_view) {
+            proj_view.get<wope::components::SpriteComponent>(p).texture = icon_tex_;
         }
         if (overlay_system_ != nullptr) {
             overlay_system_->set_palette(&pal);
@@ -830,6 +845,10 @@ private:
                 .snap_next_frame = true,
                 .active = true,
             });
+
+        if (camera_system_ != nullptr) {
+            camera_system_->update(reg, 0.0F);
+        }
     }
 
     void render_soliton_radar(const metal_gear::MissionStateComponent& state,
@@ -1051,6 +1070,7 @@ private:
 
     metal_gear::SnakeActionSystem* snake_action_system_{nullptr};
     metal_gear::StealthAISystem* stealth_ai_system_{nullptr};
+    wope::systems::Camera2DSystem* camera_system_{nullptr};
     metal_gear::StealthOverlayRenderSystem* overlay_system_{nullptr};
     wope::systems::ColliderDebugRenderSystem* debug_render_system_{nullptr};
 

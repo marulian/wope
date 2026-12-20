@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <vector>
 
 #include "wope/core/log.hpp"
 
@@ -15,6 +14,7 @@ namespace {
 
 constexpr u32 kSampleRate = 22050U;
 constexpr usize kMaxVoices = 8U;
+constexpr usize kMixChunkSamples = 256U;
 
 struct SynthVoice {
     bool active{false};
@@ -25,6 +25,14 @@ struct SynthVoice {
     f32 phase{0.0F};
     u32 lfsr{0xACE1U};
     f32 held_noise{0.0F};
+
+    [[nodiscard]] u32 remaining_samples() const noexcept {
+        if (!active) {
+            return 0U;
+        }
+        const u32 play_rem = total_samples > elapsed_samples ? (total_samples - elapsed_samples) : 0U;
+        return delay_samples + play_rem;
+    }
 };
 
 [[nodiscard]] f32 step_lfsr(u32& lfsr) noexcept {
@@ -98,7 +106,6 @@ struct AudioDevice::Impl {
     bool audio_subsystem_init{false};
     bool muted{false};
     std::array<SynthVoice, kMaxVoices> voices{};
-    std::vector<f32> scratch{};
 
     static void SDLCALL stream_callback(void* userdata, SDL_AudioStream* stream,
                                         int additional_amount, int /*total_amount*/) {
@@ -107,29 +114,26 @@ struct AudioDevice::Impl {
             return;
         }
 
-        const usize sample_count = static_cast<usize>(additional_amount) / sizeof(f32);
-        if (sample_count == 0U) {
-            return;
-        }
+        usize remaining = static_cast<usize>(additional_amount) / sizeof(f32);
+        std::array<f32, kMixChunkSamples> chunk{};
 
-        if (self->scratch.size() < sample_count) {
-            self->scratch.resize(sample_count);
-        }
-
-        for (usize i = 0U; i < sample_count; ++i) {
-            f32 mix = 0.0F;
-            if (!self->muted) {
-                for (auto& voice : self->voices) {
-                    if (voice.active) {
-                        mix += sample_voice(voice, kSampleRate);
+        while (remaining > 0U) {
+            const usize count = std::min(remaining, kMixChunkSamples);
+            for (usize i = 0U; i < count; ++i) {
+                f32 mix = 0.0F;
+                if (!self->muted) {
+                    for (auto& voice : self->voices) {
+                        if (voice.active) {
+                            mix += sample_voice(voice, kSampleRate);
+                        }
                     }
                 }
+                chunk[i] = std::clamp(mix, -0.95F, 0.95F);
             }
-            self->scratch[i] = std::clamp(mix, -0.95F, 0.95F);
-        }
 
-        SDL_PutAudioStreamData(stream, self->scratch.data(),
-                               static_cast<int>(sample_count * sizeof(f32)));
+            SDL_PutAudioStreamData(stream, chunk.data(), static_cast<int>(count * sizeof(f32)));
+            remaining -= count;
+        }
     }
 };
 
@@ -169,7 +173,6 @@ bool AudioDevice::initialize() {
         return false;
     }
 
-    impl_->scratch.resize(1024U, 0.0F);
     if (!SDL_ResumeAudioStreamDevice(impl_->stream)) {
         Log::write(LogLevel::Info, "AudioDevice", SDL_GetError());
     }
@@ -223,10 +226,16 @@ void AudioDevice::play_tone(const ToneParams& params) {
     SDL_LockAudioStream(impl_->stream);
     if (!impl_->muted) {
         SynthVoice* slot = &impl_->voices[0];
+        u32 min_remaining = slot->remaining_samples();
         for (auto& voice : impl_->voices) {
             if (!voice.active) {
                 slot = &voice;
                 break;
+            }
+            const u32 rem = voice.remaining_samples();
+            if (rem < min_remaining) {
+                min_remaining = rem;
+                slot = &voice;
             }
         }
         *slot = SynthVoice{

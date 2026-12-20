@@ -191,10 +191,7 @@ void compute_bfs_path(const wope::components::TilemapComponent& map, wope::Vec2 
             if (parent[static_cast<wope::usize>(nidx)] != -1) {
                 continue;
             }
-            if (map.has_tile_flag(nx, ny, guard_block) && nidx != goal_idx) {
-                continue;
-            }
-            if (nidx == goal_idx && map.has_tile_flag(nx, ny, guard_block)) {
+            if (map.has_tile_flag(nx, ny, guard_block)) {
                 continue;
             }
             parent[static_cast<wope::usize>(nidx)] = cur;
@@ -225,7 +222,7 @@ void compute_bfs_path(const wope::components::TilemapComponent& map, wope::Vec2 
     out_path.assign(rev.rbegin(), rev.rend());
 }
 
-[[nodiscard]] bool can_observer_see_snake(const entt::registry& registry,
+[[nodiscard]] bool can_observer_see_snake(entt::registry& registry,
                                           wope::Vec2 origin,
                                           wope::Vec2 forward,
                                           wope::f32 half_angle,
@@ -236,7 +233,7 @@ void compute_bfs_path(const wope::components::TilemapComponent& map, wope::Vec2 
     if (snake_entity == entt::null || !registry.valid(snake_entity)) {
         return false;
     }
-    const auto& snake = registry.get<SnakeComponent>(snake_entity);
+    auto& snake = registry.get<SnakeComponent>(snake_entity);
     const auto& tf = registry.get<wope::components::TransformComponent>(snake_entity);
     const wope::Vec2 target = entity_center(tf);
 
@@ -245,9 +242,8 @@ void compute_bfs_path(const wope::components::TilemapComponent& map, wope::Vec2 
         return false;
     }
 
-    // Low crates conceal Snake when crawling.
-    wope::u8 mask =
-        static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kBlocksVision);
+    // Low crates conceal Snake only when crawling; standing Snake is visible over them.
+    wope::u8 mask = wope::tile_flag::kBlocksVision;
     if (snake.posture == SnakePosture::Crawling) {
         mask = static_cast<wope::u8>(mask | wope::tile_flag::kLowCover);
     }
@@ -258,10 +254,15 @@ void compute_bfs_path(const wope::components::TilemapComponent& map, wope::Vec2 
     }
 
     // Stationary Cardboard Box conceals Snake unless noticed or bumped very closely.
-    if (snake.posture == SnakePosture::CardboardBox && !snake.box_noticed &&
-        (alert_phase == AlertPhase::Infiltration || alert_phase == AlertPhase::Caution) &&
-        dist_sq > 14.0F * 14.0F) {
-        return false;
+    if (snake.posture == SnakePosture::CardboardBox) {
+        if (!snake.is_moving && !snake.box_noticed &&
+            (alert_phase == AlertPhase::Infiltration || alert_phase == AlertPhase::Caution) &&
+            dist_sq > 14.0F * 14.0F) {
+            return false;
+        }
+        if (snake.is_moving) {
+            snake.box_noticed = true;
+        }
     }
 
     return true;
@@ -332,8 +333,7 @@ void draw_vision_cone(wope::Renderer& renderer, const entt::registry& registry, 
                       wope::f32 center_angle, wope::f32 half_angle, wope::f32 range,
                       wope::Vec2 world_origin, wope::Color color) {
     constexpr wope::i32 kRays = 8;
-    const wope::u8 block_mask =
-        static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kBlocksVision);
+    const wope::u8 block_mask = wope::tile_flag::kBlocksVision;
     const wope::Vec2 canvas_origin = wope::components::snap_to_canvas_grid(origin, world_origin);
 
     std::array<wope::Vec2, kRays + 1> fan{};
@@ -878,7 +878,7 @@ void StealthAISystem::update(entt::registry& registry, wope::f32 dt) {
         }
 
         const wope::Vec2 g_pos = entity_center(tf);
-        const wope::Vec2 fwd = direction_to_vec(guard.facing);
+        const wope::Vec2 fwd = wope::angle_to_vec2(guard.view_angle);
         const wope::f32 effective_range =
             (state->alert_phase == AlertPhase::Caution) ? guard.vision_range * 1.15F
                                                         : guard.vision_range;
@@ -1387,17 +1387,6 @@ void StealthOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused
             wope::components::snap_to_canvas_grid(rip.center, frame.world_origin);
         renderer_.draw_circle_outline(sc, static_cast<wope::i32>(std::lround(rip.radius)),
                                       rip.from_knock ? palette_->white : palette_->caution_amber);
-    }
-
-    // 3. Subtle corner-peek edge chevron when camera is peeking.
-    auto snake_view = registry.view<const SnakeComponent>();
-    for (auto s_ent : snake_view) {
-        if (snake_view.get<const SnakeComponent>(s_ent).peeking) {
-            renderer_.draw_rect_outline(
-                wope::RectF{1.0F, 1.0F, viewport_size_.x - 2.0F, viewport_size_.y - 2.0F},
-                palette_->accent);
-            break;
-        }
     }
 }
 
