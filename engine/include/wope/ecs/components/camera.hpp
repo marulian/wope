@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <entt/entity/entity.hpp>
 
 #include "wope/core/types.hpp"
 #include "wope/ecs/components/transform.hpp"
@@ -30,6 +31,23 @@ struct CameraComponent {
     f32 min_zoom{0.5F};
     f32 max_zoom{3.0F};
     bool is_primary{false};
+};
+
+struct CameraFollow2DComponent {
+    entt::entity target{entt::null};
+    Vec2 target_center_offset{8.0F, 8.0F};
+    Vec2 viewport_size{160.0F, 128.0F};
+    RectF world_bounds{0.0F, 0.0F, 0.0F, 0.0F};
+    Vec2 target_look_offset{0.0F, 0.0F};
+    Vec2 current_look_offset{0.0F, 0.0F};
+    Vec2 base_position{0.0F, 0.0F};
+    f32 follow_smoothing{10.0F};
+    f32 look_smoothing{8.0F};
+    f32 shake_timer{0.0F};
+    f32 shake_intensity{0.0F};
+    bool clamp_to_bounds{true};
+    bool snap_next_frame{true};
+    bool active{true};
 };
 
 struct PrimaryCameraView {

@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1310">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>WOPE Metal Gear GB</title>
+  <style>
+    :root {
+      --wope-bg: #0d1310;
+      --wope-surface: #142019;
+      --wope-border: #2a4736;
+      --wope-text: #d7ebd9;
+      --wope-muted: #7ea388;
+      --wope-accent: #4cd480;
+      --wope-accent-strong: #72e89d;
+      --wope-aspect-w: 160;
+      --wope-aspect-h: 144;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0d1310;
+      color: #c8decb;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      overflow: hidden;
+    }
+    #status {
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      color: #4cd480;
+    }
+    #status.hidden {
+      display: none;
+    }
+    #canvas {
+      display: block;
+      width: min(92vw, calc(84vh * 160 / 144));
+      aspect-ratio: 160 / 144;
+      height: auto;
+      flex-shrink: 0;
+      border: 1px solid #2a4736;
+      background: #000;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      outline: none;
+    }
+    #controls {
+      font-size: 12px;
+      color: #7ea388;
+      text-align: center;
+      padding: 0 12px;
+    }
+  </style>
+  <link rel="stylesheet" href="../mobile-controls.css">
+</head>
+<body>
+  <div id="status">Loading Metal Gear GB WebAssembly...</div>
+  <div id="stage-wrap">
+    <canvas id="canvas" width="800" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  </div>
+  <div id="controls">
+    WASD / Arrows: Move &middot; Push Wall: Flatten &amp; Shimmy &middot; Space / Z: Knock / CQC / Fire &middot; C / X / Shift: Crawl &middot; Q: Peek &middot; E: Box &middot; Tab / F: Weapon &middot; M: Radar &middot; 1/2/3: Palette &middot; B / F1: Debug
+  </div>
+
+  <script src="../mobile-controls.js"></script>
+  <script>
+    var statusElement = document.getElementById('status');
+    var canvasElement = document.getElementById('canvas');
+
+    canvasElement.addEventListener('pointerdown', function () {
+      canvasElement.focus();
+    });
+
+    canvasElement.addEventListener('wheel', function (e) {
+      e.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener('keydown', function (e) {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].indexOf(e.code) !== -1) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    if (window.WopeMobileControls) {
+      window.WopeMobileControls.init({
+        canvas: canvasElement,
+        dpadMode: '4way',
+        backHref: '../',
+        primaryButton: { label: 'A', sublabel: 'ACT', code: 'Space' },
+        secondaryButton: { label: 'B', sublabel: 'CRAWL', code: 'KeyC' },
+        utilityButtons: [
+          { label: 'BOX', title: 'Cardboard Box', code: 'KeyE' },
+          { label: 'PEEK', title: 'Corner Peek', code: 'KeyQ' },
+          { label: 'WPN', title: 'Switch Weapon', code: 'Tab' },
+          { label: 'RDR', title: 'Toggle Radar', code: 'KeyM' },
+          { label: 'RST', title: 'Restart Stage', code: 'KeyR' }
+        ]
+      });
+    }
+
+    var Module = {
+      canvas: canvasElement,
+      setStatus: function (text) {
+        if (!text) {
+          statusElement.classList.add('hidden');
+          canvasElement.focus();
+        } else {
+          statusElement.classList.remove('hidden');
+          statusElement.textContent = text;
+        }
+      },
+      monitorRunDependencies: function (left) {
+        Module.setStatus(left ? 'Loading (' + left + ' remaining)...' : '');
+      },
+      onRuntimeInitialized: function () {
+        Module.setStatus('');
+      }
+    };
+    Module.setStatus('Loading Metal Gear GB WebAssembly...');
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

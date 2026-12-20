@@ -1,7 +1,9 @@
 add_library(wope_engine STATIC
     src/core/application.cpp
     src/core/log.cpp
+    src/ecs/spatial_query.cpp
     src/ecs/world.cpp
+    src/ecs/systems/camera2d_system.cpp
     src/ecs/systems/collider_debug_render_system.cpp
     src/ecs/systems/collision_system.cpp
     src/ecs/systems/render_system.cpp
@@ -9,6 +11,7 @@ add_library(wope_engine STATIC
     src/ecs/systems/transform_system.cpp
     src/platform/window.cpp
     src/platform/input.cpp
+    src/renderer/bitmap_font.cpp
     src/renderer/renderer.cpp
     src/audio/audio_device.cpp
     src/net/loopback_transport.cpp

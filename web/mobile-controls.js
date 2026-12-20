@@ -15,7 +15,15 @@
     KeyB: { key: 'b', code: 'KeyB', keyCode: 66 },
     Equal: { key: '=', code: 'Equal', keyCode: 187 },
     Minus: { key: '-', code: 'Minus', keyCode: 189 },
-    Digit0: { key: '0', code: 'Digit0', keyCode: 48 }
+    Digit0: { key: '0', code: 'Digit0', keyCode: 48 },
+    KeyC: { key: 'c', code: 'KeyC', keyCode: 67 },
+    KeyE: { key: 'e', code: 'KeyE', keyCode: 69 },
+    KeyQ: { key: 'q', code: 'KeyQ', keyCode: 81 },
+    KeyM: { key: 'm', code: 'KeyM', keyCode: 77 },
+    Tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
+    KeyZ: { key: 'z', code: 'KeyZ', keyCode: 90 },
+    KeyX: { key: 'x', code: 'KeyX', keyCode: 88 },
+    ShiftLeft: { key: 'Shift', code: 'ShiftLeft', keyCode: 16 }
   };
 
   function getQueryOverride() {

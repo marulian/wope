@@ -5,6 +5,7 @@
  * @brief Convenience umbrella header for WOPE engine consumers (apps and games).
  */
 
+#include "wope/audio/audio_device.hpp"
 #include "wope/core/application.hpp"
 #include "wope/core/assert.hpp"
 #include "wope/core/events.hpp"
@@ -21,7 +22,9 @@
 #include "wope/ecs/components/tag.hpp"
 #include "wope/ecs/components/tilemap.hpp"
 #include "wope/ecs/components/transform.hpp"
+#include "wope/ecs/spatial_query.hpp"
 #include "wope/ecs/system.hpp"
+#include "wope/ecs/systems/camera2d_system.hpp"
 #include "wope/ecs/systems/collider_debug_render_system.hpp"
 #include "wope/ecs/systems/collision_system.hpp"
 #include "wope/ecs/systems/render_system.hpp"
@@ -42,6 +45,7 @@
 #include "wope/platform/input.hpp"
 #include "wope/platform/input_frame.hpp"
 #include "wope/platform/window.hpp"
+#include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/render_types.hpp"
 #include "wope/renderer/renderer.hpp"
 #include "wope/scene/scene.hpp"
