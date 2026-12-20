@@ -40,14 +40,17 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
     const f32 visible_bottom =
         frame.world_origin.y + std::ceil(frame.canvas_src.y + frame.visible_size.y) + 1.0F;
 
-    // Draw visible tiles at 1:1 native art pixels on the shared offscreen canvas grid.
-    auto map_view = registry.view<components::TilemapComponent, components::TransformComponent>();
-    for (auto entity : map_view) {
-        const auto& map = map_view.get<components::TilemapComponent>(entity);
-        const auto& tf = map_view.get<components::TransformComponent>(entity);
+    struct TilemapDrawItem {
+        i32 sort_layer{0};
+        entt::entity entity{entt::null};
+    };
+
+    auto draw_tilemap = [&](entt::entity entity) {
+        const auto& map = registry.get<components::TilemapComponent>(entity);
+        const auto& tf = registry.get<components::TransformComponent>(entity);
         if (!map.tileset.valid() || map.width == 0U || map.height == 0U || map.tile_size == 0U ||
             map.tileset_columns == 0U) {
-            continue;
+            return;
         }
 
         const f32 tile_sz = static_cast<f32>(map.tile_size);
@@ -65,6 +68,9 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         for (i32 ty = min_ty; ty <= max_ty; ++ty) {
             for (i32 tx = min_tx; tx <= max_tx; ++tx) {
                 const u16 tile_id = map.tile_at(tx, ty);
+                if (map.transparent_zero && tile_id == 0U) {
+                    continue;
+                }
                 const u32 col = static_cast<u32>(tile_id) % map.tileset_columns;
                 const u32 row = static_cast<u32>(tile_id) / map.tileset_columns;
 
@@ -84,7 +90,27 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
                 renderer_.draw_texture(map.tileset, src, dst);
             }
         }
+    };
+
+    // Collect tilemaps sorted by sort_layer so foreground overhang layers render above sprites.
+    std::vector<TilemapDrawItem> tilemaps{};
+    auto map_view = registry.view<components::TilemapComponent, components::TransformComponent>();
+    tilemaps.reserve(map_view.size_hint());
+    for (auto entity : map_view) {
+        const auto& map = map_view.get<components::TilemapComponent>(entity);
+        if (!map.tileset.valid() || map.width == 0U || map.height == 0U || map.tile_size == 0U ||
+            map.tileset_columns == 0U) {
+            continue;
+        }
+        tilemaps.push_back(TilemapDrawItem{
+            .sort_layer = map.sort_layer,
+            .entity = entity,
+        });
     }
+    std::sort(tilemaps.begin(), tilemaps.end(),
+              [](const TilemapDrawItem& a, const TilemapDrawItem& b) {
+                  return a.sort_layer < b.sort_layer;
+              });
 
     // Collect and Y-sort sprites on the exact same 1:1 integer pixel grid.
     std::vector<SpriteDrawItem> items{};
@@ -128,8 +154,17 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         return a.sort_y < b.sort_y;
     });
 
+    usize map_idx = 0U;
     for (const auto& item : items) {
+        while (map_idx < tilemaps.size() && tilemaps[map_idx].sort_layer <= item.sort_layer) {
+            draw_tilemap(tilemaps[map_idx].entity);
+            ++map_idx;
+        }
         renderer_.draw_texture(item.texture, item.src, item.dst, item.flip);
+    }
+    while (map_idx < tilemaps.size()) {
+        draw_tilemap(tilemaps[map_idx].entity);
+        ++map_idx;
     }
 }
 

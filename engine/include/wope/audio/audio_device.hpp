@@ -2,22 +2,50 @@
 
 /**
  * @file audio_device.hpp
- * @brief Audio subsystem boundary planned around SDL3 audio streams.
- *
- * TODO(Phase 4): Wrap SDL_AudioStream / SDL_AudioDeviceID and integrate with AudioSource components.
+ * @brief Procedural chiptune audio synthesis subsystem wrapping SDL3 audio streams privately.
  */
+
+#include <memory>
 
 #include "wope/core/types.hpp"
 
 namespace wope {
 
+enum class SynthWaveform : u8 {
+    Square = 0,
+    Triangle = 1,
+    Noise = 2
+};
+
+struct ToneParams {
+    f32 freq_start_hz{440.0F};
+    f32 freq_end_hz{440.0F};
+    f32 duration_sec{0.10F};
+    f32 volume{0.25F};
+    SynthWaveform waveform{SynthWaveform::Square};
+    f32 delay_sec{0.0F};
+};
+
 class AudioDevice : NonCopyable {
 public:
-    AudioDevice() = default;
+    AudioDevice();
     ~AudioDevice();
 
     bool initialize();
     void shutdown();
+
+    [[nodiscard]] bool is_ready() const noexcept;
+    void set_muted(bool muted) noexcept;
+    [[nodiscard]] bool is_muted() const noexcept;
+
+    void play_tone(const ToneParams& params);
+
+    static void synthesize_tone_samples(const ToneParams& params, u32 sample_rate,
+                                        f32* out_samples, usize sample_count) noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_{};
 };
 
 }  // namespace wope

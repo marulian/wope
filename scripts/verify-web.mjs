@@ -46,7 +46,7 @@ async function verifyLauncher(browser, baseUrl) {
     }
 
     const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
-    if (!links.includes('./sandbox/') || !links.includes('./battle_city/')) {
+    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/')) {
       throw new Error(`Launcher missing expected app links; found: ${JSON.stringify(links)}`);
     }
 
@@ -137,7 +137,7 @@ async function verifyMobileLauncher(browser, baseUrl) {
     }
 
     const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
-    if (!links.includes('./sandbox/') || !links.includes('./battle_city/')) {
+    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/')) {
       throw new Error(`Mobile launcher missing expected app links; found: ${JSON.stringify(links)}`);
     }
 
@@ -266,11 +266,14 @@ async function main() {
         await verifyLauncher(browser, opts.url);
         await verifyWasmApp(browser, opts.url, 'sandbox/', ['ArrowRight', 'KeyB']);
         await verifyWasmApp(browser, opts.url, 'battle_city/', ['ArrowUp', 'Space']);
+        await verifyWasmApp(browser, opts.url, 'metal_gear_gb/', ['ArrowRight', 'KeyC', 'Space']);
         await verifyMobileLauncher(browser, opts.url);
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 844, height: 390 }, 'landscape');
         await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 844, height: 390 }, 'landscape');
+        await verifyMobileWasmApp(browser, opts.url, 'metal_gear_gb/', { width: 390, height: 844 }, 'portrait');
+        await verifyMobileWasmApp(browser, opts.url, 'metal_gear_gb/', { width: 844, height: 390 }, 'landscape');
         console.log('All web verification checks passed!');
         return;
       } catch (err) {

@@ -16,6 +16,7 @@ struct WallHitEvent {
     entt::entity entity{entt::null};
     bool hit_x{false};
     bool hit_y{false};
+    Vec2 normal{0.0F, 0.0F};
 };
 
 struct HitEvent {

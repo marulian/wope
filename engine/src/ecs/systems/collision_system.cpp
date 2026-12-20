@@ -8,51 +8,14 @@
 #include "wope/ecs/components/physics2d.hpp"
 #include "wope/ecs/components/tilemap.hpp"
 #include "wope/ecs/components/transform.hpp"
+#include "wope/ecs/spatial_query.hpp"
 
 namespace wope::systems {
-
-namespace {
-
-[[nodiscard]] bool collides_with_any_tilemap(const entt::registry& registry,
-                                             const components::BoxBounds& bounds,
-                                             const Vec3& candidate_pos) {
-    const RectF box = bounds.world_rect(candidate_pos);
-    auto map_view = registry.view<components::TilemapComponent, components::TransformComponent>();
-    for (auto map_entity : map_view) {
-        const auto& map = map_view.get<components::TilemapComponent>(map_entity);
-        const auto& map_tf = map_view.get<components::TransformComponent>(map_entity);
-        if (map.tile_size == 0U || map.width == 0U || map.height == 0U) {
-            continue;
-        }
-
-        const f32 tile_sz = static_cast<f32>(map.tile_size);
-        const f32 left = box.x - map_tf.position.x;
-        const f32 top = box.y - map_tf.position.y;
-        const f32 right = left + box.w - 0.01F;
-        const f32 bottom = top + box.h - 0.01F;
-
-        const i32 min_tx = static_cast<i32>(std::floor(left / tile_sz));
-        const i32 max_tx = static_cast<i32>(std::floor(right / tile_sz));
-        const i32 min_ty = static_cast<i32>(std::floor(top / tile_sz));
-        const i32 max_ty = static_cast<i32>(std::floor(bottom / tile_sz));
-
-        for (i32 ty = min_ty; ty <= max_ty; ++ty) {
-            for (i32 tx = min_tx; tx <= max_tx; ++tx) {
-                if (map.is_tile_solid(tx, ty)) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
-}  // namespace
 
 CollisionSystem::CollisionSystem(EventBus& events) : events_(events) {}
 
 void CollisionSystem::update(entt::registry& registry, f32 dt) {
-    // 1. Solid wall / tilemap movement with separate-axis sweeps & optional corner nudging.
+    // 1. Solid wall / tilemap movement with separate-axis sweeps, optional snap & corner nudging.
     auto wall_view = registry.view<components::TransformComponent, components::VelocityComponent,
                                    components::WallColliderComponent>();
     for (auto entity : wall_view) {
@@ -68,22 +31,41 @@ void CollisionSystem::update(entt::registry& registry, f32 dt) {
         const f32 dy = vel.velocity.y * dt;
         bool hit_x = false;
         bool hit_y = false;
+        Vec2 normal{0.0F, 0.0F};
 
         if (dx != 0.0F) {
             const Vec3 candidate_x{tf.position.x + dx, tf.position.y, tf.position.z};
-            if (!collides_with_any_tilemap(registry, wall.bounds, candidate_x)) {
+            if (!spatial::overlaps_tile_flags(registry, wall.bounds, candidate_x, wall.tile_mask)) {
                 tf.position.x = candidate_x.x;
             } else {
                 hit_x = true;
+                normal.x = dx > 0.0F ? -1.0F : 1.0F;
+                if (wall.snap_to_wall) {
+                    f32 lo = 0.0F;
+                    f32 hi = 1.0F;
+                    for (i32 i = 0; i < 6; ++i) {
+                        const f32 mid = (lo + hi) * 0.5F;
+                        const Vec3 test_pos{tf.position.x + dx * mid, tf.position.y, tf.position.z};
+                        if (!spatial::overlaps_tile_flags(registry, wall.bounds, test_pos,
+                                                          wall.tile_mask)) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    tf.position.x += dx * lo;
+                }
                 if (wall.corner_nudge && dy == 0.0F) {
                     constexpr f32 kNudge = 1.0F;
-                    if (!collides_with_any_tilemap(
+                    if (!spatial::overlaps_tile_flags(
                             registry, wall.bounds,
-                            Vec3{candidate_x.x, tf.position.y - kNudge, tf.position.z})) {
+                            Vec3{candidate_x.x, tf.position.y - kNudge, tf.position.z},
+                            wall.tile_mask)) {
                         tf.position.y -= kNudge;
-                    } else if (!collides_with_any_tilemap(
+                    } else if (!spatial::overlaps_tile_flags(
                                    registry, wall.bounds,
-                                   Vec3{candidate_x.x, tf.position.y + kNudge, tf.position.z})) {
+                                   Vec3{candidate_x.x, tf.position.y + kNudge, tf.position.z},
+                                   wall.tile_mask)) {
                         tf.position.y += kNudge;
                     }
                 }
@@ -92,19 +74,37 @@ void CollisionSystem::update(entt::registry& registry, f32 dt) {
 
         if (dy != 0.0F) {
             const Vec3 candidate_y{tf.position.x, tf.position.y + dy, tf.position.z};
-            if (!collides_with_any_tilemap(registry, wall.bounds, candidate_y)) {
+            if (!spatial::overlaps_tile_flags(registry, wall.bounds, candidate_y, wall.tile_mask)) {
                 tf.position.y = candidate_y.y;
             } else {
                 hit_y = true;
+                normal.y = dy > 0.0F ? -1.0F : 1.0F;
+                if (wall.snap_to_wall) {
+                    f32 lo = 0.0F;
+                    f32 hi = 1.0F;
+                    for (i32 i = 0; i < 6; ++i) {
+                        const f32 mid = (lo + hi) * 0.5F;
+                        const Vec3 test_pos{tf.position.x, tf.position.y + dy * mid, tf.position.z};
+                        if (!spatial::overlaps_tile_flags(registry, wall.bounds, test_pos,
+                                                          wall.tile_mask)) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    tf.position.y += dy * lo;
+                }
                 if (wall.corner_nudge && dx == 0.0F) {
                     constexpr f32 kNudge = 1.0F;
-                    if (!collides_with_any_tilemap(
+                    if (!spatial::overlaps_tile_flags(
                             registry, wall.bounds,
-                            Vec3{tf.position.x - kNudge, candidate_y.y, tf.position.z})) {
+                            Vec3{tf.position.x - kNudge, candidate_y.y, tf.position.z},
+                            wall.tile_mask)) {
                         tf.position.x -= kNudge;
-                    } else if (!collides_with_any_tilemap(
+                    } else if (!spatial::overlaps_tile_flags(
                                    registry, wall.bounds,
-                                   Vec3{tf.position.x + kNudge, candidate_y.y, tf.position.z})) {
+                                   Vec3{tf.position.x + kNudge, candidate_y.y, tf.position.z},
+                                   wall.tile_mask)) {
                         tf.position.x += kNudge;
                     }
                 }
@@ -116,6 +116,7 @@ void CollisionSystem::update(entt::registry& registry, f32 dt) {
                 .entity = entity,
                 .hit_x = hit_x,
                 .hit_y = hit_y,
+                .normal = normal,
             });
         }
     }
