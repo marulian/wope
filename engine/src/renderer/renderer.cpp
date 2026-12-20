@@ -2,7 +2,10 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+#include <cmath>
 #include <unordered_map>
+#include <vector>
 
 #include "wope/core/log.hpp"
 #include "wope/platform/window.hpp"
@@ -268,6 +271,172 @@ void Renderer::draw_rect_outline(const RectF& rect, Color color) {
     SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
     const SDL_FRect sdl_rect{rect.x, rect.y, rect.w, rect.h};
     SDL_RenderRect(impl_->renderer, &sdl_rect);
+}
+
+void Renderer::draw_point(Vec2 point, Color color) {
+    if (impl_ == nullptr || impl_->renderer == nullptr) {
+        return;
+    }
+
+    SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
+    SDL_RenderPoint(impl_->renderer, std::floor(point.x), std::floor(point.y));
+}
+
+void Renderer::draw_line(Vec2 a, Vec2 b, Color color) {
+    if (impl_ == nullptr || impl_->renderer == nullptr) {
+        return;
+    }
+
+    i32 x0 = static_cast<i32>(std::lround(a.x));
+    i32 y0 = static_cast<i32>(std::lround(a.y));
+    const i32 x1 = static_cast<i32>(std::lround(b.x));
+    const i32 y1 = static_cast<i32>(std::lround(b.y));
+
+    const i32 dx = std::abs(x1 - x0);
+    const i32 sx = x0 < x1 ? 1 : -1;
+    const i32 dy = -std::abs(y1 - y0);
+    const i32 sy = y0 < y1 ? 1 : -1;
+    i32 err = dx + dy;
+
+    std::vector<SDL_FPoint> pts{};
+    pts.reserve(static_cast<usize>(std::max(dx, -dy) + 1));
+
+    constexpr i32 kMaxLinePixels = 4096;
+    for (i32 i = 0; i < kMaxLinePixels; ++i) {
+        pts.push_back(SDL_FPoint{static_cast<f32>(x0), static_cast<f32>(y0)});
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        const i32 e2 = err * 2;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+
+    SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
+    SDL_RenderPoints(impl_->renderer, pts.data(), static_cast<int>(pts.size()));
+}
+
+void Renderer::draw_circle_outline(Vec2 center, i32 radius, Color color) {
+    if (impl_ == nullptr || impl_->renderer == nullptr || radius < 0) {
+        return;
+    }
+
+    const i32 cx = static_cast<i32>(std::lround(center.x));
+    const i32 cy = static_cast<i32>(std::lround(center.y));
+
+    if (radius == 0) {
+        draw_point(Vec2{static_cast<f32>(cx), static_cast<f32>(cy)}, color);
+        return;
+    }
+
+    std::vector<SDL_FPoint> pts{};
+    pts.reserve(static_cast<usize>(radius * 8 + 8));
+
+    i32 x = radius;
+    i32 y = 0;
+    i32 err = 1 - radius;
+    while (x >= y) {
+        const auto add = [&](i32 px, i32 py) {
+            pts.push_back(SDL_FPoint{static_cast<f32>(px), static_cast<f32>(py)});
+        };
+        add(cx + x, cy + y);
+        add(cx + y, cy + x);
+        add(cx - y, cy + x);
+        add(cx - x, cy + y);
+        add(cx - x, cy - y);
+        add(cx - y, cy - x);
+        add(cx + y, cy - x);
+        add(cx + x, cy - y);
+        ++y;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            --x;
+            err += 2 * (y - x + 1);
+        }
+    }
+
+    SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
+    SDL_RenderPoints(impl_->renderer, pts.data(), static_cast<int>(pts.size()));
+}
+
+void Renderer::draw_dithered_triangle(Vec2 p0, Vec2 p1, Vec2 p2, Color color, u8 dither_step) {
+    if (impl_ == nullptr || impl_->renderer == nullptr) {
+        return;
+    }
+
+    const f32 out_w = output_size().x;
+    const f32 out_h = output_size().y;
+    if (out_w <= 0.0F || out_h <= 0.0F) {
+        return;
+    }
+
+    const f32 area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+    if (std::abs(area) < 0.5F) {
+        return;
+    }
+
+    const i32 min_x = std::max(0, static_cast<i32>(std::floor(std::min({p0.x, p1.x, p2.x}))));
+    const i32 max_x = std::min(static_cast<i32>(out_w) - 1,
+                               static_cast<i32>(std::ceil(std::max({p0.x, p1.x, p2.x}))));
+    const i32 min_y = std::max(0, static_cast<i32>(std::floor(std::min({p0.y, p1.y, p2.y}))));
+    const i32 max_y = std::min(static_cast<i32>(out_h) - 1,
+                               static_cast<i32>(std::ceil(std::max({p0.y, p1.y, p2.y}))));
+    if (min_x > max_x || min_y > max_y) {
+        return;
+    }
+
+    const u8 step = dither_step == 0U ? 1U : dither_step;
+
+    // Normalize winding so edge checks are >= 0 inside.
+    const Vec2 a = p0;
+    const Vec2 b = area > 0.0F ? p1 : p2;
+    const Vec2 c = area > 0.0F ? p2 : p1;
+
+    std::vector<SDL_FPoint> pts{};
+    const i32 bw = max_x - min_x + 1;
+    const i32 bh = max_y - min_y + 1;
+    pts.reserve(static_cast<usize>((bw * bh) / static_cast<i32>(step) + 1));
+
+    for (i32 py = min_y; py <= max_y; ++py) {
+        const f32 fy = static_cast<f32>(py) + 0.5F;
+        for (i32 px = min_x; px <= max_x; ++px) {
+            if (step == 2U) {
+                if (((px + py) & 1) != 0) {
+                    continue;
+                }
+            } else if (step > 1U) {
+                if (((px + py) % static_cast<i32>(step)) != 0) {
+                    continue;
+                }
+            }
+
+            const f32 fx = static_cast<f32>(px) + 0.5F;
+            const f32 e0 = (b.x - a.x) * (fy - a.y) - (b.y - a.y) * (fx - a.x);
+            const f32 e1 = (c.x - b.x) * (fy - b.y) - (c.y - b.y) * (fx - b.x);
+            const f32 e2 = (a.x - c.x) * (fy - c.y) - (a.y - c.y) * (fx - c.x);
+            if (e0 >= 0.0F && e1 >= 0.0F && e2 >= 0.0F) {
+                pts.push_back(SDL_FPoint{static_cast<f32>(px), static_cast<f32>(py)});
+            }
+        }
+    }
+
+    if (pts.empty()) {
+        return;
+    }
+
+    SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
+    SDL_RenderPoints(impl_->renderer, pts.data(), static_cast<int>(pts.size()));
 }
 
 }  // namespace wope

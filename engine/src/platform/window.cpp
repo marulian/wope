@@ -62,6 +62,35 @@ namespace {
             return KeyCode::KpPlus;
         case SDL_SCANCODE_KP_MINUS:
             return KeyCode::KpMinus;
+        case SDL_SCANCODE_C:
+            return KeyCode::C;
+        case SDL_SCANCODE_E:
+            return KeyCode::E;
+        case SDL_SCANCODE_Q:
+            return KeyCode::Q;
+        case SDL_SCANCODE_F:
+            return KeyCode::F;
+        case SDL_SCANCODE_K:
+            return KeyCode::K;
+        case SDL_SCANCODE_M:
+            return KeyCode::M;
+        case SDL_SCANCODE_TAB:
+            return KeyCode::Tab;
+        case SDL_SCANCODE_LSHIFT:
+            return KeyCode::LeftShift;
+        case SDL_SCANCODE_RSHIFT:
+            return KeyCode::RightShift;
+        case SDL_SCANCODE_LCTRL:
+            return KeyCode::LeftCtrl;
+        case SDL_SCANCODE_1:
+        case SDL_SCANCODE_KP_1:
+            return KeyCode::Num1;
+        case SDL_SCANCODE_2:
+        case SDL_SCANCODE_KP_2:
+            return KeyCode::Num2;
+        case SDL_SCANCODE_3:
+        case SDL_SCANCODE_KP_3:
+            return KeyCode::Num3;
         default:
             return KeyCode::Unknown;
     }

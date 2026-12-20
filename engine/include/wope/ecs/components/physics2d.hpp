@@ -8,6 +8,7 @@
 #include <entt/entity/entity.hpp>
 
 #include "wope/core/types.hpp"
+#include "wope/ecs/components/tilemap.hpp"
 #include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
 
@@ -48,6 +49,8 @@ struct WallColliderComponent {
     BoxBounds bounds{};
     bool corner_nudge{true};
     bool active{true};
+    u8 tile_mask{tile_flag::kSolid};
+    bool snap_to_wall{false};
 };
 
 using BoxColliderComponent = WallColliderComponent;

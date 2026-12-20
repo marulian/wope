@@ -38,6 +38,19 @@ enum class KeyCode : u16 {
     Num0,
     KpPlus,
     KpMinus,
+    C,
+    E,
+    Q,
+    F,
+    K,
+    M,
+    Tab,
+    LeftShift,
+    RightShift,
+    LeftCtrl,
+    Num1,
+    Num2,
+    Num3,
     Count
 };
 

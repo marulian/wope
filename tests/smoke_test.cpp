@@ -1122,5 +1122,285 @@ int main() {
         }
     }
 
+    // 65. Vec2 arithmetic and vector math helpers.
+    {
+        const wope::Vec2 a{3.0F, 4.0F};
+        const wope::Vec2 b{1.0F, -2.0F};
+        if ((a + b).x != 4.0F || (a + b).y != 2.0F || (a - b).x != 2.0F || (a - b).y != 6.0F) {
+            return 65;
+        }
+        if ((-b).x != -1.0F || (-b).y != 2.0F || (b * 2.0F).x != 2.0F || (2.0F * b).y != -4.0F) {
+            return 65;
+        }
+        if ((a / 2.0F).x != 1.5F || std::abs(wope::dot(a, b) - (-5.0F)) > 0.001F) {
+            return 65;
+        }
+        if (std::abs(wope::length(a) - 5.0F) > 0.001F ||
+            std::abs(wope::distance(a, {0.0F, 0.0F}) - 5.0F) > 0.001F) {
+            return 65;
+        }
+        const wope::Vec2 na = wope::normalized(a);
+        const wope::Vec2 nz = wope::normalized(wope::Vec2{0.0F, 0.0F});
+        if (std::abs(na.x - 0.6F) > 0.001F || std::abs(na.y - 0.8F) > 0.001F ||
+            nz.x != 0.0F || nz.y != 0.0F) {
+            return 65;
+        }
+        const wope::Vec2 l = wope::lerp(wope::Vec2{0.0F, 0.0F}, wope::Vec2{10.0F, 20.0F}, 0.25F);
+        if (std::abs(l.x - 2.5F) > 0.001F || std::abs(l.y - 5.0F) > 0.001F) {
+            return 65;
+        }
+        const wope::Vec2 ang0 = wope::angle_to_vec2(0.0F);
+        if (std::abs(ang0.x - 1.0F) > 0.001F || std::abs(ang0.y) > 0.001F) {
+            return 65;
+        }
+    }
+
+    // 66. Tilemap bitflags, WallColliderComponent::tile_mask, WallHitEvent::normal, snap_to_wall.
+    {
+        wope::ecs::World t_world{};
+        auto& t_reg = t_world.registry();
+        wope::EventBus t_events{};
+        TestEventRecorder t_rec{};
+        t_events.dispatcher().sink<wope::WallHitEvent>().connect<&TestEventRecorder::on_wall_hit>(
+            &t_rec);
+        t_world.add_system<wope::systems::CollisionSystem>(wope::ecs::SystemPhase::Update,
+                                                           t_events);
+
+        // Tile 0: floor, Tile 1: solid wall+vision, Tile 2: crawl vent, Tile 3: low cover, Tile 4: noisy
+        wope::components::TilemapComponent tmap{};
+        tmap.width = 4U;
+        tmap.height = 1U;
+        tmap.tile_size = 16U;
+        tmap.tiles = {0U, 2U, 1U, 4U};
+        tmap.solid_tiles = {
+            wope::tile_flag::kNone,
+            static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kBlocksVision),
+            static_cast<wope::u8>(wope::tile_flag::kBlocksStanding | wope::tile_flag::kBlocksVision),
+            static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kLowCover),
+            wope::tile_flag::kNoisy,
+        };
+        if (!tmap.has_tile_flag(1, 0, wope::tile_flag::kBlocksStanding) ||
+            tmap.is_tile_solid(1, 0) || !tmap.is_tile_solid(2, 0) ||
+            !tmap.has_tile_flag(3, 0, wope::tile_flag::kNoisy)) {
+            return 66;
+        }
+
+        const auto map_e = t_world.create_entity();
+        t_reg.emplace<wope::components::TransformComponent>(map_e);
+        t_reg.emplace<wope::components::TilemapComponent>(map_e, tmap);
+
+        const auto crawler = t_world.create_entity();
+        t_reg.emplace<wope::components::TransformComponent>(
+            crawler, wope::components::TransformComponent{.position = {2.0F, 2.0F, 0.0F}});
+        t_reg.emplace<wope::components::VelocityComponent>(
+            crawler, wope::components::VelocityComponent{.velocity = {100.0F, 0.0F}});
+        t_reg.emplace<wope::components::WallColliderComponent>(
+            crawler, wope::components::WallColliderComponent{
+                         .bounds = {.offset = {0.0F, 0.0F}, .size = {8.0F, 8.0F}},
+                         .corner_nudge = false,
+                         .active = true,
+                         .tile_mask = static_cast<wope::u8>(wope::tile_flag::kSolid |
+                                                            wope::tile_flag::kBlocksStanding),
+                         .snap_to_wall = true,
+                     });
+
+        // Standing mask hits CrawlVent at x=16; binary-search snap should place x near 8.0.
+        t_world.run_phase(wope::ecs::SystemPhase::Update, 0.1F);
+        const wope::f32 snapped_x = t_reg.get<wope::components::TransformComponent>(crawler).position.x;
+        if (t_rec.wall_hits.size() != 1U || !t_rec.wall_hits[0].hit_x ||
+            t_rec.wall_hits[0].normal.x != -1.0F || snapped_x < 7.5F || snapped_x > 8.05F) {
+            return 66;
+        }
+
+        // Crawling mask (kSolid only) passes right through CrawlVent at x=16..32.
+        t_reg.get<wope::components::WallColliderComponent>(crawler).tile_mask =
+            wope::tile_flag::kSolid;
+        t_world.run_phase(wope::ecs::SystemPhase::Update, 0.1F);
+        if (t_reg.get<wope::components::TransformComponent>(crawler).position.x <= 15.0F) {
+            return 66;
+        }
+    }
+
+    // 67. spatial::raycast_tilemap, has_line_of_sight, is_point_in_vision_cone, low cover & empty fg.
+    {
+        wope::ecs::World s_world{};
+        auto& s_reg = s_world.registry();
+        wope::components::TilemapComponent map{};
+        map.width = 5U;
+        map.height = 1U;
+        map.tile_size = 16U;
+        map.tiles = {0U, 0U, 2U, 0U, 1U};  // col 2 = low crate, col 4 = solid wall
+        map.solid_tiles = {
+            wope::tile_flag::kNone,
+            static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kBlocksVision),
+            static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kLowCover),
+        };
+        const auto m_e = s_world.create_entity();
+        s_reg.emplace<wope::components::TransformComponent>(m_e);
+        s_reg.emplace<wope::components::TilemapComponent>(m_e, map);
+
+        // Foreground overlay tilemap with empty solid_tiles must NEVER block raycasts or overlaps.
+        wope::components::TilemapComponent fg_map{};
+        fg_map.width = 5U;
+        fg_map.height = 1U;
+        fg_map.tile_size = 16U;
+        fg_map.tiles = {1U, 1U, 1U, 1U, 1U};
+        fg_map.solid_tiles = {};
+        const auto fg_e = s_world.create_entity();
+        s_reg.emplace<wope::components::TransformComponent>(fg_e);
+        s_reg.emplace<wope::components::TilemapComponent>(fg_e, fg_map);
+
+        const wope::u8 stand_mask =
+            static_cast<wope::u8>(wope::tile_flag::kSolid | wope::tile_flag::kBlocksVision);
+        const wope::u8 crawl_mask =
+            static_cast<wope::u8>(stand_mask | wope::tile_flag::kLowCover);
+
+        // Standing sees across LowCrate? Note: kSolid is in stand_mask too, so test kBlocksVision
+        // vs kBlocksVision|kLowCover for low-cover concealment raycasts!
+        if (!wope::spatial::has_line_of_sight(s_reg, {8.0F, 8.0F}, {56.0F, 8.0F},
+                                              wope::tile_flag::kBlocksVision)) {
+            return 67;
+        }
+        if (wope::spatial::has_line_of_sight(
+                s_reg, {8.0F, 8.0F}, {56.0F, 8.0F},
+                static_cast<wope::u8>(wope::tile_flag::kBlocksVision |
+                                      wope::tile_flag::kLowCover))) {
+            return 67;
+        }
+
+        const auto hit = wope::spatial::raycast_tilemap(s_reg, {8.0F, 8.0F}, {1.0F, 0.0F}, 100.0F,
+                                                        wope::tile_flag::kBlocksVision);
+        if (!hit.hit || hit.tile_x != 4 || std::abs(hit.point.x - 64.0F) > 0.1F ||
+            hit.normal.x != -1.0F) {
+            return 67;
+        }
+
+        if (!wope::spatial::is_point_in_vision_cone(s_reg, {8.0F, 8.0F}, {1.0F, 0.0F}, 0.5F, 50.0F,
+                                                    {40.0F, 8.0F},
+                                                    wope::tile_flag::kBlocksVision)) {
+            return 67;
+        }
+        if (wope::spatial::is_point_in_vision_cone(s_reg, {8.0F, 8.0F}, {1.0F, 0.0F}, 0.5F, 50.0F,
+                                                   {40.0F, 8.0F}, crawl_mask)) {
+            return 67;
+        }
+        if (wope::spatial::overlaps_tile_flags(
+                s_reg, wope::components::BoxBounds{.offset = {0.0F, 0.0F}, .size = {4.0F, 4.0F}},
+                wope::Vec3{4.0F, 4.0F, 0.0F}, stand_mask)) {
+            return 67;
+        }
+    }
+
+    // 68. Camera2DSystem smooth follow, look offset, bounds clamp, and non-drifting shake.
+    {
+        wope::ecs::World c_world{};
+        auto& c_reg = c_world.registry();
+        c_world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
+
+        const auto target = c_world.create_entity();
+        c_reg.emplace<wope::components::TransformComponent>(
+            target, wope::components::TransformComponent{.position = {20.0F, 20.0F, 0.0F}});
+
+        const auto cam_e = c_world.create_entity();
+        c_reg.emplace<wope::components::TransformComponent>(cam_e);
+        c_reg.emplace<wope::components::CameraComponent>(
+            cam_e, wope::components::CameraComponent{.zoom = 1.0F, .is_primary = true});
+        c_reg.emplace<wope::components::CameraFollow2DComponent>(
+            cam_e, wope::components::CameraFollow2DComponent{
+                       .target = target,
+                       .target_center_offset = {8.0F, 8.0F},
+                       .viewport_size = {160.0F, 128.0F},
+                       .world_bounds = {0.0F, 0.0F, 320.0F, 256.0F},
+                       .target_look_offset = {0.0F, 0.0F},
+                       .clamp_to_bounds = true,
+                       .snap_next_frame = true,
+                       .active = true,
+                   });
+
+        c_world.run_phase(wope::ecs::SystemPhase::Update, 0.016F);
+        auto& cam_tf = c_reg.get<wope::components::TransformComponent>(cam_e);
+        if (cam_tf.position.x != 0.0F || cam_tf.position.y != 0.0F) {
+            return 68;
+        }
+
+        auto& follow = c_reg.get<wope::components::CameraFollow2DComponent>(cam_e);
+        c_reg.get<wope::components::TransformComponent>(target).position = {160.0F, 128.0F, 0.0F};
+        follow.target_look_offset = {40.0F, 0.0F};
+        follow.shake_timer = 0.05F;
+        follow.shake_intensity = 3.0F;
+        for (int i = 0; i < 60; ++i) {
+            c_world.run_phase(wope::ecs::SystemPhase::Update, 0.016F);
+        }
+        // After settling and shake ending, base position matches target+look-half_viewport cleanly.
+        if (std::abs(cam_tf.position.x - 128.0F) > 1.0F ||
+            std::abs(cam_tf.position.y - 72.0F) > 1.0F) {
+            return 68;
+        }
+    }
+
+    // 69. Expanded KeyCode entries state tracking.
+    {
+        wope::Input test_in{};
+        const std::array<wope::KeyCode, 11> new_keys = {
+            wope::KeyCode::C,         wope::KeyCode::E,    wope::KeyCode::Q,
+            wope::KeyCode::F,         wope::KeyCode::K,    wope::KeyCode::M,
+            wope::KeyCode::Tab,       wope::KeyCode::LeftShift,
+            wope::KeyCode::Num1,      wope::KeyCode::Num2, wope::KeyCode::Num3,
+        };
+        test_in.begin_frame();
+        for (auto k : new_keys) {
+            test_in.set_key_state(k, true);
+        }
+        for (auto k : new_keys) {
+            if (!test_in.is_key_down(k) || !test_in.is_key_pressed(k)) {
+                return 69;
+            }
+        }
+    }
+
+    // 70. measure_pixel_text dimensions at scale 1 and 2.
+    {
+        const wope::Vec2 s1 = wope::measure_pixel_text("SNAKE", 1);
+        const wope::Vec2 s2 = wope::measure_pixel_text("SNAKE", 2);
+        const wope::Vec2 ml = wope::measure_pixel_text("AB\nC", 1);
+        if (s1.x != 19.0F || s1.y != 5.0F || s2.x != 38.0F || s2.y != 10.0F ||
+            ml.x != 7.0F || ml.y != 11.0F) {
+            return 70;
+        }
+    }
+
+    // 71. AudioDevice::synthesize_tone_samples bounded [-1, 1], energy, and delay_sec.
+    {
+        std::array<wope::f32, 1024> buf{};
+        const std::array<wope::SynthWaveform, 3> waves = {
+            wope::SynthWaveform::Square,
+            wope::SynthWaveform::Triangle,
+            wope::SynthWaveform::Noise,
+        };
+        for (auto w : waves) {
+            wope::AudioDevice::synthesize_tone_samples(
+                wope::ToneParams{.freq_start_hz = 440.0F,
+                                 .freq_end_hz = 880.0F,
+                                 .duration_sec = 0.04F,
+                                 .volume = 0.4F,
+                                 .waveform = w,
+                                 .delay_sec = 0.01F},
+                22050U, buf.data(), buf.size());
+            wope::f32 energy = 0.0F;
+            for (wope::usize i = 0U; i < buf.size(); ++i) {
+                if (buf[i] < -1.0F || buf[i] > 1.0F) {
+                    return 71;
+                }
+                if (i < 100U && buf[i] != 0.0F) {
+                    return 71;  // Must remain silent during delay_sec (220 samples).
+                }
+                energy += std::abs(buf[i]);
+            }
+            if (energy <= 1.0F) {
+                return 71;
+            }
+        }
+    }
+
     return 0;
 }
