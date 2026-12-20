@@ -46,7 +46,7 @@ async function verifyLauncher(browser, baseUrl) {
     }
 
     const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
-    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/')) {
+    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/') || !links.includes('./f1_racer/')) {
       throw new Error(`Launcher missing expected app links; found: ${JSON.stringify(links)}`);
     }
 
@@ -137,7 +137,7 @@ async function verifyMobileLauncher(browser, baseUrl) {
     }
 
     const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
-    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/')) {
+    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/') || !links.includes('./f1_racer/')) {
       throw new Error(`Mobile launcher missing expected app links; found: ${JSON.stringify(links)}`);
     }
 
@@ -267,6 +267,7 @@ async function main() {
         await verifyWasmApp(browser, opts.url, 'sandbox/', ['ArrowRight', 'KeyB']);
         await verifyWasmApp(browser, opts.url, 'battle_city/', ['ArrowUp', 'Space']);
         await verifyWasmApp(browser, opts.url, 'metal_gear_gb/', ['ArrowRight', 'KeyC', 'Space']);
+        await verifyWasmApp(browser, opts.url, 'f1_racer/', ['Space', 'ArrowRight', 'KeyM']);
         await verifyMobileLauncher(browser, opts.url);
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 844, height: 390 }, 'landscape');
@@ -274,6 +275,8 @@ async function main() {
         await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 844, height: 390 }, 'landscape');
         await verifyMobileWasmApp(browser, opts.url, 'metal_gear_gb/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'metal_gear_gb/', { width: 844, height: 390 }, 'landscape');
+        await verifyMobileWasmApp(browser, opts.url, 'f1_racer/', { width: 390, height: 844 }, 'portrait');
+        await verifyMobileWasmApp(browser, opts.url, 'f1_racer/', { width: 844, height: 390 }, 'landscape');
         console.log('All web verification checks passed!');
         return;
       } catch (err) {

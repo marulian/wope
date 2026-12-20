@@ -1,0 +1,92 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include "f1_types.hpp"
+#include "wope/core/types.hpp"
+#include "wope/math/math.hpp"
+#include "wope/renderer/render_types.hpp"
+
+namespace f1_racer {
+
+inline constexpr wope::u32 kSplineSamples = 256U;
+
+struct TrackPalette {
+    wope::Color turf_a{};
+    wope::Color turf_b{};
+    wope::Color gravel_a{};
+    wope::Color gravel_b{};
+    wope::Color asphalt_a{};
+    wope::Color asphalt_b{};
+    wope::Color groove{};
+    wope::Color line_white{};
+    wope::Color kerb_a{};
+    wope::Color kerb_b{};
+    wope::Color barrier_a{};
+    wope::Color barrier_b{};
+    wope::Color water_a{};
+    wope::Color water_b{};
+    bool has_water_backdrop{false};
+};
+
+struct SplineSample {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::Vec2 tangent{1.0F, 0.0F};
+    wope::Vec2 normal{0.0F, 1.0F};
+    wope::f32 arc_s{0.0F};
+    wope::f32 curvature{0.0F};
+    wope::f32 half_width{32.0F};
+};
+
+struct TrackCell {
+    wope::u16 nearest_sample{0U};
+    wope::i16 signed_offset_q{0};
+    SurfaceType surface{SurfaceType::Grass};
+};
+
+struct GridSlot {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::f32 heading{0.0F};
+    wope::f32 spline_s{0.0F};
+};
+
+struct TrackProp {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::Vec2 size{0.0F, 0.0F};
+    wope::u8 kind{0U};  // 0 = Grandstand, 1 = Tree, 2 = PitGarage
+};
+
+struct TrackQueryResult {
+    SurfaceType surface{SurfaceType::Grass};
+    wope::u16 nearest_sample{0U};
+    wope::f32 spline_s{0.0F};
+    wope::f32 signed_offset{0.0F};
+    wope::Vec2 tangent{1.0F, 0.0F};
+    wope::Vec2 normal{0.0F, 1.0F};
+    wope::f32 corridor_half_width{48.0F};
+};
+
+struct TrackData {
+    CircuitId id{CircuitId::Monza};
+    const char* name{};
+    const char* short_name{};
+    const char* subtitle{};
+    TrackPalette palette{};
+    wope::f32 road_half_width{32.0F};
+    wope::f32 kerb_width{4.0F};
+    wope::f32 gravel_margin{10.0F};
+    wope::f32 corridor_half_width{48.0F};
+    wope::f32 total_length{0.0F};
+    std::vector<SplineSample> samples{};
+    std::array<GridSlot, kCarCount> grid_slots{};
+    std::vector<TrackProp> props{};
+    std::vector<TrackCell> grid{};
+
+    [[nodiscard]] TrackQueryResult sample_at(wope::Vec2 world_pos) const noexcept;
+    [[nodiscard]] SplineSample sample_at_distance(wope::f32 s) const noexcept;
+};
+
+[[nodiscard]] TrackData build_track(CircuitId id);
+
+}  // namespace f1_racer

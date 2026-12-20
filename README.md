@@ -28,6 +28,8 @@ WOPE/
 │   └── src/                    # Stub implementations (SDL3 stays private here)
 ├── apps/
 │   ├── battle_city/            # wope_battle_city NES Battle City clone
+│   ├── f1_racer/               # wope_f1_racer top-down 2D F1 car racer
+│   ├── metal_gear_gb/          # wope_metal_gear GBC stealth demo
 │   └── sandbox/                # wope_sandbox sample application
 ├── tests/                      # CTest smoke test (wope_smoke_test)
 ├── assets/                     # Shaders, textures, audio, fonts, scenes, configs

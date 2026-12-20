@@ -92,7 +92,7 @@ jobs:
       - name: Assemble GitHub Pages site bundle
         run: |
           rm -rf site
-          mkdir -p site/sandbox site/battle_city site/metal_gear_gb
+          mkdir -p site/sandbox site/battle_city site/metal_gear_gb site/f1_racer
           touch site/.nojekyll
           cp web/index.html site/index.html
           cp web/mobile-controls.css site/mobile-controls.css
@@ -106,6 +106,9 @@ jobs:
           cp build/web-release/apps/metal_gear_gb/wope_metal_gear.html site/metal_gear_gb/index.html
           cp build/web-release/apps/metal_gear_gb/wope_metal_gear.js site/metal_gear_gb/
           cp build/web-release/apps/metal_gear_gb/wope_metal_gear.wasm site/metal_gear_gb/
+          cp build/web-release/apps/f1_racer/wope_f1_racer.html site/f1_racer/index.html
+          cp build/web-release/apps/f1_racer/wope_f1_racer.js site/f1_racer/
+          cp build/web-release/apps/f1_racer/wope_f1_racer.wasm site/f1_racer/
 
       - name: Setup Node.js for Playwright verification
         uses: actions/setup-node@v4
