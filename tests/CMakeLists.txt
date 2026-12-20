@@ -21,3 +21,28 @@ if(WIN32)
 endif()
 
 add_test(NAME wope_smoke_test COMMAND wope_smoke_test)
+
+if(WOPE_BUILD_F1_RACER)
+    add_executable(wope_f1_racer_test
+        f1_racer_test.cpp
+    )
+
+    target_link_libraries(wope_f1_racer_test
+        PRIVATE
+            wope_f1_racer_core
+            wope::engine
+            wope_project_options
+    )
+
+    if(WIN32)
+        add_custom_command(TARGET wope_f1_racer_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_f1_racer_test>>,copy_if_different,true>
+                $<TARGET_RUNTIME_DLLS:wope_f1_racer_test>
+                $<TARGET_FILE_DIR:wope_f1_racer_test>
+            COMMAND_EXPAND_LISTS
+            COMMENT "Copying runtime DLLs for wope_f1_racer_test if present"
+        )
+    endif()
+
+    add_test(NAME wope_f1_racer_test COMMAND wope_f1_racer_test)
+endif()

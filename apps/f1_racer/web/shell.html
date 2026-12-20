@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0f14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>WOPE F1 Racer</title>
+  <style>
+    :root {
+      --wope-bg: #0d0f14;
+      --wope-surface: #171b24;
+      --wope-border: #2f3848;
+      --wope-text: #eef2f7;
+      --wope-muted: #8c99ad;
+      --wope-accent: #e10600;
+      --wope-accent-strong: #ff3b30;
+      --wope-aspect-w: 320;
+      --wope-aspect-h: 240;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0d0f14;
+      color: #dfe6f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      overflow: hidden;
+    }
+    #status {
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      color: #ff3b30;
+    }
+    #status.hidden {
+      display: none;
+    }
+    #canvas {
+      display: block;
+      width: min(92vw, calc(84vh * 320 / 240));
+      aspect-ratio: 320 / 240;
+      height: auto;
+      flex-shrink: 0;
+      border: 1px solid #2f3848;
+      background: #000;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      outline: none;
+    }
+    #controls {
+      font-size: 12px;
+      color: #8c99ad;
+      text-align: center;
+      padding: 0 12px;
+    }
+  </style>
+  <link rel="stylesheet" href="../mobile-controls.css">
+</head>
+<body>
+  <div id="status">Loading F1 Racer WebAssembly...</div>
+  <div id="stage-wrap">
+    <canvas id="canvas" width="960" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+  </div>
+  <div id="controls">
+    WASD / Arrows: Drive &middot; Shift / E: ERS Boost &middot; 1/2/3: Circuit &middot; M: Map &middot; Tab: Lap Log &middot; Wheel / +/- / 0: Zoom &middot; P: Pause &middot; R: Retry &middot; B / F1: Debug
+  </div>
+
+  <script src="../mobile-controls.js"></script>
+  <script>
+    var statusElement = document.getElementById('status');
+    var canvasElement = document.getElementById('canvas');
+
+    canvasElement.addEventListener('pointerdown', function () {
+      canvasElement.focus();
+    });
+
+    canvasElement.addEventListener('wheel', function (e) {
+      e.preventDefault();
+    }, { passive: false });
+
+    window.addEventListener('keydown', function (e) {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].indexOf(e.code) !== -1) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    if (window.WopeMobileControls) {
+      window.WopeMobileControls.init({
+        canvas: canvasElement,
+        dpadMode: '8way',
+        backHref: '../',
+        primaryButton: { label: 'A', sublabel: 'GAS', code: 'Space' },
+        secondaryButton: { label: 'B', sublabel: 'ERS', code: 'ShiftLeft' },
+        utilityButtons: [
+          { label: 'BRK', title: 'Brake / Reverse', code: 'KeyX' },
+          { label: 'MAP', title: 'Toggle Minimap', code: 'KeyM' },
+          { label: 'LOG', title: 'Toggle Lap Log', code: 'Tab' },
+          { label: 'RST', title: 'Restart Race', code: 'KeyR' }
+        ]
+      });
+    }
+
+    var Module = {
+      canvas: canvasElement,
+      setStatus: function (text) {
+        if (!text) {
+          statusElement.classList.add('hidden');
+          canvasElement.focus();
+        } else {
+          statusElement.classList.remove('hidden');
+          statusElement.textContent = text;
+        }
+      },
+      monitorRunDependencies: function (left) {
+        Module.setStatus(left ? 'Loading (' + left + ' remaining)...' : '');
+      },
+      onRuntimeInitialized: function () {
+        Module.setStatus('');
+      }
+    };
+    Module.setStatus('Loading F1 Racer WebAssembly...');
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

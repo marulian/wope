@@ -80,6 +80,10 @@
     .card.metal-gear:active {
       border-color: #4cd480;
     }
+    .card.f1-racer:hover,
+    .card.f1-racer:active {
+      border-color: #e10600;
+    }
     .card:active {
       transform: translateY(0);
     }
@@ -102,6 +106,10 @@
     .metal-gear .tag {
       background: #132c1d;
       color: #72e89d;
+    }
+    .f1-racer .tag {
+      background: #361214;
+      color: #ff6b63;
     }
     h2 {
       margin: 0 0 8px;
@@ -132,6 +140,9 @@
     }
     .metal-gear .play {
       color: #4cd480;
+    }
+    .f1-racer .play {
+      color: #ff4a42;
     }
     footer {
       margin-top: 28px;
@@ -219,6 +230,22 @@
             WASD/Arrows: Move &middot; Space/Z: Knock/CQC/Fire &middot; C/X: Crawl &middot; Q: Peek &middot; E: Box &middot; Tab: Wpn &middot; M: Radar
           </div>
           <span class="play">Launch Metal Gear GB &rarr;</span>
+        </div>
+      </a>
+
+      <a class="card f1-racer" href="./f1_racer/">
+        <div>
+          <span class="tag">Top-Down Racer</span>
+          <h2>WOPE F1 Racer</h2>
+          <p>
+            Top-down 2D Formula 1 racer across Monza, Monaco, and Suzuka with 5 AI rivals, ERS boost, slipstream drafting, live lap logging, mini-map, and end-of-race classification leaderboard.
+          </p>
+        </div>
+        <div>
+          <div class="controls">
+            WASD/Arrows: Drive &middot; Shift/E: ERS &middot; 1/2/3: Circuit &middot; M: Map &middot; Tab: Lap Log &middot; R: Retry
+          </div>
+          <span class="play">Launch F1 Racer &rarr;</span>
         </div>
       </a>
     </section>
