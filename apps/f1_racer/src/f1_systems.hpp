@@ -5,6 +5,7 @@
 #include "f1_components.hpp"
 #include "f1_tracks.hpp"
 #include "wope/ecs/system.hpp"
+#include "wope/platform/input_frame.hpp"
 
 namespace wope {
 class EventBus;
@@ -13,6 +14,10 @@ class Renderer;
 }  // namespace wope
 
 namespace f1_racer {
+
+[[nodiscard]] wope::PlayerInputFrame encode_f1_input(const CarInputComponent& input) noexcept;
+[[nodiscard]] CarInputComponent decode_f1_input(const wope::PlayerInputFrame& frame) noexcept;
+[[nodiscard]] wope::PlayerInputFrame sample_local_f1_input(const wope::Input& input) noexcept;
 
 void sort_race_standings(entt::registry& registry, RaceStateComponent& race_state);
 void log_final_leaderboard(const entt::registry& registry, const RaceStateComponent& race_state,
@@ -75,6 +80,7 @@ public:
 private:
     entt::entity state_entity_{entt::null};
     entt::entity camera_entity_{entt::null};
+    wope::DeterministicRng visual_rng_{0x51A2C50F1ULL};
 };
 
 class TrackOverlayRenderSystem final : public wope::ecs::ISystem {

@@ -61,8 +61,27 @@ enum class RacePhase : wope::u8 {
     Racing = 2,
     Paused = 3,
     CheckeredFlag = 4,
-    Results = 5
+    Results = 5,
+    MultiplayerLobby = 6
 };
+
+inline constexpr wope::u16 kInputBtnGas = 1U << 0U;
+inline constexpr wope::u16 kInputBtnBrake = 1U << 1U;
+inline constexpr wope::u16 kInputBtnErs = 1U << 2U;
+
+[[nodiscard]] constexpr wope::u64 encode_match_seed(CircuitId circuit, wope::u64 rng_seed) noexcept {
+    const wope::u64 cid = static_cast<wope::u64>(static_cast<wope::u8>(circuit) %
+                                                 static_cast<wope::u8>(CircuitId::Count));
+    return (rng_seed & ~0xFFULL) | cid;
+}
+
+[[nodiscard]] constexpr CircuitId decode_match_circuit(wope::u64 match_seed) noexcept {
+    const wope::u64 raw = match_seed & 0xFFULL;
+    if (raw >= static_cast<wope::u64>(CircuitId::Count)) {
+        return CircuitId::Monza;
+    }
+    return static_cast<CircuitId>(static_cast<wope::u8>(raw));
+}
 
 enum class ResultsTab : wope::u8 {
     Leaderboard = 0,

@@ -3,10 +3,12 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "f1_art.hpp"
 #include "f1_components.hpp"
+#include "f1_simulation.hpp"
 #include "f1_systems.hpp"
 #include "f1_tracks.hpp"
 #include "f1_types.hpp"
@@ -453,6 +455,440 @@ int test_finish_remaining_ai_helper() {
     return 0;
 }
 
+int test_input_frame_roundtrip() {
+    const std::array<f1_racer::CarInputComponent, 5> cases = {{
+        {.throttle = 0.0F, .brake = 0.0F, .steer = 0.0F, .ers = false},
+        {.throttle = 1.0F, .brake = 0.0F, .steer = -1.0F, .ers = true},
+        {.throttle = 0.0F, .brake = 1.0F, .steer = 1.0F, .ers = false},
+        {.throttle = 1.0F, .brake = 1.0F, .steer = 0.5F, .ers = true},
+        {.throttle = 1.0F, .brake = 0.0F, .steer = -0.35F, .ers = false},
+    }};
+
+    for (const auto& src : cases) {
+        const wope::PlayerInputFrame wire = f1_racer::encode_f1_input(src);
+        const f1_racer::CarInputComponent dst = f1_racer::decode_f1_input(wire);
+        if (dst.throttle != src.throttle || dst.brake != src.brake || dst.ers != src.ers) {
+            std::fprintf(stderr, "Input roundtrip mismatch: throttle/brake/ers\n");
+            return 70;
+        }
+        if (std::abs(dst.steer - src.steer) > 0.02F) {
+            std::fprintf(stderr, "Input steer mismatch: src=%.3f dst=%.3f\n", src.steer, dst.steer);
+            return 71;
+        }
+    }
+
+    const wope::u64 raw_upper = 0xDEADBEEF12345600ULL;
+    const std::array<f1_racer::CircuitId, 3> circuits = {
+        f1_racer::CircuitId::Monza,
+        f1_racer::CircuitId::Monaco,
+        f1_racer::CircuitId::Suzuka,
+    };
+    for (const auto cid : circuits) {
+        const wope::u64 encoded = f1_racer::encode_match_seed(cid, raw_upper);
+        if (f1_racer::decode_match_circuit(encoded) != cid) {
+            return 72;
+        }
+        if ((encoded & ~0xFFULL) != (raw_upper & ~0xFFULL)) {
+            return 73;
+        }
+    }
+    if (f1_racer::decode_match_circuit(0x00FFULL) != f1_racer::CircuitId::Monza) {
+        return 74;
+    }
+    return 0;
+}
+
+void spawn_mp_cars(wope::ecs::World& world,
+                   const f1_racer::TrackData& track,
+                   f1_racer::RaceStateComponent& state,
+                   wope::u32 human_count,
+                   wope::u32 local_car_index,
+                   std::array<entt::entity, f1_racer::kCarCount>& out_cars) {
+    auto& reg = world.registry();
+    const auto& roster = f1_racer::get_driver_roster();
+    for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
+        const auto& slot = track.grid_slots[i];
+        const auto& profile = roster[i];
+        const auto car = world.create_entity();
+        out_cars[i] = car;
+        reg.emplace<wope::components::TransformComponent>(
+            car, wope::components::TransformComponent{.position = {slot.pos.x, slot.pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(
+            car, f1_racer::CarIdentityComponent{
+                     .car_index = i,
+                     .livery_index = profile.livery_index,
+                     .is_player = (i == local_car_index),
+                     .is_human = (i < human_count),
+                 });
+        reg.emplace<f1_racer::CarInputComponent>(car);
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car, f1_racer::CarPhysicsComponent{.heading = slot.heading});
+        reg.emplace<f1_racer::AIControllerComponent>(
+            car, f1_racer::AIControllerComponent{
+                     .pace = profile.ai_pace,
+                     .aggression = profile.ai_aggression,
+                     .preferred_lane = profile.preferred_lane,
+                     .lap_pace_variance = 0.985F + state.rng.next_unit_f32() * 0.03F,
+                     .autopilot_enabled = false,
+                 });
+        reg.emplace<f1_racer::RacerTimingComponent>(
+            car, f1_racer::RacerTimingComponent{
+                     .prev_spline_s = slot.spline_s,
+                     .curr_spline_s = slot.spline_s,
+                     .position = i + 1U,
+                 });
+        state.standings[i] = i;
+    }
+}
+
+wope::PlayerInputFrame make_test_driver_input(wope::u32 peer_slot, wope::u32 tick) {
+    const wope::f32 wave = std::sin(static_cast<wope::f32>(tick + peer_slot * 17U) * 0.08F);
+    f1_racer::CarInputComponent cmd{};
+    cmd.throttle = ((tick + peer_slot * 11U) % 90U < 78U) ? 1.0F : 0.0F;
+    cmd.brake = ((tick + peer_slot * 11U) % 90U >= 84U) ? 1.0F : 0.0F;
+    cmd.steer = std::clamp(wave * 0.65F, -1.0F, 1.0F);
+    cmd.ers = ((tick + peer_slot * 23U) % 120U < 20U);
+    return f1_racer::encode_f1_input(cmd);
+}
+
+int test_simulation_snapshot_determinism() {
+    const auto track = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    wope::ecs::World world{};
+    wope::EventBus events{};
+    auto& reg = world.registry();
+
+    const auto state_e = world.create_entity();
+    auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+    state.circuit_id = f1_racer::CircuitId::Monza;
+    state.phase = f1_racer::RacePhase::GridCountdown;
+    state.is_multiplayer = true;
+    state.human_count = 2U;
+    state.local_car_index = 0U;
+    state.rng = wope::DeterministicRng{0x11223344ULL};
+
+    std::array<entt::entity, f1_racer::kCarCount> cars{};
+    spawn_mp_cars(world, track, state, 2U, 0U, cars);
+
+    f1_racer::F1Simulation sim{reg, events};
+    sim.reset(
+        f1_racer::F1SimConfig{
+            .circuit_id = f1_racer::CircuitId::Monza,
+            .match_seed = 0x11223300ULL,
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .total_laps = f1_racer::kTotalLaps,
+        },
+        &track, state_e, cars);
+
+    for (wope::u32 tick = 0U; tick < 240U; ++tick) {
+        const std::array<wope::PlayerInputFrame, 2> frame = {
+            make_test_driver_input(0U, tick),
+            make_test_driver_input(1U, tick),
+        };
+        sim.advance_tick(tick, frame);
+    }
+    if (reg.get<f1_racer::RaceStateComponent>(state_e).phase != f1_racer::RacePhase::Racing) {
+        return 80;
+    }
+
+    std::vector<wope::u8> snap{};
+    wope::net::ByteWriter writer{snap};
+    sim.save_state(writer);
+    const wope::u64 h1 = wope::net::compute_simulation_hash(sim);
+
+    for (wope::u32 tick = 240U; tick < 300U; ++tick) {
+        const std::array<wope::PlayerInputFrame, 2> frame = {
+            make_test_driver_input(0U, tick),
+            make_test_driver_input(1U, tick),
+        };
+        sim.advance_tick(tick, frame);
+    }
+    const wope::u64 h2 = wope::net::compute_simulation_hash(sim);
+    if (h2 == h1) {
+        return 81;
+    }
+
+    wope::net::ByteReader reader{snap};
+    if (!sim.load_state(reader)) {
+        return 82;
+    }
+    if (wope::net::compute_simulation_hash(sim) != h1) {
+        return 83;
+    }
+
+    for (wope::u32 tick = 240U; tick < 300U; ++tick) {
+        const std::array<wope::PlayerInputFrame, 2> frame = {
+            make_test_driver_input(0U, tick),
+            make_test_driver_input(1U, tick),
+        };
+        sim.advance_tick(tick, frame);
+    }
+    if (wope::net::compute_simulation_hash(sim) != h2) {
+        return 84;
+    }
+    return 0;
+}
+
+int test_multiplayer_rollback_zero_desync() {
+    constexpr wope::u32 kPeerCount = 3U;
+    constexpr wope::u32 kTargetTicks = 600U;
+    const std::array<wope::net::PeerId, kPeerCount> peer_ids = {10U, 20U, 30U};
+
+    wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+        .base_latency_ms = 60U,
+        .jitter_ms = 20U,
+        .packet_loss_rate = 0.12F,
+        .rng_seed = 0x51A1C0DEULL,
+    }};
+
+    const wope::net::SessionConfig sess_cfg{
+        .max_players = f1_racer::kCarCount,
+        .input_delay = 2U,
+        .max_rollback_frames = 12U,
+        .checksum_interval = 30U,
+        .heartbeat_interval_s = 0.5F,
+        .disconnect_timeout_s = 8.0F,
+    };
+
+    std::array<std::unique_ptr<wope::net::LoopbackTransport>, kPeerCount> transports{};
+    std::array<std::unique_ptr<wope::net::SessionManager>, kPeerCount> sessions{};
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        transports[p] = std::make_unique<wope::net::LoopbackTransport>(net, peer_ids[p]);
+        sessions[p] = std::make_unique<wope::net::SessionManager>(*transports[p], sess_cfg);
+    }
+
+    if (!sessions[0]->create_room("F1GP")) {
+        return 90;
+    }
+    if (!sessions[1]->join_room(peer_ids[0], "F1GP") ||
+        !sessions[2]->join_room(peer_ids[0], "F1GP")) {
+        return 91;
+    }
+
+    for (wope::u32 step = 0U; step < 300U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->state() == wope::net::SessionState::Lobby &&
+            sessions[1]->state() == wope::net::SessionState::Lobby &&
+            sessions[2]->state() == wope::net::SessionState::Lobby &&
+            sessions[0]->occupied_count() == kPeerCount) {
+            break;
+        }
+    }
+    if (sessions[0]->occupied_count() != kPeerCount ||
+        sessions[1]->state() != wope::net::SessionState::Lobby ||
+        sessions[2]->state() != wope::net::SessionState::Lobby) {
+        return 92;
+    }
+
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        sessions[p]->set_local_ready(true);
+    }
+    for (wope::u32 step = 0U; step < 300U && !sessions[0]->all_ready(); ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+    }
+    if (!sessions[0]->all_ready()) {
+        return 93;
+    }
+
+    const wope::u64 match_seed =
+        f1_racer::encode_match_seed(f1_racer::CircuitId::Monza, 0xF1202600ULL);
+    if (!sessions[0]->start_match(match_seed)) {
+        return 94;
+    }
+
+    for (wope::u32 step = 0U; step < 300U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->state() == wope::net::SessionState::InGame &&
+            sessions[1]->state() == wope::net::SessionState::InGame &&
+            sessions[2]->state() == wope::net::SessionState::InGame) {
+            break;
+        }
+    }
+    if (sessions[0]->state() != wope::net::SessionState::InGame ||
+        sessions[1]->state() != wope::net::SessionState::InGame ||
+        sessions[2]->state() != wope::net::SessionState::InGame) {
+        return 95;
+    }
+
+    struct PeerRig {
+        f1_racer::TrackData track{};
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        entt::entity state_e{entt::null};
+        std::array<entt::entity, f1_racer::kCarCount> cars{
+            entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
+        std::unique_ptr<f1_racer::F1Simulation> sim{};
+        std::unique_ptr<wope::net::RollbackSession> rb{};
+    };
+
+    std::array<std::unique_ptr<PeerRig>, kPeerCount> rigs{};
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        const wope::net::RollbackConfig rb_cfg = sessions[p]->build_rollback_config();
+        const wope::u64 peer_seed = sessions[p]->match_seed();
+        const f1_racer::CircuitId cid = f1_racer::decode_match_circuit(peer_seed);
+
+        auto rig = std::make_unique<PeerRig>();
+        rig->track = f1_racer::build_track(cid);
+        rig->state_e = rig->world.create_entity();
+        auto& state = rig->world.registry().emplace<f1_racer::RaceStateComponent>(rig->state_e);
+        state.circuit_id = cid;
+        state.phase = f1_racer::RacePhase::GridCountdown;
+        state.is_multiplayer = true;
+        state.human_count = rb_cfg.player_count;
+        state.local_car_index = rb_cfg.local_player_index;
+        state.rng = wope::DeterministicRng{peer_seed ^ 0xA5A55A5AF1C4ULL};
+
+        spawn_mp_cars(rig->world, rig->track, state, rb_cfg.player_count,
+                      rb_cfg.local_player_index, rig->cars);
+
+        rig->sim = std::make_unique<f1_racer::F1Simulation>(rig->world.registry(), rig->events);
+        rig->sim->reset(
+            f1_racer::F1SimConfig{
+                .circuit_id = cid,
+                .match_seed = peer_seed,
+                .is_multiplayer = true,
+                .human_count = rb_cfg.player_count,
+                .local_player_slot = rb_cfg.local_player_index,
+                .total_laps = f1_racer::kTotalLaps,
+            },
+            &rig->track, rig->state_e, rig->cars);
+        rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *transports[p], rb_cfg);
+        rigs[p] = std::move(rig);
+    }
+
+    for (wope::u32 iter = 0U; iter < 2400U; ++iter) {
+        net.advance_time_ms(16U);
+        bool all_done = true;
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            if (iter < 30U) {
+                sessions[p]->update(0.016F);
+            }
+            const wope::u32 cur = rigs[p]->rb->stats().current_tick;
+            if (cur < kTargetTicks) {
+                all_done = false;
+                (void)rigs[p]->rb->advance_frame(make_test_driver_input(p, cur));
+            } else {
+                rigs[p]->rb->poll_network();
+            }
+        }
+        if (all_done) {
+            break;
+        }
+    }
+
+    for (wope::u32 flush = 0U; flush < 40U; ++flush) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            rigs[p]->rb->poll_network();
+        }
+    }
+
+    wope::u32 total_rollbacks = 0U;
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        const auto& st = rigs[p]->rb->stats();
+        total_rollbacks += st.rollback_count;
+        if (st.current_tick != kTargetTicks) {
+            std::fprintf(stderr, "Peer %u stalled at tick %u\n", p, st.current_tick);
+            return 96;
+        }
+        if (st.desync_count != 0U) {
+            std::fprintf(stderr, "Peer %u detected %u desyncs\n", p, st.desync_count);
+            return 97;
+        }
+    }
+    if (total_rollbacks == 0U) {
+        std::fprintf(stderr, "Expected rollbacks under 60ms latency + 12%% loss\n");
+        return 98;
+    }
+
+    const wope::u64 h0 = wope::net::compute_simulation_hash(*rigs[0]->sim);
+    const wope::u64 h1 = wope::net::compute_simulation_hash(*rigs[1]->sim);
+    const wope::u64 h2 = wope::net::compute_simulation_hash(*rigs[2]->sim);
+    if (h0 != h1 || h0 != h2) {
+        std::fprintf(stderr, "Hash mismatch: %llu vs %llu vs %llu\n",
+                     static_cast<unsigned long long>(h0), static_cast<unsigned long long>(h1),
+                     static_cast<unsigned long long>(h2));
+        return 99;
+    }
+    return 0;
+}
+
+int test_web_transport_native() {
+    using wope::net::WebNetCommandType;
+    using wope::net::WebTransport;
+
+    const auto c_host = WebTransport::parse_command_line("HOST|42|0|ABCD|0|0");
+    if (c_host.type != WebNetCommandType::HostRoom || c_host.local_peer != 42U ||
+        c_host.room_code != "ABCD") {
+        return 100;
+    }
+    const auto c_join = WebTransport::parse_command_line("JOIN|99|42|WXYZ|0|0");
+    if (c_join.type != WebNetCommandType::JoinRoom || c_join.local_peer != 99U ||
+        c_join.host_peer != 42U || c_join.room_code != "WXYZ") {
+        return 101;
+    }
+    const auto c_ready = WebTransport::parse_command_line("READY|99|0|WXYZ|0|1");
+    const auto c_start = WebTransport::parse_command_line("START|42|0|WXYZ|0|0");
+    const auto c_leave = WebTransport::parse_command_line("LEAVE|99|0||0|0");
+    const auto c_circ = WebTransport::parse_command_line("CIRCUIT|42|0|WXYZ|2|0");
+    const auto c_bad = WebTransport::parse_command_line("NOPE|1|2|3|4|5");
+    if (c_ready.type != WebNetCommandType::SetReady || !c_ready.arg_bool ||
+        c_start.type != WebNetCommandType::StartMatch ||
+        c_leave.type != WebNetCommandType::LeaveRoom ||
+        c_circ.type != WebNetCommandType::SelectCircuit || c_circ.arg_u32 != 2U ||
+        c_bad.type != WebNetCommandType::None) {
+        return 102;
+    }
+
+    WebTransport tp{10U};
+    tp.set_peer_rtt_ms(20U, 37U);
+    if (tp.peer_rtt_ms(20U) != 37U || tp.peer_rtt_ms(999U) != 0U) {
+        return 103;
+    }
+
+    tp.inject_ui_command(c_host);
+    std::vector<wope::net::WebNetCommand> cmds{};
+    tp.poll_ui_commands(cmds);
+    if (cmds.size() != 1U || cmds[0].type != WebNetCommandType::HostRoom) {
+        return 104;
+    }
+
+    const std::array<wope::u8, 3> raw = {0x11U, 0x22U, 0x33U};
+    tp.inject_incoming_packet(20U, raw);
+    std::vector<wope::net::NetPacket> pkts{};
+    tp.poll_packets(pkts);
+    if (pkts.size() != 1U || pkts[0].from_peer != 20U || pkts[0].payload.size() != 3U ||
+        pkts[0].payload[1] != 0x22U) {
+        return 105;
+    }
+
+    // Verify native SessionManager handshake over WebTransport packet injection.
+    wope::net::SessionManager host_sm{
+        tp, wope::net::SessionConfig{.max_players = f1_racer::kCarCount}};
+    if (!host_sm.create_room("F1GP")) {
+        return 106;
+    }
+    wope::net::JoinRequestPacket req{.room_code = {'F', '1', 'G', 'P'}, .client_peer = 20U};
+    std::vector<wope::u8> wire{};
+    wope::net::encode_join_request(req, wire);
+    tp.inject_incoming_packet(20U, wire);
+    host_sm.update(0.016F);
+    if (host_sm.occupied_count() != 2U) {
+        return 106;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -472,6 +908,18 @@ int main() {
         return rc;
     }
     if (const int rc = test_finish_remaining_ai_helper(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_input_frame_roundtrip(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_simulation_snapshot_determinism(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_multiplayer_rollback_zero_desync(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_web_transport_native(); rc != 0) {
         return rc;
     }
     return 0;

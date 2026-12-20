@@ -76,7 +76,98 @@ void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope
     });
 }
 
+[[nodiscard]] bool is_side_effects_suppressed(entt::registry& registry) {
+    const entt::entity state_e = find_race_state_entity(registry);
+    if (state_e == entt::null) {
+        return false;
+    }
+    return registry.get<RaceStateComponent>(state_e).suppress_side_effects;
+}
+
+[[nodiscard]] std::vector<entt::entity> collect_sorted_car_entities(entt::registry& registry) {
+    std::vector<entt::entity> entities{};
+    entities.reserve(kCarCount);
+    auto view = registry.view<CarIdentityComponent>();
+    for (auto e : view) {
+        entities.push_back(e);
+    }
+    std::sort(entities.begin(), entities.end(), [&](entt::entity a, entt::entity b) {
+        return registry.get<CarIdentityComponent>(a).car_index <
+               registry.get<CarIdentityComponent>(b).car_index;
+    });
+    return entities;
+}
+
 }  // namespace
+
+wope::PlayerInputFrame encode_f1_input(const CarInputComponent& input) noexcept {
+    wope::PlayerInputFrame frame{};
+    frame.move_x = wope::quantize_axis(input.steer);
+    frame.move_y = 0;
+    if (input.throttle > 0.05F) {
+        frame.buttons = static_cast<wope::u16>(frame.buttons | kInputBtnGas);
+    }
+    if (input.brake > 0.05F) {
+        frame.buttons = static_cast<wope::u16>(frame.buttons | kInputBtnBrake);
+    }
+    if (input.ers) {
+        frame.buttons = static_cast<wope::u16>(frame.buttons | kInputBtnErs);
+    }
+    return frame;
+}
+
+CarInputComponent decode_f1_input(const wope::PlayerInputFrame& frame) noexcept {
+    CarInputComponent out{};
+    out.steer = std::clamp(static_cast<wope::f32>(frame.move_x) / 127.0F, -1.0F, 1.0F);
+    out.throttle = frame.has_button(kInputBtnGas) ? 1.0F : 0.0F;
+    out.brake = frame.has_button(kInputBtnBrake) ? 1.0F : 0.0F;
+    out.ers = frame.has_button(kInputBtnErs);
+    return out;
+}
+
+wope::PlayerInputFrame sample_local_f1_input(const wope::Input& input) noexcept {
+    const bool gas = input.is_key_down(wope::KeyCode::W) ||
+                     input.is_key_down(wope::KeyCode::Up) ||
+                     input.is_key_down(wope::KeyCode::Space) ||
+                     input.is_key_down(wope::KeyCode::Z) ||
+                     input.is_gamepad_down(0U, wope::GamepadButton::South);
+    const bool brk = input.is_key_down(wope::KeyCode::S) ||
+                     input.is_key_down(wope::KeyCode::Down) ||
+                     input.is_key_down(wope::KeyCode::X) ||
+                     input.is_gamepad_down(0U, wope::GamepadButton::East);
+    const bool left = input.is_key_down(wope::KeyCode::A) ||
+                      input.is_key_down(wope::KeyCode::Left) ||
+                      input.is_gamepad_down(0U, wope::GamepadButton::DPadLeft);
+    const bool right = input.is_key_down(wope::KeyCode::D) ||
+                       input.is_key_down(wope::KeyCode::Right) ||
+                       input.is_gamepad_down(0U, wope::GamepadButton::DPadRight);
+    const bool ers = input.is_key_down(wope::KeyCode::LeftShift) ||
+                     input.is_key_down(wope::KeyCode::RightShift) ||
+                     input.is_key_down(wope::KeyCode::E) ||
+                     input.is_gamepad_down(0U, wope::GamepadButton::West) ||
+                     input.is_gamepad_down(0U, wope::GamepadButton::RightShoulder);
+
+    const wope::f32 rt = input.gamepad_trigger(0U, true);
+    const wope::f32 lt = input.gamepad_trigger(0U, false);
+    const wope::Vec2 stick = input.gamepad_left_stick(0U, 0.18F);
+
+    CarInputComponent raw{};
+    raw.throttle = gas ? 1.0F : std::clamp(rt, 0.0F, 1.0F);
+    raw.brake = brk ? 1.0F : std::clamp(lt, 0.0F, 1.0F);
+    wope::f32 steer = 0.0F;
+    if (left) {
+        steer -= 1.0F;
+    }
+    if (right) {
+        steer += 1.0F;
+    }
+    if (steer == 0.0F && std::abs(stick.x) > 0.0F) {
+        steer = std::clamp(stick.x, -1.0F, 1.0F);
+    }
+    raw.steer = steer;
+    raw.ers = ers;
+    return encode_f1_input(raw);
+}
 
 void sort_race_standings(entt::registry& registry, RaceStateComponent& race_state) {
     struct Entry {
@@ -230,7 +321,7 @@ void finish_remaining_ai_racers(entt::registry& registry, const TrackData& track
     }
 
     sort_race_standings(registry, state);
-    if (!state.results_logged) {
+    if (!state.suppress_side_effects && !state.results_logged) {
         state.results_logged = true;
         log_final_leaderboard(registry, state, track);
     }
@@ -239,6 +330,8 @@ void finish_remaining_ai_racers(entt::registry& registry, const TrackData& track
 PlayerInputSystem::PlayerInputSystem(const wope::Input& input) : input_(input) {}
 
 void PlayerInputSystem::update(entt::registry& registry, [[maybe_unused]] wope::f32 dt) {
+    const wope::PlayerInputFrame sampled = sample_local_f1_input(input_);
+    const CarInputComponent decoded = decode_f1_input(sampled);
     auto view =
         registry.view<CarIdentityComponent, CarInputComponent, AIControllerComponent>();
     for (auto entity : view) {
@@ -247,48 +340,7 @@ void PlayerInputSystem::update(entt::registry& registry, [[maybe_unused]] wope::
         if (!id.is_player || ai.autopilot_enabled) {
             continue;
         }
-
-        auto& out = view.get<CarInputComponent>(entity);
-        const bool gas = input_.is_key_down(wope::KeyCode::W) ||
-                         input_.is_key_down(wope::KeyCode::Up) ||
-                         input_.is_key_down(wope::KeyCode::Space) ||
-                         input_.is_key_down(wope::KeyCode::Z) ||
-                         input_.is_gamepad_down(0U, wope::GamepadButton::South);
-        const bool brk = input_.is_key_down(wope::KeyCode::S) ||
-                         input_.is_key_down(wope::KeyCode::Down) ||
-                         input_.is_key_down(wope::KeyCode::X) ||
-                         input_.is_gamepad_down(0U, wope::GamepadButton::East);
-        const bool left = input_.is_key_down(wope::KeyCode::A) ||
-                          input_.is_key_down(wope::KeyCode::Left) ||
-                          input_.is_gamepad_down(0U, wope::GamepadButton::DPadLeft);
-        const bool right = input_.is_key_down(wope::KeyCode::D) ||
-                           input_.is_key_down(wope::KeyCode::Right) ||
-                           input_.is_gamepad_down(0U, wope::GamepadButton::DPadRight);
-        const bool ers = input_.is_key_down(wope::KeyCode::LeftShift) ||
-                         input_.is_key_down(wope::KeyCode::RightShift) ||
-                         input_.is_key_down(wope::KeyCode::E) ||
-                         input_.is_gamepad_down(0U, wope::GamepadButton::West) ||
-                         input_.is_gamepad_down(0U, wope::GamepadButton::RightShoulder);
-
-        const wope::f32 rt = input_.gamepad_trigger(0U, true);
-        const wope::f32 lt = input_.gamepad_trigger(0U, false);
-        const wope::Vec2 stick = input_.gamepad_left_stick(0U, 0.18F);
-
-        out.throttle = gas ? 1.0F : std::clamp(rt, 0.0F, 1.0F);
-        out.brake = brk ? 1.0F : std::clamp(lt, 0.0F, 1.0F);
-
-        wope::f32 steer = 0.0F;
-        if (left) {
-            steer -= 1.0F;
-        }
-        if (right) {
-            steer += 1.0F;
-        }
-        if (steer == 0.0F && std::abs(stick.x) > 0.0F) {
-            steer = std::clamp(stick.x, -1.0F, 1.0F);
-        }
-        out.steer = steer;
-        out.ers = ers;
+        view.get<CarInputComponent>(entity) = decoded;
     }
 }
 
@@ -299,6 +351,8 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         return;
     }
 
+    const auto ordered = collect_sorted_car_entities(registry);
+
     struct OtherCar {
         entt::entity entity{entt::null};
         wope::Vec2 pos{};
@@ -307,10 +361,12 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
     };
 
     std::vector<OtherCar> cars{};
-    cars.reserve(kCarCount);
-    auto all_view = registry.view<wope::components::TransformComponent, CarPhysicsComponent>();
-    for (auto e : all_view) {
-        const auto& tf = all_view.get<wope::components::TransformComponent>(e);
+    cars.reserve(ordered.size());
+    for (auto e : ordered) {
+        if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent>(e)) {
+            continue;
+        }
+        const auto& tf = registry.get<wope::components::TransformComponent>(e);
         const wope::Vec2 p{tf.position.x, tf.position.y};
         const TrackQueryResult q = track_->sample_at(p);
         cars.push_back(OtherCar{
@@ -321,18 +377,21 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         });
     }
 
-    auto view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
-                              CarInputComponent, CarPhysicsComponent, AIControllerComponent>();
-    for (auto entity : view) {
-        const auto& id = view.get<CarIdentityComponent>(entity);
-        auto& ai = view.get<AIControllerComponent>(entity);
-        if (id.is_player && !ai.autopilot_enabled) {
+    for (auto entity : ordered) {
+        if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
+                             CarInputComponent, CarPhysicsComponent, AIControllerComponent>(
+                entity)) {
+            continue;
+        }
+        const auto& id = registry.get<CarIdentityComponent>(entity);
+        auto& ai = registry.get<AIControllerComponent>(entity);
+        if ((id.is_human || id.is_player) && !ai.autopilot_enabled) {
             continue;
         }
 
-        const auto& tf = view.get<wope::components::TransformComponent>(entity);
-        const auto& phys = view.get<CarPhysicsComponent>(entity);
-        auto& input = view.get<CarInputComponent>(entity);
+        const auto& tf = registry.get<wope::components::TransformComponent>(entity);
+        const auto& phys = registry.get<CarPhysicsComponent>(entity);
+        auto& input = registry.get<CarInputComponent>(entity);
 
         const wope::Vec2 pos{tf.position.x, tf.position.y};
         const TrackQueryResult q = track_->sample_at(pos);
@@ -457,6 +516,9 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         return;
     }
 
+    const bool suppress_sfx = is_side_effects_suppressed(registry);
+    const auto ordered = collect_sorted_car_entities(registry);
+
     struct CarState {
         entt::entity entity{entt::null};
         wope::Vec2 pos{};
@@ -465,14 +527,15 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
     };
 
     std::vector<CarState> snapshot{};
-    snapshot.reserve(kCarCount);
-    auto snap_view =
-        registry.view<wope::components::TransformComponent, CarPhysicsComponent,
-                      CarIdentityComponent>();
-    for (auto e : snap_view) {
-        const auto& tf = snap_view.get<wope::components::TransformComponent>(e);
-        const auto& phys = snap_view.get<CarPhysicsComponent>(e);
-        const auto& id = snap_view.get<CarIdentityComponent>(e);
+    snapshot.reserve(ordered.size());
+    for (auto e : ordered) {
+        if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent,
+                             CarIdentityComponent>(e)) {
+            continue;
+        }
+        const auto& tf = registry.get<wope::components::TransformComponent>(e);
+        const auto& phys = registry.get<CarPhysicsComponent>(e);
+        const auto& id = registry.get<CarIdentityComponent>(e);
         snapshot.push_back(CarState{
             .entity = e,
             .pos = {tf.position.x, tf.position.y},
@@ -481,13 +544,19 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         });
     }
 
-    auto view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
-                              CarInputComponent, CarPhysicsComponent>();
-    for (auto entity : view) {
-        auto& tf = view.get<wope::components::TransformComponent>(entity);
-        const auto& id = view.get<CarIdentityComponent>(entity);
-        const auto& input = view.get<CarInputComponent>(entity);
-        auto& phys = view.get<CarPhysicsComponent>(entity);
+    std::vector<entt::entity> entities{};
+    entities.reserve(ordered.size());
+
+    for (auto entity : ordered) {
+        if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
+                             CarInputComponent, CarPhysicsComponent>(entity)) {
+            continue;
+        }
+        entities.push_back(entity);
+        auto& tf = registry.get<wope::components::TransformComponent>(entity);
+        const auto& id = registry.get<CarIdentityComponent>(entity);
+        const auto& input = registry.get<CarInputComponent>(entity);
+        auto& phys = registry.get<CarPhysicsComponent>(entity);
 
         phys.hit_cooldown = std::max(0.0F, phys.hit_cooldown - dt);
         phys.kerb_sfx_cooldown = std::max(0.0F, phys.kerb_sfx_cooldown - dt);
@@ -524,7 +593,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             const bool just_activated = !phys.ers_active;
             phys.ers_active = true;
             phys.ers_energy = std::max(0.0F, phys.ers_energy - 0.42F * dt);
-            if (id.is_player && just_activated && phys.ers_sfx_cooldown <= 0.0F) {
+            if (!suppress_sfx && id.is_player && just_activated && phys.ers_sfx_cooldown <= 0.0F) {
                 phys.ers_sfx_cooldown = 0.45F;
                 events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::ErsBoost, .pitch_hint = 1.0F});
             }
@@ -582,7 +651,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         phys.drifting = std::abs(old_lat) > 22.0F && speed_abs > 55.0F;
         phys.wrong_way = wope::dot(fwd, q.tangent) < -0.35F && speed_abs > 20.0F;
 
-        if (id.is_player && q.surface == SurfaceType::Kerb && speed_abs > 55.0F &&
+        if (!suppress_sfx && id.is_player && q.surface == SurfaceType::Kerb && speed_abs > 55.0F &&
             phys.kerb_sfx_cooldown <= 0.0F) {
             phys.kerb_sfx_cooldown = 0.09F;
             events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::KerbRumble, .pitch_hint = 1.0F});
@@ -604,7 +673,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                 phys.forward_speed = wope::dot(phys.velocity, fwd);
                 phys.lateral_speed = wope::dot(phys.velocity, right);
 
-                if (id.is_player && out_v > 20.0F && phys.hit_cooldown <= 0.0F) {
+                if (!suppress_sfx && id.is_player && out_v > 20.0F && phys.hit_cooldown <= 0.0F) {
                     phys.hit_cooldown = 0.18F;
                     events_.enqueue<SfxEvent>(
                         SfxEvent{.id = SfxId::Collision, .pitch_hint = 0.9F});
@@ -620,13 +689,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         tf.position.y = next_pos.y;
     }
 
-    // Pairwise circle-circle car-to-car collision separation and elastic bounce.
-    std::vector<entt::entity> entities{};
-    entities.reserve(kCarCount);
-    for (auto e : view) {
-        entities.push_back(e);
-    }
-
+    // Pairwise circle-circle car-to-car collision separation and elastic bounce (canonical order).
     for (wope::usize i = 0U; i < entities.size(); ++i) {
         for (wope::usize j = i + 1U; j < entities.size(); ++j) {
             auto& tfa = registry.get<wope::components::TransformComponent>(entities[i]);
@@ -666,7 +729,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                 pa.forward_speed = wope::dot(pa.velocity, fa);
                 pb.forward_speed = wope::dot(pb.velocity, fb);
 
-                if ((ida.is_player || idb.is_player) && std::abs(sep_v) > 22.0F &&
+                if (!suppress_sfx && (ida.is_player || idb.is_player) && std::abs(sep_v) > 22.0F &&
                     pa.hit_cooldown <= 0.0F && pb.hit_cooldown <= 0.0F) {
                     pa.hit_cooldown = 0.20F;
                     pb.hit_cooldown = 0.20F;
@@ -689,6 +752,7 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     auto& race_state = registry.get<RaceStateComponent>(state_entity_);
+    const bool suppress = race_state.suppress_side_effects;
     race_state.race_clock += dt;
     if (race_state.player_banner_timer > 0.0F) {
         race_state.player_banner_timer = std::max(0.0F, race_state.player_banner_timer - dt);
@@ -696,13 +760,16 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
 
     const wope::f32 L = track_->total_length;
     const auto& roster = get_driver_roster();
+    const auto ordered = collect_sorted_car_entities(registry);
 
-    auto view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
-                              RacerTimingComponent>();
-    for (auto entity : view) {
-        const auto& tf = view.get<wope::components::TransformComponent>(entity);
-        const auto& id = view.get<CarIdentityComponent>(entity);
-        auto& timing = view.get<RacerTimingComponent>(entity);
+    for (auto entity : ordered) {
+        if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
+                             RacerTimingComponent>(entity)) {
+            continue;
+        }
+        const auto& tf = registry.get<wope::components::TransformComponent>(entity);
+        const auto& id = registry.get<CarIdentityComponent>(entity);
+        auto& timing = registry.get<RacerTimingComponent>(entity);
 
         if (timing.finished) {
             continue;
@@ -761,36 +828,41 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
             };
             race_state.lap_log.push_back(entry);
 
-            const char* tag = is_overall_best ? " [FASTEST LAP]" : (is_pb ? " [PB]" : "");
-            char msg[160]{};
-            std::snprintf(msg, sizeof(msg), "%s LAP %u/%u: %s (TOTAL %s)%s",
-                          roster[id.car_index].code, timing.laps_completed, race_state.total_laps,
-                          format_lap_time(exact_lap_time).c_str(),
-                          format_lap_time(exact_total_time).c_str(), tag);
-            wope::Log::write(wope::LogLevel::Info, "F1Timing", msg);
-
-            events_.enqueue<LapCompletedEvent>(LapCompletedEvent{.entry = entry});
-
-            if (id.is_player) {
-                race_state.player_banner_timer = 2.4F;
-                if (is_overall_best) {
-                    race_state.player_banner_text =
-                        "FASTEST LAP " + format_lap_time(exact_lap_time);
-                    race_state.player_banner_color = {216U, 96U, 255U, 255U};
-                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::FastestLap});
-                } else if (is_pb) {
-                    race_state.player_banner_text = "PERSONAL BEST " + format_lap_time(exact_lap_time);
-                    race_state.player_banner_color = {68U, 228U, 120U, 255U};
-                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::LapComplete});
-                } else {
-                    race_state.player_banner_text =
-                        "LAP " + std::to_string(timing.laps_completed) + " " +
-                        format_lap_time(exact_lap_time);
-                    race_state.player_banner_color = {244U, 246U, 248U, 255U};
-                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::LapComplete});
+            if (!suppress) {
+                if (!race_state.is_multiplayer) {
+                    const char* tag = is_overall_best ? " [FASTEST LAP]" : (is_pb ? " [PB]" : "");
+                    char msg[160]{};
+                    std::snprintf(msg, sizeof(msg), "%s LAP %u/%u: %s (TOTAL %s)%s",
+                                  roster[id.car_index].code, timing.laps_completed,
+                                  race_state.total_laps, format_lap_time(exact_lap_time).c_str(),
+                                  format_lap_time(exact_total_time).c_str(), tag);
+                    wope::Log::write(wope::LogLevel::Info, "F1Timing", msg);
                 }
-            } else if (is_overall_best) {
-                events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::FastestLap});
+
+                events_.enqueue<LapCompletedEvent>(LapCompletedEvent{.entry = entry});
+
+                if (id.is_player) {
+                    race_state.player_banner_timer = 2.4F;
+                    if (is_overall_best) {
+                        race_state.player_banner_text =
+                            "FASTEST LAP " + format_lap_time(exact_lap_time);
+                        race_state.player_banner_color = {216U, 96U, 255U, 255U};
+                        events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::FastestLap});
+                    } else if (is_pb) {
+                        race_state.player_banner_text =
+                            "PERSONAL BEST " + format_lap_time(exact_lap_time);
+                        race_state.player_banner_color = {68U, 228U, 120U, 255U};
+                        events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::LapComplete});
+                    } else {
+                        race_state.player_banner_text =
+                            "LAP " + std::to_string(timing.laps_completed) + " " +
+                            format_lap_time(exact_lap_time);
+                        race_state.player_banner_color = {244U, 246U, 248U, 255U};
+                        events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::LapComplete});
+                    }
+                } else if (is_overall_best) {
+                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::FastestLap});
+                }
             }
 
             if (timing.laps_completed >= race_state.total_laps) {
@@ -798,21 +870,25 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
                 timing.finish_time = exact_total_time;
                 timing.race_progress = static_cast<wope::f32>(race_state.total_laps) * L + 100.0F;
 
-                char fmsg[160]{};
-                std::snprintf(fmsg, sizeof(fmsg), "%s FINISHED RACE IN %s",
-                              roster[id.car_index].code,
-                              format_lap_time(exact_total_time).c_str());
-                wope::Log::write(wope::LogLevel::Info, "F1Timing", fmsg);
+                if (!suppress) {
+                    if (!race_state.is_multiplayer) {
+                        char fmsg[160]{};
+                        std::snprintf(fmsg, sizeof(fmsg), "%s FINISHED RACE IN %s",
+                                      roster[id.car_index].code,
+                                      format_lap_time(exact_total_time).c_str());
+                        wope::Log::write(wope::LogLevel::Info, "F1Timing", fmsg);
+                    }
 
-                if (id.is_player) {
-                    events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::CheckeredFlag});
+                    if (id.is_player) {
+                        events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::CheckeredFlag});
+                    }
+                    events_.enqueue<RaceFinishedEvent>(RaceFinishedEvent{
+                        .car_index = id.car_index,
+                        .position = timing.position,
+                        .finish_time = exact_total_time,
+                        .is_player = id.is_player,
+                    });
                 }
-                events_.enqueue<RaceFinishedEvent>(RaceFinishedEvent{
-                    .car_index = id.car_index,
-                    .position = timing.position,
-                    .finish_time = exact_total_time,
-                    .is_player = id.is_player,
-                });
                 continue;
             }
         }
@@ -890,8 +966,8 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         }
         if (phys.ers_active) {
             const wope::Color spark =
-                (state.rng.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
-                                                  : wope::Color{64U, 232U, 255U, 255U};
+                (visual_rng_.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
+                                                    : wope::Color{64U, 232U, 255U, 255U};
             add_skid(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
         }
 
@@ -949,7 +1025,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         renderer_.draw_rect_filled({cr.x - 2.0F, cr.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
     }
 
-    // Crisp player indicator chevron above the player car.
+    // Crisp player indicator chevron above local player and P# tag above remote humans.
     const auto& roster = get_driver_roster();
     auto car_view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
                                   CarPhysicsComponent>();
@@ -965,6 +1041,13 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 13.0F, 3.0F, 2.0F}, marker);
             renderer_.draw_point({cp.x, cp.y - 11.0F}, marker);
             renderer_.draw_point({cp.x, cp.y - 14.0F}, {18U, 20U, 24U, 255U});
+        } else if (id.is_human) {
+            char tag[8]{};
+            std::snprintf(tag, sizeof(tag), "P%u", id.car_index + 1U);
+            renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 17.0F, 10.0F, 7.0F},
+                                       {14U, 18U, 24U, 255U});
+            wope::draw_pixel_text(renderer_, {cp.x - 3.0F, cp.y - 16.0F}, tag,
+                                  {72U, 224U, 248U, 255U}, 1);
         } else if (state.show_debug) {
             wope::draw_pixel_text(renderer_, {cp.x - 5.0F, cp.y - 16.0F}, roster[id.car_index].code,
                                   {242U, 244U, 248U, 255U}, 1);
@@ -974,7 +1057,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             renderer_.draw_circle_outline(cp, static_cast<wope::i32>(phys.collision_radius),
                                           {64U, 255U, 128U, 255U});
             if (const auto* ai = registry.try_get<AIControllerComponent>(entity);
-                ai != nullptr && (!id.is_player || ai->autopilot_enabled)) {
+                ai != nullptr && (!(id.is_human || id.is_player) || ai->autopilot_enabled)) {
                 const wope::Vec2 lt =
                     wope::components::snap_to_canvas_grid(ai->lookahead_target, frame.world_origin);
                 renderer_.draw_line(cp, lt, {255U, 224U, 64U, 255U});
