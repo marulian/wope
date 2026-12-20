@@ -208,6 +208,7 @@ async function verifyMobileWasmApp(browser, baseUrl, route, viewport, label) {
           width: canvasRect.width,
           height: canvasRect.height,
         } : null,
+        canvasBuffer: canvas ? { width: canvas.width, height: canvas.height } : null,
         scrollWidth: document.documentElement.scrollWidth,
         scrollHeight: document.documentElement.scrollHeight,
         innerWidth: window.innerWidth,
@@ -221,8 +222,9 @@ async function verifyMobileWasmApp(browser, baseUrl, route, viewport, label) {
     if (layout.controlsDisplay === 'none' || !layout.controlsVisible) {
       throw new Error(`Expected visible #touch-controls on ${label} ${route}; got ${JSON.stringify(layout)}`);
     }
-    if (!layout.canvasRect || layout.canvasRect.width < 150 || layout.canvasRect.height < 150) {
-      throw new Error(`Mobile canvas too small on ${label} ${route}: ${JSON.stringify(layout.canvasRect)}`);
+    if (!layout.canvasRect || layout.canvasRect.width < 150 || layout.canvasRect.height < 150 ||
+        !layout.canvasBuffer || layout.canvasBuffer.width < 150 || layout.canvasBuffer.height < 150) {
+      throw new Error(`Mobile canvas too small on ${label} ${route}: ${JSON.stringify({ rect: layout.canvasRect, buffer: layout.canvasBuffer })}`);
     }
     if (layout.canvasRect.right > layout.innerWidth + 1 || layout.canvasRect.bottom > layout.innerHeight + 1) {
       throw new Error(`Mobile canvas exceeds viewport on ${label} ${route}: ${JSON.stringify(layout)}`);
