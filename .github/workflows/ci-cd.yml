@@ -98,6 +98,8 @@ jobs:
           cp web/mobile-controls.css site/mobile-controls.css
           cp web/mobile-controls.js site/mobile-controls.js
           cp web/net-transport.js site/net-transport.js
+          cp web/mp-drawer.css site/mp-drawer.css
+          cp web/mp-drawer.js site/mp-drawer.js
           cp build/web-release/apps/sandbox/wope_sandbox.html site/sandbox/index.html
           cp build/web-release/apps/sandbox/wope_sandbox.js site/sandbox/
           cp build/web-release/apps/sandbox/wope_sandbox.wasm site/sandbox/

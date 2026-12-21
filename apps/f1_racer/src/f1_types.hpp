@@ -7,6 +7,7 @@
 #include <string>
 
 #include "wope/core/types.hpp"
+#include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
 
 namespace f1_racer {
@@ -127,13 +128,7 @@ struct LapLogEntry {
 };
 
 [[nodiscard]] inline wope::f32 wrap_angle(wope::f32 rad) noexcept {
-    while (rad > kPi) {
-        rad -= kTwoPi;
-    }
-    while (rad < -kPi) {
-        rad += kTwoPi;
-    }
-    return rad;
+    return wope::wrap_angle(rad);
 }
 
 [[nodiscard]] inline std::string format_lap_time(wope::f32 sec) {

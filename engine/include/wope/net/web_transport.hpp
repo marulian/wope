@@ -23,7 +23,8 @@ enum class WebNetCommandType : u8 {
     SetReady = 3,
     StartMatch = 4,
     LeaveRoom = 5,
-    SelectCircuit = 6
+    SelectStage = 6,
+    ReturnToLobby = 7
 };
 
 struct WebNetCommand {

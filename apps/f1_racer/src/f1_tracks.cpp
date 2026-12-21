@@ -6,112 +6,38 @@
 #include <limits>
 
 #include "wope/core/rng.hpp"
+#include "wope/math/spline2d.hpp"
 
 namespace f1_racer {
 
 namespace {
 
-[[nodiscard]] wope::Vec2 eval_catmull_rom(const wope::Vec2& p0, const wope::Vec2& p1,
-                                          const wope::Vec2& p2, const wope::Vec2& p3,
-                                          wope::f32 t) noexcept {
-    const wope::f32 t2 = t * t;
-    const wope::f32 t3 = t2 * t;
-    const wope::f32 x = 0.5F * ((2.0F * p1.x) + (-p0.x + p2.x) * t +
-                                (2.0F * p0.x - 5.0F * p1.x + 4.0F * p2.x - p3.x) * t2 +
-                                (-p0.x + 3.0F * p1.x - 3.0F * p2.x + p3.x) * t3);
-    const wope::f32 y = 0.5F * ((2.0F * p1.y) + (-p0.y + p2.y) * t +
-                                (2.0F * p0.y - 5.0F * p1.y + 4.0F * p2.y - p3.y) * t2 +
-                                (-p0.y + 3.0F * p1.y - 3.0F * p2.y + p3.y) * t3);
-    return wope::Vec2{x, y};
-}
-
-void compute_derivatives(std::vector<SplineSample>& samples, wope::f32 road_half_width) noexcept {
-    const wope::usize n = samples.size();
-    if (n < 3U) {
-        return;
+void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
+    const auto& src = spline.samples();
+    track.samples.clear();
+    track.samples.reserve(src.size());
+    for (const auto& s : src) {
+        track.samples.push_back(SplineSample{
+            .pos = s.pos,
+            .tangent = s.tangent,
+            .normal = s.normal,
+            .arc_s = s.arc_s,
+            .curvature = s.curvature,
+            .half_width = track.road_half_width,
+        });
     }
-
-    wope::f32 accum = 0.0F;
-    samples[0].arc_s = 0.0F;
-    for (wope::usize i = 1U; i < n; ++i) {
-        accum += wope::distance(samples[i - 1U].pos, samples[i].pos);
-        samples[i].arc_s = accum;
-    }
-    const wope::f32 seg_len = std::max(0.001F, (accum + wope::distance(samples[n - 1U].pos,
-                                                                        samples[0].pos)) /
-                                                   static_cast<wope::f32>(n));
-
-    for (wope::usize i = 0U; i < n; ++i) {
-        const wope::usize prev_i = (i + n - 1U) % n;
-        const wope::usize next_i = (i + 1U) % n;
-        const wope::Vec2 d = samples[next_i].pos - samples[prev_i].pos;
-        const wope::Vec2 t = wope::normalized(d);
-        samples[i].tangent = wope::length_sq(t) > 0.0F ? t : wope::Vec2{1.0F, 0.0F};
-        samples[i].normal = wope::Vec2{-samples[i].tangent.y, samples[i].tangent.x};
-        samples[i].half_width = road_half_width;
-    }
-
-    // Signed curvature smoothed over a small window for crisp kerb & AI braking cues.
-    for (wope::usize i = 0U; i < n; ++i) {
-        const wope::usize back_i = (i + n - 2U) % n;
-        const wope::usize fwd_i = (i + 2U) % n;
-        const wope::Vec2 dt = samples[fwd_i].tangent - samples[back_i].tangent;
-        const wope::f32 ds = seg_len * 4.0F;
-        samples[i].curvature = wope::dot(dt, samples[i].normal) / ds;
-    }
+    track.total_length = spline.total_length();
 }
 
 void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_pts) {
-    const wope::usize m = ctrl_pts.size();
-    constexpr wope::usize kDensePerSeg = 64U;
-    std::vector<wope::Vec2> dense{};
-    dense.reserve(m * kDensePerSeg);
-
-    for (wope::usize i = 0U; i < m; ++i) {
-        const wope::Vec2& p0 = ctrl_pts[(i + m - 1U) % m];
-        const wope::Vec2& p1 = ctrl_pts[i];
-        const wope::Vec2& p2 = ctrl_pts[(i + 1U) % m];
-        const wope::Vec2& p3 = ctrl_pts[(i + 2U) % m];
-        for (wope::usize step = 0U; step < kDensePerSeg; ++step) {
-            const wope::f32 t =
-                static_cast<wope::f32>(step) / static_cast<wope::f32>(kDensePerSeg);
-            dense.push_back(eval_catmull_rom(p0, p1, p2, p3, t));
-        }
-    }
-
-    std::vector<wope::f32> cum_len(dense.size() + 1U, 0.0F);
-    for (wope::usize i = 0U; i < dense.size(); ++i) {
-        const wope::Vec2& a = dense[i];
-        const wope::Vec2& b = dense[(i + 1U) % dense.size()];
-        cum_len[i + 1U] = cum_len[i] + wope::distance(a, b);
-    }
-    const wope::f32 total_len = cum_len.back();
-
-    track.samples.clear();
-    track.samples.resize(kSplineSamples);
-
-    wope::usize cursor = 0U;
-    for (wope::u32 i = 0U; i < kSplineSamples; ++i) {
-        const wope::f32 target_s =
-            (static_cast<wope::f32>(i) / static_cast<wope::f32>(kSplineSamples)) * total_len;
-        while (cursor + 1U < dense.size() && cum_len[cursor + 1U] < target_s) {
-            ++cursor;
-        }
-        const wope::f32 seg_start = cum_len[cursor];
-        const wope::f32 seg_end = cum_len[cursor + 1U];
-        const wope::f32 seg_span = std::max(0.0001F, seg_end - seg_start);
-        const wope::f32 local_t = std::clamp((target_s - seg_start) / seg_span, 0.0F, 1.0F);
-        track.samples[i].pos =
-            wope::lerp(dense[cursor], dense[(cursor + 1U) % dense.size()], local_t);
-    }
-
-    compute_derivatives(track.samples, track.road_half_width);
+    wope::ClosedSpline2D spline = wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples);
+    const auto& initial = spline.samples();
 
     // Align index 0 onto the middle of the top straight heading East.
     wope::usize best_idx = 0U;
     wope::f32 best_score = std::numeric_limits<wope::f32>::max();
-    for (wope::usize i = 0U; i < kSplineSamples; ++i) {
-        const auto& smp = track.samples[i];
+    for (wope::usize i = 0U; i < initial.size(); ++i) {
+        const auto& smp = initial[i];
         if (smp.tangent.x < 0.90F || smp.pos.y > 240.0F) {
             continue;
         }
@@ -124,14 +50,10 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
     }
 
     if (best_idx > 0U) {
-        std::rotate(track.samples.begin(),
-                    track.samples.begin() + static_cast<std::ptrdiff_t>(best_idx),
-                    track.samples.end());
+        spline.rotate_start_index(best_idx);
     }
 
-    compute_derivatives(track.samples, track.road_half_width);
-    const auto& last = track.samples.back();
-    track.total_length = last.arc_s + wope::distance(last.pos, track.samples.front().pos);
+    copy_spline_samples(track, spline);
 }
 
 void build_grid_slots(TrackData& track) noexcept {

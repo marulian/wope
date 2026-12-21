@@ -55,7 +55,9 @@ if(EMSCRIPTEN)
             "${CMAKE_SOURCE_DIR}/web/mobile-controls.css"
             "${CMAKE_SOURCE_DIR}/web/mobile-controls.js"
             "${CMAKE_SOURCE_DIR}/web/net-transport.js"
+            "${CMAKE_SOURCE_DIR}/web/mp-drawer.css"
+            "${CMAKE_SOURCE_DIR}/web/mp-drawer.js"
             "${CMAKE_BINARY_DIR}/apps/"
-        COMMENT "Copying shared mobile controls and net transport assets for wope_f1_racer"
+        COMMENT "Copying shared mobile controls, net transport, and MP drawer assets for wope_f1_racer"
     )
 endif()

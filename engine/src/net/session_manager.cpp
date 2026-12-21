@@ -37,6 +37,8 @@ void SessionManager::reset_state(SessionState next_state) {
     host_peer_ = kInvalidPeerId;
     local_slot_ = 0U;
     match_seed_ = 0ULL;
+    stage_id_ = 0U;
+    mode_flags_ = 0U;
     active_player_count_ = 0U;
     heartbeat_timer_ = 0.0F;
     join_retry_timer_ = 0.0F;
@@ -47,6 +49,9 @@ void SessionManager::reset_state(SessionState next_state) {
     start_match_retries_left_ = 0U;
     start_match_retry_timer_ = 0.0F;
     start_match_wire_.clear();
+    return_lobby_retries_left_ = 0U;
+    return_lobby_retry_timer_ = 0.0F;
+    return_lobby_wire_.clear();
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         members_[i] = SessionMember{.peer_id = kInvalidPeerId, .player_slot = i};
     }
@@ -105,6 +110,15 @@ void SessionManager::set_local_ready(bool ready) {
     }
 }
 
+void SessionManager::set_lobby_stage(u32 stage_id, u32 mode_flags) {
+    if (!is_host_ || state_ != SessionState::Lobby) {
+        return;
+    }
+    stage_id_ = stage_id;
+    mode_flags_ = mode_flags;
+    broadcast_lobby_state();
+}
+
 bool SessionManager::start_match(u64 match_seed) {
     if (!is_host_ || state_ != SessionState::Lobby) {
         return false;
@@ -141,6 +155,8 @@ bool SessionManager::start_match(u64 match_seed) {
 
     match_seed_ = match_seed;
     active_player_count_ = count;
+    return_lobby_retries_left_ = 0U;
+    return_lobby_wire_.clear();
     state_ = SessionState::InGame;
 
     StartMatchPacket pkt{};
@@ -149,6 +165,8 @@ bool SessionManager::start_match(u64 match_seed) {
     pkt.input_delay = config_.input_delay;
     pkt.max_rollback_frames = config_.max_rollback_frames;
     pkt.player_peers = peers;
+    pkt.stage_id = stage_id_;
+    pkt.mode_flags = mode_flags_;
     encode_start_match(pkt, start_match_wire_);
 
     for (u32 i = 0U; i < active_player_count_; ++i) {
@@ -158,6 +176,56 @@ bool SessionManager::start_match(u64 match_seed) {
     }
     start_match_retries_left_ = 6U;
     start_match_retry_timer_ = 0.05F;
+    return true;
+}
+
+bool SessionManager::return_to_lobby() {
+    if (!is_host_ || state_ != SessionState::InGame) {
+        return false;
+    }
+
+    start_match_retries_left_ = 0U;
+    start_match_wire_.clear();
+    active_player_count_ = 0U;
+    local_ready_desired_ = false;
+    host_confirmed_ready_ = false;
+    heartbeat_timer_ = 0.0F;
+    for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
+        members_[i].ready = false;
+        members_[i].time_since_heartbeat = 0.0F;
+    }
+    state_ = SessionState::Lobby;
+
+    ReturnToLobbyPacket pkt{.stage_id = stage_id_, .mode_flags = mode_flags_};
+    encode_return_to_lobby(pkt, return_lobby_wire_);
+    const PeerId local_id = transport_.local_peer_id();
+    for (u32 i = 0U; i < config_.max_players; ++i) {
+        if (members_[i].occupied && members_[i].peer_id != local_id) {
+            (void)transport_.send_unreliable(members_[i].peer_id, return_lobby_wire_);
+        }
+    }
+    return_lobby_retries_left_ = 6U;
+    return_lobby_retry_timer_ = 0.05F;
+    broadcast_lobby_state();
+    return true;
+}
+
+bool SessionManager::accept_return_to_lobby(u32 stage_id, u32 mode_flags) {
+    if (is_host_ || state_ != SessionState::InGame) {
+        return false;
+    }
+    stage_id_ = stage_id;
+    mode_flags_ = mode_flags;
+    active_player_count_ = 0U;
+    local_ready_desired_ = false;
+    host_confirmed_ready_ = false;
+    host_heartbeat_timer_ = 0.0F;
+    heartbeat_timer_ = 0.0F;
+    for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
+        members_[i].ready = false;
+        members_[i].time_since_heartbeat = 0.0F;
+    }
+    state_ = SessionState::Lobby;
     return true;
 }
 
@@ -201,6 +269,8 @@ void SessionManager::broadcast_lobby_state() {
     LobbyStatePacket pkt{};
     pkt.room_code = room_code_;
     pkt.max_players = config_.max_players;
+    pkt.stage_id = stage_id_;
+    pkt.mode_flags = mode_flags_;
     for (u32 i = 0U; i < config_.max_players; ++i) {
         if (members_[i].occupied) {
             pkt.occupied_mask |= static_cast<u8>(1U << i);
@@ -242,6 +312,20 @@ void SessionManager::update(f32 dt) {
             }
         }
         return;
+    }
+
+    if (is_host_ && state_ == SessionState::Lobby && return_lobby_retries_left_ > 0U) {
+        return_lobby_retry_timer_ -= dt;
+        if (return_lobby_retry_timer_ <= 0.0F) {
+            const PeerId local_id = transport_.local_peer_id();
+            for (u32 i = 0U; i < config_.max_players; ++i) {
+                if (members_[i].occupied && members_[i].peer_id != local_id) {
+                    (void)transport_.send_unreliable(members_[i].peer_id, return_lobby_wire_);
+                }
+            }
+            --return_lobby_retries_left_;
+            return_lobby_retry_timer_ = 0.05F;
+        }
     }
 
     if (state_ == SessionState::Joining && !is_host_) {
@@ -321,6 +405,8 @@ void SessionManager::update(f32 dt) {
                 acc.assigned_slot = slot;
                 acc.max_players = config_.max_players;
                 acc.host_peer = host_peer_;
+                acc.stage_id = stage_id_;
+                acc.mode_flags = mode_flags_;
                 for (u32 i = 0U; i < config_.max_players; ++i) {
                     if (members_[i].occupied) {
                         acc.occupied_mask |= static_cast<u8>(1U << i);
@@ -371,6 +457,8 @@ void SessionManager::update(f32 dt) {
                     acc.assigned_slot < acc.max_players) {
                     local_slot_ = acc.assigned_slot;
                     host_peer_ = acc.host_peer;
+                    stage_id_ = acc.stage_id;
+                    mode_flags_ = acc.mode_flags;
                     host_heartbeat_timer_ = 0.0F;
                     apply_roster(acc.max_players, acc.roster_peers, acc.occupied_mask,
                                  acc.ready_mask);
@@ -406,6 +494,8 @@ void SessionManager::update(f32 dt) {
                         continue;
                     }
                     local_slot_ = found_slot;
+                    stage_id_ = ls.stage_id;
+                    mode_flags_ = ls.mode_flags;
                     host_heartbeat_timer_ = 0.0F;
                     apply_roster(ls.max_players, ls.roster_peers, ls.occupied_mask, ls.ready_mask);
                     host_confirmed_ready_ = members_[local_slot_].ready;
@@ -432,6 +522,8 @@ void SessionManager::update(f32 dt) {
                     }
                     local_slot_ = found_slot;
                     match_seed_ = sm.match_seed;
+                    stage_id_ = sm.stage_id;
+                    mode_flags_ = sm.mode_flags;
                     active_player_count_ = sm.player_count;
                     config_.input_delay = std::min(sm.input_delay, 6U);
                     config_.max_rollback_frames = std::clamp(sm.max_rollback_frames, 1U, 32U);
@@ -548,6 +640,8 @@ RollbackConfig SessionManager::build_rollback_config() const noexcept {
     cfg.input_delay = config_.input_delay;
     cfg.max_rollback_frames = config_.max_rollback_frames;
     cfg.checksum_interval = config_.checksum_interval;
+    cfg.host_peer = host_peer_;
+    cfg.disconnect_timeout_s = config_.disconnect_timeout_s;
     cfg.player_peers.fill(kInvalidPeerId);
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         if (members_[i].occupied) {

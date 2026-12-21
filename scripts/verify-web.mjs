@@ -291,6 +291,13 @@ async function verifyF1MultiplayerTabs(browser, baseUrl) {
       page2.waitForFunction(lobbyPred, { timeout: 20000 }),
     ]);
 
+    // Verify live lobby stage sync from host -> guest.
+    await page1.selectOption('#mp-circuit', '1');
+    await page2.waitForFunction(
+      () => window.WopeNet && window.WopeNet.lastStatus && window.WopeNet.lastStatus.stageId === 1,
+      { timeout: 10000 },
+    );
+
     await page1.click('#mp-ready-btn');
     await page2.click('#mp-ready-btn');
     await page1.waitForFunction(
@@ -332,11 +339,24 @@ async function verifyF1MultiplayerTabs(browser, baseUrl) {
         throw new Error(`F1 MP ${label} bad status: ${JSON.stringify(st)}`);
       }
     }
+
+    // Verify host Rematch returns both peers cleanly to Lobby.
+    await page1.click('#mp-toggle');
+    await page1.click('#mp-rematch-btn');
+    const rematchPred = () =>
+      window.WopeNet &&
+      window.WopeNet.lastStatus &&
+      window.WopeNet.lastStatus.sessionState === 3;
+    await Promise.all([
+      page1.waitForFunction(rematchPred, { timeout: 15000 }),
+      page2.waitForFunction(rematchPred, { timeout: 15000 }),
+    ]);
+
     if (errors.length > 0) {
       throw new Error(errors.join('\n'));
     }
     console.log(
-      `[PASS] F1 Rollback Multiplayer 2-Tab (ticks=${st1.currentTick}/${st2.currentTick}, rb=${st1.rollbackCount}/${st2.rollbackCount})`,
+      `[PASS] F1 Rollback Multiplayer 2-Tab (ticks=${st1.currentTick}/${st2.currentTick}, rb=${st1.rollbackCount}/${st2.rollbackCount}, stageSync+rematch ok)`,
     );
   } finally {
     await context.close();

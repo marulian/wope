@@ -33,7 +33,9 @@
 #include "wope/ecs/world.hpp"
 
 #include "wope/math/math.hpp"
+#include "wope/math/spline2d.hpp"
 #include "wope/net/loopback_transport.hpp"
+#include "wope/net/online_controller.hpp"
 #include "wope/net/protocol.hpp"
 #include "wope/net/rollback_session.hpp"
 #include "wope/net/serializer.hpp"
@@ -49,4 +51,5 @@
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/render_types.hpp"
 #include "wope/renderer/renderer.hpp"
+#include "wope/renderer/ui.hpp"
 #include "wope/scene/scene.hpp"

@@ -14,10 +14,29 @@
   const DC_FRAME_MAGIC = 0xd0;
   const PING_MAGIC = 0xfe;
   const PONG_MAGIC = 0xff;
-  const ICE_SERVERS = [
+  const DEFAULT_ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
   ];
+  function getIceServers() {
+    if (typeof window !== 'undefined' && Array.isArray(window.WOPE_ICE_SERVERS) && window.WOPE_ICE_SERVERS.length > 0) {
+      return window.WOPE_ICE_SERVERS;
+    }
+    try {
+      if (typeof window !== 'undefined' && window.location && window.location.search) {
+        const raw = new URLSearchParams(window.location.search).get('ice');
+        if (raw) {
+          const parsed = JSON.parse(fromBase64Url(raw));
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        }
+      }
+    } catch {
+      // Fall back to default public STUN servers on malformed ?ice=.
+    }
+    return DEFAULT_ICE_SERVERS;
+  }
   const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
   function genPeerId() {
@@ -245,8 +264,16 @@
       this._pushCmd('READY', 0, this.roomCode, 0, Boolean(ready));
     },
 
+    selectStage(stageId) {
+      this._pushCmd('STAGE', 0, this.roomCode, stageId >>> 0, false);
+    },
+
     selectCircuit(circuitId) {
-      this._pushCmd('CIRCUIT', 0, this.roomCode, circuitId >>> 0, false);
+      this.selectStage(circuitId);
+    },
+
+    returnToLobby() {
+      this._pushCmd('REMATCH', 0, this.roomCode, 0, false);
     },
 
     startMatch() {
@@ -687,7 +714,7 @@
         }
       }
 
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const pc = new RTCPeerConnection({ iceServers: getIceServers() });
       const pending = { pc, dc: null, peerId: 0 };
       this._pendingP2P = pending;
       const dc = pc.createDataChannel('wope-game', { ordered: false, maxRetransmits: 0 });
@@ -774,7 +801,7 @@
       this.lastError = '';
       this._startPingLoop();
 
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const pc = new RTCPeerConnection({ iceServers: getIceServers() });
       this._peerConns.set(hostPeer, pc);
       let joinSent = false;
       pc.ondatachannel = (ev) => {
@@ -817,7 +844,7 @@
       if (existing) return existing;
       if (typeof RTCPeerConnection === 'undefined') return null;
 
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const pc = new RTCPeerConnection({ iceServers: getIceServers() });
       this._peerConns.set(id, pc);
 
       pc.onicecandidate = (ev) => {

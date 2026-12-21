@@ -16,7 +16,7 @@
 
 namespace wope::net {
 
-inline constexpr u8 kProtocolVersion = 1U;
+inline constexpr u8 kProtocolVersion = 2U;
 inline constexpr u32 kMaxRedundantInputs = 8U;
 
 enum class PacketType : u8 {
@@ -31,6 +31,7 @@ enum class PacketType : u8 {
     StartMatch = 15,
     Heartbeat = 16,
     LeaveRoom = 17,
+    ReturnToLobby = 18,
 };
 
 struct InputBundlePacket {
@@ -60,6 +61,8 @@ struct JoinAcceptPacket {
     std::array<PeerId, kMaxSupportedPlayers> roster_peers{};
     u8 occupied_mask{0U};
     u8 ready_mask{0U};
+    u32 stage_id{0U};
+    u32 mode_flags{0U};
 };
 
 struct JoinRejectPacket {
@@ -72,6 +75,8 @@ struct LobbyStatePacket {
     std::array<PeerId, kMaxSupportedPlayers> roster_peers{};
     u8 occupied_mask{0U};
     u8 ready_mask{0U};
+    u32 stage_id{0U};
+    u32 mode_flags{0U};
 };
 
 struct ReadyTogglePacket {
@@ -85,6 +90,8 @@ struct StartMatchPacket {
     u32 input_delay{2U};
     u32 max_rollback_frames{12U};
     std::array<PeerId, kMaxSupportedPlayers> player_peers{};
+    u32 stage_id{0U};
+    u32 mode_flags{0U};
 };
 
 struct HeartbeatPacket {
@@ -93,6 +100,11 @@ struct HeartbeatPacket {
 
 struct LeaveRoomPacket {
     u32 player_slot{0U};
+};
+
+struct ReturnToLobbyPacket {
+    u32 stage_id{0U};
+    u32 mode_flags{0U};
 };
 
 void encode_input_bundle(const InputBundlePacket& pkt, std::vector<u8>& out);
@@ -105,6 +117,7 @@ void encode_ready_toggle(const ReadyTogglePacket& pkt, std::vector<u8>& out);
 void encode_start_match(const StartMatchPacket& pkt, std::vector<u8>& out);
 void encode_heartbeat(const HeartbeatPacket& pkt, std::vector<u8>& out);
 void encode_leave_room(const LeaveRoomPacket& pkt, std::vector<u8>& out);
+void encode_return_to_lobby(const ReturnToLobbyPacket& pkt, std::vector<u8>& out);
 
 [[nodiscard]] PacketType peek_packet_type(std::span<const u8> payload) noexcept;
 [[nodiscard]] bool decode_input_bundle(std::span<const u8> payload,
@@ -120,5 +133,7 @@ void encode_leave_room(const LeaveRoomPacket& pkt, std::vector<u8>& out);
 [[nodiscard]] bool decode_start_match(std::span<const u8> payload, StartMatchPacket& out) noexcept;
 [[nodiscard]] bool decode_heartbeat(std::span<const u8> payload, HeartbeatPacket& out) noexcept;
 [[nodiscard]] bool decode_leave_room(std::span<const u8> payload, LeaveRoomPacket& out) noexcept;
+[[nodiscard]] bool decode_return_to_lobby(std::span<const u8> payload,
+                                          ReturnToLobbyPacket& out) noexcept;
 
 }  // namespace wope::net
