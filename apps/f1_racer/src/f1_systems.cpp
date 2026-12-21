@@ -385,6 +385,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         wope::Vec2 pos{};
         wope::f32 spline_s{0.0F};
         wope::f32 signed_offset{0.0F};
+        wope::f32 forward_speed{0.0F};
     };
 
     std::array<OtherCar, kCarCount> cars{};
@@ -395,6 +396,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             continue;
         }
         const auto& tf = registry.get<wope::components::TransformComponent>(e);
+        const auto& p_comp = registry.get<CarPhysicsComponent>(e);
         const wope::Vec2 p{tf.position.x, tf.position.y};
         const TrackQueryResult q = track_->sample_at(p);
         cars[car_count++] = OtherCar{
@@ -402,8 +404,31 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             .pos = p,
             .spline_s = q.spline_s,
             .signed_offset = q.signed_offset,
+            .forward_speed = p_comp.forward_speed,
         };
     }
+
+    auto wrap_ds = [&](wope::f32 ds) noexcept -> wope::f32 {
+        if (ds < -track_->total_length * 0.5F) {
+            return ds + track_->total_length;
+        }
+        if (ds > track_->total_length * 0.5F) {
+            return ds - track_->total_length;
+        }
+        return ds;
+    };
+
+    // Maximum cornering speed derived from CarPhysicsSystem yaw rate (2.95 rad/s) and lateral grip.
+    auto max_corner_speed = [](wope::f32 abs_curv, wope::f32 pace) noexcept -> wope::f32 {
+        if (abs_curv < 0.0022F) {
+            return 215.0F;
+        }
+        // Physical steering-limited speed: v ≈ ω_eff / κ; blend slightly tighter on hairpins.
+        const wope::f32 grip_limit = 2.68F / abs_curv;
+        const wope::f32 lat_limit = 18.2F / std::sqrt(abs_curv);
+        const wope::f32 raw = std::min(grip_limit, lat_limit);
+        return std::clamp(raw * std::clamp(pace, 0.85F, 1.04F), 64.0F, 215.0F);
+    };
 
     for (auto entity : ordered) {
         if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
@@ -449,59 +474,142 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             continue;
         }
 
-        // Look ahead along the racing spline proportional to speed.
-        const wope::f32 look_dist = std::clamp(30.0F + speed * 0.24F, 32.0F, 68.0F);
+        // Tighter, speed-adaptive lookahead for crisp turn-in and apex clipping.
+        const wope::f32 look_dist = std::clamp(24.0F + speed * 0.17F, 24.0F, 52.0F);
         const SplineSample look = track_->sample_at_distance(q.spline_s + look_dist);
 
-        // Scan upcoming curvature for safe corner braking speed.
-        wope::f32 max_curv = std::abs(track_->sample_at_distance(q.spline_s + 18.0F).curvature);
-        const std::array<wope::f32, 5> probe_dists = {45.0F, 70.0F, 95.0F, 120.0F, 145.0F};
-        wope::f32 apex_curv = 0.0F;
-        for (wope::usize pi = 0U; pi < probe_dists.size(); ++pi) {
-            const wope::f32 c = track_->sample_at_distance(q.spline_s + probe_dists[pi]).curvature;
-            if (std::abs(c) > max_curv) {
-                max_curv = std::abs(c);
+        // Sample curvature profile ahead for kinematic braking distance & outside-in-outside line.
+        const wope::f32 near_curv =
+            track_->sample_at_distance(q.spline_s + 14.0F).curvature * 0.5F +
+            track_->sample_at_distance(q.spline_s + 26.0F).curvature * 0.5F;
+        const wope::f32 mid_curv =
+            track_->sample_at_distance(q.spline_s + 44.0F).curvature * 0.5F +
+            track_->sample_at_distance(q.spline_s + 64.0F).curvature * 0.5F;
+        const wope::f32 far_curv =
+            track_->sample_at_distance(q.spline_s + 86.0F).curvature * 0.5F +
+            track_->sample_at_distance(q.spline_s + 114.0F).curvature * 0.5F;
+
+        const wope::f32 effective_pace = ai.pace * ai.lap_pace_variance;
+        const std::array<wope::f32, 9> probe_dists = {
+            8.0F, 20.0F, 34.0F, 50.0F, 68.0F, 88.0F, 110.0F, 134.0F, 160.0F};
+        // Braking capability in physics is 250 px/s² plus drag; use 225 px/s² for late trail-braking.
+        constexpr wope::f32 kBrakeDecel = 225.0F;
+        wope::f32 immediate_curv = std::abs(track_->sample_at_distance(q.spline_s + 10.0F).curvature);
+        wope::f32 target_speed = 185.0F + (phys.ers_energy > 0.14F ? 28.0F : 0.0F) +
+                                 phys.slipstream_factor * 14.0F;
+        target_speed *= std::clamp(effective_pace, 0.88F, 1.04F);
+
+        for (const wope::f32 dist : probe_dists) {
+            const wope::f32 c = std::abs(track_->sample_at_distance(q.spline_s + dist).curvature);
+            if (dist <= 34.0F && c > immediate_curv) {
+                immediate_curv = c;
             }
-            if (pi == 0U || pi == 1U) {
-                apex_curv += c * 0.5F;
+            const wope::f32 v_corner = max_corner_speed(c, effective_pace);
+            const wope::f32 brake_dist = std::max(0.0F, dist - 8.0F);
+            const wope::f32 v_allowed = std::sqrt(v_corner * v_corner + 2.0F * kBrakeDecel * brake_dist);
+            if (v_allowed < target_speed) {
+                target_speed = v_allowed;
             }
         }
 
-        // Compute lane offset: preferred line + apex bias + overtake avoidance.
-        wope::f32 desired_lane = ai.preferred_lane * track_->road_half_width * 0.42F;
-        const wope::f32 curv_sign = apex_curv > 0.002F ? 1.0F : (apex_curv < -0.002F ? -1.0F : 0.0F);
-        if (curv_sign != 0.0F) {
-            desired_lane = curv_sign * track_->road_half_width *
-                           std::clamp(std::abs(apex_curv) * 28.0F, 0.10F, 0.42F);
+        // Outside-In-Outside racing line: swing wide on entry, clip the inside apex kerb.
+        const wope::f32 lane_limit = std::max(4.0F, track_->road_half_width - 5.5F);
+        wope::f32 desired_lane = ai.preferred_lane * lane_limit * 0.28F;
+        const wope::f32 abs_near = std::abs(near_curv);
+        const wope::f32 abs_mid = std::abs(mid_curv);
+        const wope::f32 abs_far = std::abs(far_curv);
+        const wope::f32 apex_weight = std::max(abs_near, abs_mid);
+
+        if (apex_weight > 0.004F) {
+            // Approaching or inside a corner: bias hard toward the inside apex.
+            const wope::f32 ref_c = abs_mid > abs_near ? mid_curv : near_curv;
+            const wope::f32 sign = ref_c >= 0.0F ? 1.0F : -1.0F;
+            const wope::f32 apex_mag = std::clamp(apex_weight * 48.0F, 0.25F, 0.90F);
+            desired_lane = sign * lane_limit * apex_mag;
+        } else if (abs_far > 0.008F) {
+            // Straight heading into a corner: open the entry by drifting to the outside edge.
+            const wope::f32 sign = far_curv >= 0.0F ? -1.0F : 1.0F;
+            const wope::f32 entry_mag = std::clamp(abs_far * 34.0F, 0.25F, 0.78F);
+            desired_lane = sign * lane_limit * entry_mag;
         }
 
-        wope::f32 avoid_shift = 0.0F;
+        // Traffic awareness: slipstream tow while closing, then pick the cleanest passing side.
+        wope::f32 traffic_lane = 0.0F;
+        bool has_traffic_lane = false;
         wope::f32 nearest_ahead = 999.0F;
+        wope::f32 nearest_behind = 999.0F;
+        wope::f32 pursuer_offset = 0.0F;
+        bool towing = false;
         for (wope::usize oi = 0U; oi < car_count; ++oi) {
             const auto& other = cars[oi];
             if (other.entity == entity) {
                 continue;
             }
-            wope::f32 ds = other.spline_s - q.spline_s;
-            if (ds < -track_->total_length * 0.5F) {
-                ds += track_->total_length;
-            } else if (ds > track_->total_length * 0.5F) {
-                ds -= track_->total_length;
-            }
-            if (ds > 4.0F && ds < 40.0F && ds < nearest_ahead &&
-                std::abs(other.signed_offset - q.signed_offset) < 15.0F) {
+            const wope::f32 ds = wrap_ds(other.spline_s - q.spline_s);
+            const wope::f32 lat_gap = std::abs(other.signed_offset - q.signed_offset);
+
+            if (ds > 26.0F && ds < 68.0F && lat_gap < 15.0F && immediate_curv < 0.012F &&
+                other.forward_speed >= speed - 18.0F) {
+                // Draft behind the car ahead to gain slipstream speed.
+                if (ds < nearest_ahead) {
+                    nearest_ahead = ds;
+                    traffic_lane = other.signed_offset;
+                    has_traffic_lane = true;
+                    towing = true;
+                }
+            } else if (ds > 3.5F && ds <= 30.0F && ds < nearest_ahead && lat_gap < 16.5F) {
                 nearest_ahead = ds;
-                avoid_shift = other.signed_offset >= 0.0F ? -track_->road_half_width * 0.58F
-                                                          : track_->road_half_width * 0.58F;
+                towing = false;
+                // Evaluate clearance on both left and right sides of the car ahead.
+                const wope::f32 left_room = lane_limit + other.signed_offset;
+                const wope::f32 right_room = lane_limit - other.signed_offset;
+                bool left_blocked = false;
+                bool right_blocked = false;
+                for (wope::usize bj = 0U; bj < car_count; ++bj) {
+                    const auto& blocker = cars[bj];
+                    if (blocker.entity == entity || blocker.entity == other.entity) {
+                        continue;
+                    }
+                    const wope::f32 bds = wrap_ds(blocker.spline_s - q.spline_s);
+                    if (bds > -6.0F && bds < 32.0F) {
+                        if (blocker.signed_offset < other.signed_offset - 4.0F) {
+                            left_blocked = true;
+                        } else if (blocker.signed_offset > other.signed_offset + 4.0F) {
+                            right_blocked = true;
+                        }
+                    }
+                }
+
+                const wope::f32 inside_sign = mid_curv > 0.004F ? 1.0F : (mid_curv < -0.004F ? -1.0F : 0.0F);
+                const wope::f32 left_score =
+                    (left_blocked ? -50.0F : left_room) + (inside_sign < 0.0F ? 6.0F : 0.0F);
+                const wope::f32 right_score =
+                    (right_blocked ? -50.0F : right_room) + (inside_sign > 0.0F ? 6.0F : 0.0F);
+
+                if (right_score >= left_score) {
+                    traffic_lane = std::min(lane_limit, other.signed_offset + 17.5F);
+                } else {
+                    traffic_lane = std::max(-lane_limit, other.signed_offset - 17.5F);
+                }
+                has_traffic_lane = true;
+            } else if (ds < -6.0F && ds > -32.0F && -ds < nearest_behind &&
+                       immediate_curv < 0.008F && ai.aggression > 0.65F) {
+                nearest_behind = -ds;
+                pursuer_offset = other.signed_offset;
             }
-        }
-        if (avoid_shift != 0.0F) {
-            desired_lane = avoid_shift;
         }
 
-        const wope::f32 lane_limit = std::max(4.0F, track_->road_half_width - 10.0F);
+        if (has_traffic_lane) {
+            desired_lane = traffic_lane;
+        } else if (nearest_behind < 32.0F) {
+            // Subtle defensive move toward the inside/line of a close pursuer on straights.
+            desired_lane = std::clamp(desired_lane * 0.55F + pursuer_offset * 0.45F,
+                                      -lane_limit * 0.75F, lane_limit * 0.75F);
+        }
+
         desired_lane = std::clamp(desired_lane, -lane_limit, lane_limit);
-        ai.current_lane_offset += (desired_lane - ai.current_lane_offset) * std::min(1.0F, dt * 3.8F);
+        const wope::f32 lane_rate = has_traffic_lane ? (towing ? 6.0F : 8.5F) : 5.6F;
+        ai.current_lane_offset += (desired_lane - ai.current_lane_offset) * std::min(1.0F, dt * lane_rate);
 
         const wope::Vec2 target = look.pos + look.normal * ai.current_lane_offset;
         ai.lookahead_target = target;
@@ -510,30 +618,33 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::f32 target_angle = std::atan2(to_target.y, to_target.x);
         const wope::f32 angle_err = wrap_angle(target_angle - phys.heading);
 
-        const wope::f32 steer = std::clamp(angle_err * 2.65F, -1.0F, 1.0F);
-        input.steer = steer;
+        input.steer = std::clamp(angle_err * 3.45F, -1.0F, 1.0F);
 
-        // Safe target speed from upcoming curvature and driver pace.
-        const wope::f32 base_target = 185.0F / (1.0F + max_curv * 62.0F);
-        const wope::f32 turn_penalty = std::clamp(1.0F - std::abs(angle_err) * 0.32F, 0.55F, 1.0F);
-        const wope::f32 target_speed =
-            std::clamp(base_target * turn_penalty * ai.pace * ai.lap_pace_variance, 58.0F, 185.0F);
+        // Mild speed trim only for large heading corrections so corners stay fast.
+        const wope::f32 turn_penalty = std::clamp(1.0F - std::max(0.0F, std::abs(angle_err) - 0.12F) * 0.22F,
+                                                  0.72F, 1.0F);
+        target_speed = std::clamp(target_speed * turn_penalty, 62.0F, 215.0F);
 
-        if (phys.forward_speed > target_speed + 10.0F) {
+        if (phys.forward_speed > target_speed + 6.0F) {
             input.throttle = 0.0F;
-            input.brake = std::clamp((phys.forward_speed - target_speed) / 40.0F, 0.25F, 1.0F);
-        } else if (phys.forward_speed > target_speed + 2.0F) {
-            input.throttle = 0.25F;
+            input.brake = std::clamp((phys.forward_speed - target_speed) / 28.0F, 0.35F, 1.0F);
+        } else if (phys.forward_speed > target_speed + 1.0F) {
+            input.throttle = 0.35F;
             input.brake = 0.0F;
         } else {
-            input.throttle = std::abs(angle_err) > 0.85F ? 0.65F : 1.0F;
+            input.throttle = std::abs(angle_err) > 1.05F ? 0.72F : 1.0F;
             input.brake = 0.0F;
         }
 
-        // Deploy ERS cleanly on straights.
-        input.ers = (max_curv < 0.0055F && std::abs(angle_err) < 0.20F &&
-                     phys.ers_energy > 0.35F && input.throttle > 0.8F &&
-                     phys.surface == SurfaceType::Asphalt);
+        // Deploy ERS aggressively on corner exits, straights, and overtaking moves.
+        const bool straight_enough = immediate_curv < 0.0075F && std::abs(angle_err) < 0.24F;
+        const bool corner_exit_boost = immediate_curv < 0.0115F && speed < 172.0F &&
+                                       target_speed > speed + 14.0F && std::abs(angle_err) < 0.26F;
+        const bool overtaking_boost = (has_traffic_lane || phys.slipstream_factor > 0.05F) &&
+                                      immediate_curv < 0.010F && std::abs(angle_err) < 0.26F;
+        input.ers = (phys.surface == SurfaceType::Asphalt && input.throttle > 0.75F &&
+                     phys.ers_energy > 0.14F &&
+                     (straight_enough || corner_exit_boost || overtaking_boost));
     }
 }
 
