@@ -84,30 +84,43 @@ void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope
     return registry.get<RaceStateComponent>(state_e).suppress_side_effects;
 }
 
-[[nodiscard]] std::vector<entt::entity> collect_sorted_car_entities(entt::registry& registry) {
-    std::vector<entt::entity> entities{};
-    entities.reserve(kCarCount);
+struct SortedCarList {
+    std::array<entt::entity, kCarCount> data{};
+    wope::usize count{0U};
+
+    [[nodiscard]] const entt::entity* begin() const noexcept { return data.data(); }
+    [[nodiscard]] const entt::entity* end() const noexcept { return data.data() + count; }
+    [[nodiscard]] wope::usize size() const noexcept { return count; }
+};
+
+[[nodiscard]] SortedCarList collect_sorted_car_entities(entt::registry& registry) noexcept {
+    SortedCarList out{};
     auto view = registry.view<CarIdentityComponent>();
     for (auto e : view) {
-        entities.push_back(e);
+        if (out.count < kCarCount) {
+            out.data[out.count++] = e;
+        }
     }
-    std::sort(entities.begin(), entities.end(), [&](entt::entity a, entt::entity b) {
-        return registry.get<CarIdentityComponent>(a).car_index <
-               registry.get<CarIdentityComponent>(b).car_index;
-    });
-    return entities;
+    std::sort(out.data.begin(), out.data.begin() + static_cast<std::ptrdiff_t>(out.count),
+              [&](entt::entity a, entt::entity b) {
+                  return registry.get<CarIdentityComponent>(a).car_index <
+                         registry.get<CarIdentityComponent>(b).car_index;
+              });
+    return out;
 }
 
 }  // namespace
 
 wope::PlayerInputFrame encode_f1_input(const CarInputComponent& input) noexcept {
+    const wope::f32 thr = std::clamp(input.throttle, 0.0F, 1.0F);
+    const wope::f32 brk = std::clamp(input.brake, 0.0F, 1.0F);
     wope::PlayerInputFrame frame{};
     frame.move_x = wope::quantize_axis(input.steer);
-    frame.move_y = 0;
-    if (input.throttle > 0.05F) {
+    frame.move_y = wope::quantize_axis(thr - brk);
+    if (thr > 0.05F) {
         frame.buttons = static_cast<wope::u16>(frame.buttons | kInputBtnGas);
     }
-    if (input.brake > 0.05F) {
+    if (brk > 0.05F) {
         frame.buttons = static_cast<wope::u16>(frame.buttons | kInputBtnBrake);
     }
     if (input.ers) {
@@ -119,8 +132,22 @@ wope::PlayerInputFrame encode_f1_input(const CarInputComponent& input) noexcept 
 CarInputComponent decode_f1_input(const wope::PlayerInputFrame& frame) noexcept {
     CarInputComponent out{};
     out.steer = std::clamp(static_cast<wope::f32>(frame.move_x) / 127.0F, -1.0F, 1.0F);
-    out.throttle = frame.has_button(kInputBtnGas) ? 1.0F : 0.0F;
-    out.brake = frame.has_button(kInputBtnBrake) ? 1.0F : 0.0F;
+    const bool has_gas = frame.has_button(kInputBtnGas);
+    const bool has_brk = frame.has_button(kInputBtnBrake);
+    if (has_gas && has_brk) {
+        out.throttle = 1.0F;
+        out.brake = 1.0F;
+    } else if (has_gas) {
+        out.throttle = (frame.move_y > 0)
+                           ? std::clamp(static_cast<wope::f32>(frame.move_y) / 127.0F, 0.0F, 1.0F)
+                           : 1.0F;
+        out.brake = 0.0F;
+    } else if (has_brk) {
+        out.throttle = 0.0F;
+        out.brake = (frame.move_y < 0)
+                        ? std::clamp(static_cast<wope::f32>(-frame.move_y) / 127.0F, 0.0F, 1.0F)
+                        : 1.0F;
+    }
     out.ers = frame.has_button(kInputBtnErs);
     return out;
 }
@@ -360,21 +387,22 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         wope::f32 signed_offset{0.0F};
     };
 
-    std::vector<OtherCar> cars{};
-    cars.reserve(ordered.size());
+    std::array<OtherCar, kCarCount> cars{};
+    wope::usize car_count = 0U;
     for (auto e : ordered) {
-        if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent>(e)) {
+        if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent>(e) ||
+            car_count >= kCarCount) {
             continue;
         }
         const auto& tf = registry.get<wope::components::TransformComponent>(e);
         const wope::Vec2 p{tf.position.x, tf.position.y};
         const TrackQueryResult q = track_->sample_at(p);
-        cars.push_back(OtherCar{
+        cars[car_count++] = OtherCar{
             .entity = e,
             .pos = p,
             .spline_s = q.spline_s,
             .signed_offset = q.signed_offset,
-        });
+        };
     }
 
     for (auto entity : ordered) {
@@ -449,7 +477,8 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
 
         wope::f32 avoid_shift = 0.0F;
         wope::f32 nearest_ahead = 999.0F;
-        for (const auto& other : cars) {
+        for (wope::usize oi = 0U; oi < car_count; ++oi) {
+            const auto& other = cars[oi];
             if (other.entity == entity) {
                 continue;
             }
@@ -526,33 +555,35 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         bool is_player{false};
     };
 
-    std::vector<CarState> snapshot{};
-    snapshot.reserve(ordered.size());
+    std::array<CarState, kCarCount> snapshot{};
+    wope::usize snapshot_count = 0U;
     for (auto e : ordered) {
         if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent,
-                             CarIdentityComponent>(e)) {
+                             CarIdentityComponent>(e) ||
+            snapshot_count >= kCarCount) {
             continue;
         }
         const auto& tf = registry.get<wope::components::TransformComponent>(e);
         const auto& phys = registry.get<CarPhysicsComponent>(e);
         const auto& id = registry.get<CarIdentityComponent>(e);
-        snapshot.push_back(CarState{
+        snapshot[snapshot_count++] = CarState{
             .entity = e,
             .pos = {tf.position.x, tf.position.y},
             .fwd = wope::angle_to_vec2(phys.heading),
             .is_player = id.is_player,
-        });
+        };
     }
 
-    std::vector<entt::entity> entities{};
-    entities.reserve(ordered.size());
+    SortedCarList entities{};
 
     for (auto entity : ordered) {
         if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
                              CarInputComponent, CarPhysicsComponent>(entity)) {
             continue;
         }
-        entities.push_back(entity);
+        if (entities.count < kCarCount) {
+            entities.data[entities.count++] = entity;
+        }
         auto& tf = registry.get<wope::components::TransformComponent>(entity);
         const auto& id = registry.get<CarIdentityComponent>(entity);
         const auto& input = registry.get<CarInputComponent>(entity);
@@ -572,7 +603,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
 
         // Slipstream drafting check.
         wope::f32 slipstream = 0.0F;
-        for (const auto& other : snapshot) {
+        for (wope::usize si = 0U; si < snapshot_count; ++si) {
+            const auto& other = snapshot[si];
             if (other.entity == entity) {
                 continue;
             }
@@ -692,12 +724,12 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
     // Pairwise circle-circle car-to-car collision separation and elastic bounce (canonical order).
     for (wope::usize i = 0U; i < entities.size(); ++i) {
         for (wope::usize j = i + 1U; j < entities.size(); ++j) {
-            auto& tfa = registry.get<wope::components::TransformComponent>(entities[i]);
-            auto& tfb = registry.get<wope::components::TransformComponent>(entities[j]);
-            auto& pa = registry.get<CarPhysicsComponent>(entities[i]);
-            auto& pb = registry.get<CarPhysicsComponent>(entities[j]);
-            const auto& ida = registry.get<CarIdentityComponent>(entities[i]);
-            const auto& idb = registry.get<CarIdentityComponent>(entities[j]);
+            auto& tfa = registry.get<wope::components::TransformComponent>(entities.data[i]);
+            auto& tfb = registry.get<wope::components::TransformComponent>(entities.data[j]);
+            auto& pa = registry.get<CarPhysicsComponent>(entities.data[i]);
+            auto& pb = registry.get<CarPhysicsComponent>(entities.data[j]);
+            const auto& ida = registry.get<CarIdentityComponent>(entities.data[i]);
+            const auto& idb = registry.get<CarIdentityComponent>(entities.data[j]);
 
             const wope::Vec2 pa_pos{tfa.position.x, tfa.position.y};
             const wope::Vec2 pb_pos{tfb.position.x, tfb.position.y};

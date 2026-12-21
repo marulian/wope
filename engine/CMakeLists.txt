@@ -9,12 +9,15 @@ add_library(wope_engine STATIC
     src/ecs/systems/render_system.cpp
     src/ecs/systems/sprite_animation_system.cpp
     src/ecs/systems/transform_system.cpp
+    src/math/spline2d.cpp
     src/platform/window.cpp
     src/platform/input.cpp
     src/renderer/bitmap_font.cpp
     src/renderer/renderer.cpp
+    src/renderer/ui.cpp
     src/audio/audio_device.cpp
     src/net/loopback_transport.cpp
+    src/net/online_controller.cpp
     src/net/protocol.cpp
     src/net/rollback_session.cpp
     src/net/session_manager.cpp

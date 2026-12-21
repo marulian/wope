@@ -38,6 +38,33 @@ RollbackSession::RollbackSession(ISimulation& sim, INetworkTransport& transport,
     }
 }
 
+bool RollbackSession::is_peer_connected(u32 player_index) const noexcept {
+    if (player_index >= config_.player_count) {
+        return false;
+    }
+    return !peer_disconnected_[player_index];
+}
+
+void RollbackSession::mark_peer_disconnected(u32 player_index, u32& earliest_mispredicted) {
+    if (player_index >= config_.player_count || player_index == config_.local_player_index ||
+        peer_disconnected_[player_index]) {
+        return;
+    }
+    peer_disconnected_[player_index] = true;
+    stats_.disconnected_mask |= static_cast<u8>(1U << player_index);
+    if (config_.host_peer != kInvalidPeerId && config_.player_peers[player_index] == config_.host_peer) {
+        host_disconnected_ = true;
+    }
+
+    const u32 fill_end = stats_.current_tick + config_.input_delay;
+    for (u32 t = stats_.confirmed_tick; t <= fill_end; ++t) {
+        const auto& slot = input_history_[player_index][t % kInputRingSize];
+        if (!slot.confirmed || slot.tick != t) {
+            record_confirmed_input(player_index, t, PlayerInputFrame{}, earliest_mispredicted);
+        }
+    }
+}
+
 void RollbackSession::record_confirmed_input(u32 player_index, u32 tick,
                                              const PlayerInputFrame& frame,
                                              u32& earliest_mispredicted) {
@@ -74,8 +101,10 @@ PlayerInputFrame RollbackSession::get_or_predict_input(u32 player_index, u32 tic
     }
 
     const PlayerInputFrame predicted =
-        has_confirmed_any_[player_index] ? newest_confirmed_frame_[player_index]
-                                         : PlayerInputFrame{};
+        peer_disconnected_[player_index]
+            ? PlayerInputFrame{}
+            : (has_confirmed_any_[player_index] ? newest_confirmed_frame_[player_index]
+                                                : PlayerInputFrame{});
     slot.tick = tick;
     slot.confirmed = false;
     slot.predicted = true;
@@ -116,7 +145,8 @@ void RollbackSession::broadcast_local_inputs() {
     const PeerId local_peer = transport_.local_peer_id();
     for (u32 p = 0U; p < config_.player_count; ++p) {
         const PeerId target_peer = config_.player_peers[p];
-        if (p != lp && target_peer != kInvalidPeerId && target_peer != local_peer) {
+        if (p != lp && !peer_disconnected_[p] && target_peer != kInvalidPeerId &&
+            target_peer != local_peer) {
             (void)transport_.send_unreliable(target_peer, tx_scratch_);
         }
     }
@@ -162,8 +192,8 @@ void RollbackSession::advance_confirmed_ticks() {
                 const PeerId local_peer = transport_.local_peer_id();
                 for (u32 p = 0U; p < config_.player_count; ++p) {
                     const PeerId target_peer = config_.player_peers[p];
-                    if (p != config_.local_player_index && target_peer != kInvalidPeerId &&
-                        target_peer != local_peer) {
+                    if (p != config_.local_player_index && !peer_disconnected_[p] &&
+                        target_peer != kInvalidPeerId && target_peer != local_peer) {
                         (void)transport_.send_unreliable(target_peer, tx_scratch_);
                     }
                 }
@@ -174,7 +204,15 @@ void RollbackSession::advance_confirmed_ticks() {
     }
 }
 
-void RollbackSession::poll_network() {
+void RollbackSession::poll_network(f32 dt) {
+    if (dt > 0.0F) {
+        for (u32 p = 0U; p < config_.player_count; ++p) {
+            if (p != config_.local_player_index && !peer_disconnected_[p]) {
+                peer_silence_s_[p] += dt;
+            }
+        }
+    }
+
     rx_scratch_.clear();
     transport_.poll_packets(rx_scratch_);
 
@@ -188,13 +226,15 @@ void RollbackSession::poll_network() {
                 continue;
             }
             if (bundle.player_index >= config_.player_count ||
-                bundle.player_index == config_.local_player_index) {
+                bundle.player_index == config_.local_player_index ||
+                peer_disconnected_[bundle.player_index]) {
                 continue;
             }
             const PeerId expected_peer = config_.player_peers[bundle.player_index];
             if (expected_peer != kInvalidPeerId && net_pkt.from_peer != expected_peer) {
                 continue;
             }
+            peer_silence_s_[bundle.player_index] = 0.0F;
             for (u8 i = 0U; i < bundle.count; ++i) {
                 if (bundle.newest_tick < i) {
                     break;
@@ -206,8 +246,51 @@ void RollbackSession::poll_network() {
         } else if (type == PacketType::Checksum) {
             ChecksumPacket cp{};
             if (decode_checksum(net_pkt.payload, cp)) {
+                for (u32 p = 0U; p < config_.player_count; ++p) {
+                    if (p != config_.local_player_index &&
+                        config_.player_peers[p] == net_pkt.from_peer) {
+                        peer_silence_s_[p] = 0.0F;
+                        break;
+                    }
+                }
                 remote_checksums_[cp.tick].push_back(cp.state_hash);
                 check_desync_for_tick(cp.tick);
+            }
+        } else if (type == PacketType::Heartbeat) {
+            HeartbeatPacket hb{};
+            if (decode_heartbeat(net_pkt.payload, hb)) {
+                for (u32 p = 0U; p < config_.player_count; ++p) {
+                    if (p != config_.local_player_index &&
+                        config_.player_peers[p] == net_pkt.from_peer) {
+                        peer_silence_s_[p] = 0.0F;
+                        break;
+                    }
+                }
+            }
+        } else if (type == PacketType::LeaveRoom) {
+            LeaveRoomPacket lv{};
+            if (decode_leave_room(net_pkt.payload, lv) &&
+                lv.player_slot < config_.player_count &&
+                lv.player_slot != config_.local_player_index &&
+                config_.player_peers[lv.player_slot] == net_pkt.from_peer) {
+                mark_peer_disconnected(lv.player_slot, earliest_mispredicted);
+            }
+        } else if (type == PacketType::ReturnToLobby) {
+            ReturnToLobbyPacket rtl{};
+            if (decode_return_to_lobby(net_pkt.payload, rtl) &&
+                (config_.host_peer == kInvalidPeerId || net_pkt.from_peer == config_.host_peer)) {
+                return_to_lobby_received_ = true;
+                return_stage_id_ = rtl.stage_id;
+                return_mode_flags_ = rtl.mode_flags;
+            }
+        }
+    }
+
+    if (config_.disconnect_timeout_s > 0.0F) {
+        for (u32 p = 0U; p < config_.player_count; ++p) {
+            if (p != config_.local_player_index && !peer_disconnected_[p] &&
+                peer_silence_s_[p] >= config_.disconnect_timeout_s) {
+                mark_peer_disconnected(p, earliest_mispredicted);
             }
         }
     }
@@ -224,8 +307,11 @@ void RollbackSession::poll_network() {
                 for (u32 p = 0U; p < config_.player_count; ++p) {
                     tick_inputs[p] = get_or_predict_input(p, t);
                 }
-                sim_.advance_tick(
-                    t, std::span<const PlayerInputFrame>(tick_inputs.data(), config_.player_count));
+                sim_.advance_tick_with_context(
+                    TickContext{.tick = t,
+                                .is_resimulating = true,
+                                .disconnected_mask = stats_.disconnected_mask},
+                    std::span<const PlayerInputFrame>(tick_inputs.data(), config_.player_count));
                 ++stats_.resimulated_ticks;
             }
         }
@@ -233,11 +319,11 @@ void RollbackSession::poll_network() {
 
     advance_confirmed_ticks();
 
-    // Estimate frame advantage relative to slowest remote peer.
+    // Estimate frame advantage relative to slowest connected remote peer.
     u32 min_remote_tick = stats_.current_tick;
     bool has_remote = false;
     for (u32 p = 0U; p < config_.player_count; ++p) {
-        if (p == config_.local_player_index) {
+        if (p == config_.local_player_index || peer_disconnected_[p]) {
             continue;
         }
         const u32 remote_tick = has_confirmed_any_[p] ? newest_confirmed_tick_[p] : 0U;
@@ -251,8 +337,18 @@ void RollbackSession::poll_network() {
                                         : 0;
 }
 
-bool RollbackSession::advance_frame(const PlayerInputFrame& local_input) {
-    poll_network();
+bool RollbackSession::advance_frame(const PlayerInputFrame& local_input, f32 dt) {
+    poll_network(dt);
+
+    const u32 target_tick = stats_.current_tick + config_.input_delay;
+    u32 unused_mispredict = stats_.current_tick;
+    for (u32 p = 0U; p < config_.player_count; ++p) {
+        if (peer_disconnected_[p]) {
+            record_confirmed_input(p, stats_.current_tick, PlayerInputFrame{}, unused_mispredict);
+            record_confirmed_input(p, target_tick, PlayerInputFrame{}, unused_mispredict);
+        }
+    }
+    advance_confirmed_ticks();
 
     if ((stats_.current_tick - stats_.confirmed_tick) >= config_.max_rollback_frames) {
         broadcast_local_inputs();
@@ -260,8 +356,6 @@ bool RollbackSession::advance_frame(const PlayerInputFrame& local_input) {
         return false;
     }
 
-    const u32 target_tick = stats_.current_tick + config_.input_delay;
-    u32 unused_mispredict = stats_.current_tick;
     record_confirmed_input(config_.local_player_index, target_tick, local_input,
                            unused_mispredict);
     broadcast_local_inputs();
@@ -273,8 +367,11 @@ bool RollbackSession::advance_frame(const PlayerInputFrame& local_input) {
         tick_inputs[p] = get_or_predict_input(p, stats_.current_tick);
     }
 
-    sim_.advance_tick(stats_.current_tick,
-                      std::span<const PlayerInputFrame>(tick_inputs.data(), config_.player_count));
+    sim_.advance_tick_with_context(
+        TickContext{.tick = stats_.current_tick,
+                    .is_resimulating = false,
+                    .disconnected_mask = stats_.disconnected_mask},
+        std::span<const PlayerInputFrame>(tick_inputs.data(), config_.player_count));
     ++stats_.current_tick;
 
     advance_confirmed_ticks();

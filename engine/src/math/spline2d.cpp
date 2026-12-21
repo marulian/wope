@@ -1,0 +1,158 @@
+#include "wope/math/spline2d.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace wope {
+
+namespace {
+
+[[nodiscard]] Vec2 eval_catmull_rom(const Vec2& p0, const Vec2& p1, const Vec2& p2, const Vec2& p3,
+                                    f32 t) noexcept {
+    const f32 t2 = t * t;
+    const f32 t3 = t2 * t;
+    const f32 x = 0.5F * ((2.0F * p1.x) + (-p0.x + p2.x) * t +
+                          (2.0F * p0.x - 5.0F * p1.x + 4.0F * p2.x - p3.x) * t2 +
+                          (-p0.x + 3.0F * p1.x - 3.0F * p2.x + p3.x) * t3);
+    const f32 y = 0.5F * ((2.0F * p1.y) + (-p0.y + p2.y) * t +
+                          (2.0F * p0.y - 5.0F * p1.y + 4.0F * p2.y - p3.y) * t2 +
+                          (-p0.y + 3.0F * p1.y - 3.0F * p2.y + p3.y) * t3);
+    return Vec2{x, y};
+}
+
+}  // namespace
+
+ClosedSpline2D ClosedSpline2D::from_catmull_rom(std::span<const Vec2> control_points,
+                                                u32 sample_count) {
+    ClosedSpline2D result{};
+    const usize m = control_points.size();
+    if (m < 3U || sample_count < 3U) {
+        return result;
+    }
+
+    constexpr usize kDensePerSeg = 64U;
+    std::vector<Vec2> dense{};
+    dense.reserve(m * kDensePerSeg);
+
+    for (usize i = 0U; i < m; ++i) {
+        const Vec2& p0 = control_points[(i + m - 1U) % m];
+        const Vec2& p1 = control_points[i];
+        const Vec2& p2 = control_points[(i + 1U) % m];
+        const Vec2& p3 = control_points[(i + 2U) % m];
+        for (usize step = 0U; step < kDensePerSeg; ++step) {
+            const f32 t = static_cast<f32>(step) / static_cast<f32>(kDensePerSeg);
+            dense.push_back(eval_catmull_rom(p0, p1, p2, p3, t));
+        }
+    }
+
+    std::vector<f32> cum_len(dense.size() + 1U, 0.0F);
+    for (usize i = 0U; i < dense.size(); ++i) {
+        const Vec2& a = dense[i];
+        const Vec2& b = dense[(i + 1U) % dense.size()];
+        cum_len[i + 1U] = cum_len[i] + distance(a, b);
+    }
+    const f32 total_len = cum_len.back();
+
+    result.samples_.resize(sample_count);
+    usize cursor = 0U;
+    for (u32 i = 0U; i < sample_count; ++i) {
+        const f32 target_s =
+            (static_cast<f32>(i) / static_cast<f32>(sample_count)) * total_len;
+        while (cursor + 1U < dense.size() && cum_len[cursor + 1U] < target_s) {
+            ++cursor;
+        }
+        const f32 seg_start = cum_len[cursor];
+        const f32 seg_end = cum_len[cursor + 1U];
+        const f32 seg_span = std::max(0.0001F, seg_end - seg_start);
+        const f32 local_t = std::clamp((target_s - seg_start) / seg_span, 0.0F, 1.0F);
+        result.samples_[i].pos = lerp(dense[cursor], dense[(cursor + 1U) % dense.size()], local_t);
+    }
+
+    result.recompute_derivatives();
+    return result;
+}
+
+void ClosedSpline2D::recompute_derivatives() noexcept {
+    const usize n = samples_.size();
+    if (n < 3U) {
+        total_length_ = 0.0F;
+        return;
+    }
+
+    f32 accum = 0.0F;
+    samples_[0].arc_s = 0.0F;
+    for (usize i = 1U; i < n; ++i) {
+        accum += distance(samples_[i - 1U].pos, samples_[i].pos);
+        samples_[i].arc_s = accum;
+    }
+    const f32 total_len = accum + distance(samples_[n - 1U].pos, samples_[0].pos);
+    const f32 seg_len = std::max(0.001F, total_len / static_cast<f32>(n));
+
+    for (usize i = 0U; i < n; ++i) {
+        const usize prev_i = (i + n - 1U) % n;
+        const usize next_i = (i + 1U) % n;
+        const Vec2 d = samples_[next_i].pos - samples_[prev_i].pos;
+        const Vec2 t = normalized(d);
+        samples_[i].tangent = length_sq(t) > 0.0F ? t : Vec2{1.0F, 0.0F};
+        samples_[i].normal = Vec2{-samples_[i].tangent.y, samples_[i].tangent.x};
+    }
+
+    for (usize i = 0U; i < n; ++i) {
+        const usize back_i = (i + n - 2U) % n;
+        const usize fwd_i = (i + 2U) % n;
+        const Vec2 dt = samples_[fwd_i].tangent - samples_[back_i].tangent;
+        const f32 ds = seg_len * 4.0F;
+        samples_[i].curvature = dot(dt, samples_[i].normal) / ds;
+    }
+
+    total_length_ = total_len;
+}
+
+void ClosedSpline2D::rotate_start_index(usize new_start) {
+    if (samples_.empty()) {
+        return;
+    }
+    const usize idx = new_start % samples_.size();
+    if (idx == 0U) {
+        return;
+    }
+    std::rotate(samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(idx),
+                samples_.end());
+    recompute_derivatives();
+}
+
+SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
+    if (samples_.empty() || total_length_ <= 0.0F) {
+        return SplineSample2D{};
+    }
+
+    f32 wrapped = std::fmod(arc_s, total_length_);
+    if (wrapped < 0.0F) {
+        wrapped += total_length_;
+    }
+
+    const usize n = samples_.size();
+    usize idx = 0U;
+    while (idx + 1U < n && samples_[idx + 1U].arc_s <= wrapped) {
+        ++idx;
+    }
+    const usize next_idx = (idx + 1U) % n;
+    const SplineSample2D& a = samples_[idx];
+    const SplineSample2D& b = samples_[next_idx];
+    const f32 seg_end = (next_idx == 0U) ? total_length_ : b.arc_s;
+    const f32 span = std::max(0.0001F, seg_end - a.arc_s);
+    const f32 t = std::clamp((wrapped - a.arc_s) / span, 0.0F, 1.0F);
+
+    SplineSample2D out{};
+    out.pos = lerp(a.pos, b.pos, t);
+    out.tangent = normalized(lerp(a.tangent, b.tangent, t));
+    if (length_sq(out.tangent) <= 0.0F) {
+        out.tangent = a.tangent;
+    }
+    out.normal = Vec2{-out.tangent.y, out.tangent.x};
+    out.arc_s = wrapped;
+    out.curvature = a.curvature + (b.curvature - a.curvature) * t;
+    return out;
+}
+
+}  // namespace wope

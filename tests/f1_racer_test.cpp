@@ -456,19 +456,23 @@ int test_finish_remaining_ai_helper() {
 }
 
 int test_input_frame_roundtrip() {
-    const std::array<f1_racer::CarInputComponent, 5> cases = {{
+    const std::array<f1_racer::CarInputComponent, 7> cases = {{
         {.throttle = 0.0F, .brake = 0.0F, .steer = 0.0F, .ers = false},
         {.throttle = 1.0F, .brake = 0.0F, .steer = -1.0F, .ers = true},
         {.throttle = 0.0F, .brake = 1.0F, .steer = 1.0F, .ers = false},
         {.throttle = 1.0F, .brake = 1.0F, .steer = 0.5F, .ers = true},
         {.throttle = 1.0F, .brake = 0.0F, .steer = -0.35F, .ers = false},
+        {.throttle = 0.55F, .brake = 0.0F, .steer = 0.25F, .ers = false},
+        {.throttle = 0.0F, .brake = 0.40F, .steer = -0.25F, .ers = false},
     }};
 
     for (const auto& src : cases) {
         const wope::PlayerInputFrame wire = f1_racer::encode_f1_input(src);
         const f1_racer::CarInputComponent dst = f1_racer::decode_f1_input(wire);
-        if (dst.throttle != src.throttle || dst.brake != src.brake || dst.ers != src.ers) {
-            std::fprintf(stderr, "Input roundtrip mismatch: throttle/brake/ers\n");
+        if (std::abs(dst.throttle - src.throttle) > 0.02F ||
+            std::abs(dst.brake - src.brake) > 0.02F || dst.ers != src.ers) {
+            std::fprintf(stderr, "Input roundtrip mismatch: throttle=%.3f/%.3f brake=%.3f/%.3f\n",
+                         src.throttle, dst.throttle, src.brake, dst.brake);
             return 70;
         }
         if (std::abs(dst.steer - src.steer) > 0.02F) {
@@ -841,11 +845,15 @@ int test_web_transport_native() {
     const auto c_start = WebTransport::parse_command_line("START|42|0|WXYZ|0|0");
     const auto c_leave = WebTransport::parse_command_line("LEAVE|99|0||0|0");
     const auto c_circ = WebTransport::parse_command_line("CIRCUIT|42|0|WXYZ|2|0");
+    const auto c_stage = WebTransport::parse_command_line("STAGE|42|0|WXYZ|1|0");
+    const auto c_rematch = WebTransport::parse_command_line("REMATCH|42|0|WXYZ|0|0");
     const auto c_bad = WebTransport::parse_command_line("NOPE|1|2|3|4|5");
     if (c_ready.type != WebNetCommandType::SetReady || !c_ready.arg_bool ||
         c_start.type != WebNetCommandType::StartMatch ||
         c_leave.type != WebNetCommandType::LeaveRoom ||
-        c_circ.type != WebNetCommandType::SelectCircuit || c_circ.arg_u32 != 2U ||
+        c_circ.type != WebNetCommandType::SelectStage || c_circ.arg_u32 != 2U ||
+        c_stage.type != WebNetCommandType::SelectStage || c_stage.arg_u32 != 1U ||
+        c_rematch.type != WebNetCommandType::ReturnToLobby ||
         c_bad.type != WebNetCommandType::None) {
         return 102;
     }
@@ -889,6 +897,64 @@ int test_web_transport_native() {
     return 0;
 }
 
+int test_multiplayer_disconnect_ai_takeover() {
+    const auto track = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    wope::ecs::World world{};
+    wope::EventBus events{};
+    auto& reg = world.registry();
+
+    const auto state_e = world.create_entity();
+    auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+    state.circuit_id = f1_racer::CircuitId::Monza;
+    state.phase = f1_racer::RacePhase::Racing;
+    state.is_multiplayer = true;
+    state.human_count = 2U;
+    state.local_car_index = 0U;
+    state.rng = wope::DeterministicRng{0x22334455ULL};
+
+    std::array<entt::entity, f1_racer::kCarCount> cars{};
+    spawn_mp_cars(world, track, state, 2U, 0U, cars);
+
+    f1_racer::F1Simulation sim{reg, events};
+    sim.reset(
+        f1_racer::F1SimConfig{
+            .circuit_id = f1_racer::CircuitId::Monza,
+            .match_seed = 0x22334400ULL,
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .total_laps = f1_racer::kTotalLaps,
+        },
+        &track, state_e, cars);
+
+    wope::net::WebTransport tp{10U};
+    wope::net::RollbackConfig rcfg{};
+    rcfg.player_count = 2U;
+    rcfg.local_player_index = 0U;
+    rcfg.player_peers = {10U, 20U};
+    rcfg.host_peer = 10U;
+    rcfg.disconnect_timeout_s = 5.0F;
+    wope::net::RollbackSession rb{sim, tp, rcfg};
+
+    std::vector<wope::u8> lv_wire{};
+    wope::net::encode_leave_room(wope::net::LeaveRoomPacket{.player_slot = 1U}, lv_wire);
+    tp.inject_incoming_packet(20U, lv_wire);
+
+    for (wope::u32 i = 0U; i < 20U; ++i) {
+        (void)rb.advance_frame(make_test_driver_input(0U, i), 1.0F / 60.0F);
+    }
+    if (rb.stats().current_tick != 20U || rb.stats().stall_frames != 0U) {
+        return 107;
+    }
+    if ((rb.stats().disconnected_mask & 2U) == 0U) {
+        return 108;
+    }
+    if (!reg.get<f1_racer::AIControllerComponent>(cars[1]).autopilot_enabled) {
+        return 109;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -920,6 +986,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_web_transport_native(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_multiplayer_disconnect_ai_takeover(); rc != 0) {
         return rc;
     }
     return 0;

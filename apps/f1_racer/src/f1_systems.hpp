@@ -63,6 +63,7 @@ public:
     RaceTimingSystem(const TrackData* track, wope::EventBus& events, entt::entity state_entity);
 
     void set_track(const TrackData* track) noexcept { track_ = track; }
+    void set_state_entity(entt::entity state_entity) noexcept { state_entity_ = state_entity; }
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:

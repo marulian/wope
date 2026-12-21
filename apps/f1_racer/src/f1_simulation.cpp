@@ -12,14 +12,25 @@
 namespace f1_racer {
 
 F1Simulation::F1Simulation(entt::registry& registry, wope::EventBus& events)
-    : registry_(registry), events_(events) {}
+    : registry_(registry),
+      events_(events),
+      phys_sys_(nullptr, events_),
+      timing_sys_(nullptr, events_, entt::null) {}
+
+void F1Simulation::set_track(const TrackData* track) noexcept {
+    track_ = track;
+    ai_sys_.set_track(track_);
+    phys_sys_.set_track(track_);
+    timing_sys_.set_track(track_);
+}
 
 void F1Simulation::reset(const F1SimConfig& cfg, const TrackData* track, entt::entity state_entity,
                          const std::array<entt::entity, kCarCount>& car_entities) {
     config_ = cfg;
-    track_ = track;
     state_entity_ = state_entity;
     car_entities_ = car_entities;
+    timing_sys_.set_state_entity(state_entity_);
+    set_track(track);
     highest_tick_ = 0U;
     logged_laps_.fill(0U);
     logged_final_ = false;
@@ -65,12 +76,18 @@ void F1Simulation::flush_pending_logs(const RaceStateComponent& state) {
 }
 
 void F1Simulation::advance_tick(wope::u32 tick, std::span<const wope::PlayerInputFrame> inputs) {
+    advance_tick_with_context(wope::net::TickContext{.tick = tick}, inputs);
+}
+
+void F1Simulation::advance_tick_with_context(const wope::net::TickContext& ctx,
+                                             std::span<const wope::PlayerInputFrame> inputs) {
     if (track_ == nullptr || state_entity_ == entt::null || !registry_.valid(state_entity_)) {
         return;
     }
 
+    const wope::u32 tick = ctx.tick;
     auto& state = registry_.get<RaceStateComponent>(state_entity_);
-    const bool is_resim = (tick < highest_tick_);
+    const bool is_resim = ctx.is_resimulating || (tick < highest_tick_);
     state.suppress_side_effects = is_resim;
     if (!is_resim) {
         highest_tick_ = tick + 1U;
@@ -107,7 +124,7 @@ void F1Simulation::advance_tick(wope::u32 tick, std::span<const wope::PlayerInpu
         return;
     }
 
-    // Apply human player inputs for slots [0..human_count-1].
+    // Apply human player inputs for slots [0..human_count-1], switching dropped peers to AI.
     const wope::u32 human_limit = std::min<wope::u32>(state.human_count, kCarCount);
     for (wope::u32 i = 0U; i < kCarCount; ++i) {
         const entt::entity e = car_entities_[i];
@@ -123,6 +140,10 @@ void F1Simulation::advance_tick(wope::u32 tick, std::span<const wope::PlayerInpu
         if (timing.finished && id.is_human) {
             ai.autopilot_enabled = true;
         }
+        if (state.is_multiplayer && i < human_limit &&
+            (ctx.disconnected_mask & static_cast<wope::u8>(1U << i)) != 0U) {
+            ai.autopilot_enabled = true;
+        }
 
         if (id.is_human && !ai.autopilot_enabled) {
             const wope::u32 input_slot = state.is_multiplayer ? i : 0U;
@@ -134,13 +155,9 @@ void F1Simulation::advance_tick(wope::u32 tick, std::span<const wope::PlayerInpu
         }
     }
 
-    AIRacerSystem ai_sys{track_};
-    CarPhysicsSystem phys_sys{track_, events_};
-    RaceTimingSystem timing_sys{track_, events_, state_entity_};
-
-    ai_sys.update(registry_, kFixedDt);
-    phys_sys.update(registry_, kFixedDt);
-    timing_sys.update(registry_, kFixedDt);
+    ai_sys_.update(registry_, kFixedDt);
+    phys_sys_.update(registry_, kFixedDt);
+    timing_sys_.update(registry_, kFixedDt);
 
     if (!is_resim && state.is_multiplayer) {
         flush_pending_logs(state);

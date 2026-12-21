@@ -65,6 +65,11 @@ using Glyph3x5 = std::array<u8, 5>;
         case '%': return {0b101, 0b001, 0b010, 0b100, 0b101};
         case '(': return {0b001, 0b010, 0b010, 0b010, 0b001};
         case ')': return {0b100, 0b010, 0b010, 0b010, 0b100};
+        case ',': return {0b000, 0b000, 0b000, 0b010, 0b100};
+        case '_': return {0b000, 0b000, 0b000, 0b000, 0b111};
+        case '#': return {0b101, 0b111, 0b101, 0b111, 0b101};
+        case '=': return {0b000, 0b111, 0b000, 0b111, 0b000};
+        case '*': return {0b101, 0b010, 0b111, 0b010, 0b101};
         case ' ':
         default:  return {0b000, 0b000, 0b000, 0b000, 0b000};
     }

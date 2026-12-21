@@ -123,8 +123,10 @@ WebNetCommand WebTransport::parse_command_line(std::string_view line) {
         cmd.type = WebNetCommandType::StartMatch;
     } else if (f[0] == "LEAVE") {
         cmd.type = WebNetCommandType::LeaveRoom;
-    } else if (f[0] == "CIRCUIT") {
-        cmd.type = WebNetCommandType::SelectCircuit;
+    } else if (f[0] == "STAGE" || f[0] == "CIRCUIT") {
+        cmd.type = WebNetCommandType::SelectStage;
+    } else if (f[0] == "REMATCH" || f[0] == "LOBBY") {
+        cmd.type = WebNetCommandType::ReturnToLobby;
     } else {
         return cmd;
     }
