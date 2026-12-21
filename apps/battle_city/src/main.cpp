@@ -454,15 +454,12 @@ private:
         char score_buf[32]{};
         std::snprintf(score_buf, sizeof(score_buf), "%uP %06u", state.active_player_count,
                       state.score);
-        battle_city::draw_pixel_text(renderer(), {16.0F, 5.0F}, score_buf, battle_city::kNesWhite,
-                                     1.0F);
+        wope::draw_pixel_text(renderer(), {16.0F, 5.0F}, score_buf, battle_city::kNesWhite, 1);
 
         if (state.freeze_timer > 0.0F) {
-            battle_city::draw_pixel_text(renderer(), {154.0F, 5.0F}, "FREEZE",
-                                         battle_city::kNesCyan, 1.0F);
+            wope::draw_pixel_text(renderer(), {154.0F, 5.0F}, "FREEZE", battle_city::kNesCyan, 1);
         } else if (state.shovel_timer > 0.0F) {
-            battle_city::draw_pixel_text(renderer(), {154.0F, 5.0F}, "STEEL",
-                                         battle_city::kNesGold, 1.0F);
+            wope::draw_pixel_text(renderer(), {154.0F, 5.0F}, "STEEL", battle_city::kNesGold, 1);
         }
 
         // Right sidebar (x = 230..254): Remaining enemy tank icons (2 cols x 10 rows).
@@ -479,67 +476,64 @@ private:
         // Active player count & total lives indicator.
         char p_label[8]{};
         std::snprintf(p_label, sizeof(p_label), "%uP", state.active_player_count);
-        battle_city::draw_pixel_text(renderer(), {232.0F, 136.0F}, p_label, battle_city::kNesBlack,
-                                     1.0F);
+        wope::draw_pixel_text(renderer(), {232.0F, 136.0F}, p_label, battle_city::kNesBlack, 1);
         renderer().draw_texture(hud_icons_tex_, wope::RectF{8.0F, 0.0F, 8.0F, 8.0F},
                                 wope::RectF{231.0F, 147.0F, 8.0F, 8.0F});
         char lives_buf[16]{};
         std::snprintf(lives_buf, sizeof(lives_buf), "%d", std::max(0, state.lives));
-        battle_city::draw_pixel_text(renderer(), {241.0F, 148.0F}, lives_buf, battle_city::kNesBlack,
-                                     1.0F);
+        wope::draw_pixel_text(renderer(), {241.0F, 148.0F}, lives_buf, battle_city::kNesBlack, 1);
 
         // Stage flag + number.
         renderer().draw_texture(hud_icons_tex_, wope::RectF{16.0F, 0.0F, 8.0F, 8.0F},
                                 wope::RectF{232.0F, 178.0F, 8.0F, 8.0F});
         char stage_buf[16]{};
         std::snprintf(stage_buf, sizeof(stage_buf), "%u", state.stage_index + 1U);
-        battle_city::draw_pixel_text(renderer(), {241.0F, 188.0F}, stage_buf, battle_city::kNesBlack,
-                                     1.0F);
+        wope::draw_pixel_text(renderer(), {241.0F, 188.0F}, stage_buf, battle_city::kNesBlack, 1);
     }
 
     void render_phase_overlay(const battle_city::BattleStateComponent& state) {
         if (state.phase == battle_city::GamePhase::StageIntro) {
-            renderer().draw_rect_filled({48.0F, 92.0F, 144.0F, 48.0F}, battle_city::kNesBorderGray);
-            renderer().draw_rect_outline({48.0F, 92.0F, 144.0F, 48.0F}, battle_city::kNesWhite);
+            wope::ui::draw_panel(renderer(), {48.0F, 92.0F, 144.0F, 48.0F},
+                                 battle_city::kNesBorderGray, battle_city::kNesWhite);
             char buf[24]{};
             std::snprintf(buf, sizeof(buf), "STAGE %u", state.stage_index + 1U);
-            battle_city::draw_pixel_text(renderer(), {84.0F, 102.0F}, buf, battle_city::kNesBlack,
-                                         1.0F);
-            battle_city::draw_pixel_text(renderer(), {64.0F, 120.0F}, stage_name_,
-                                         battle_city::kNesGoldLight, 1.0F);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 102.0F, buf, battle_city::kNesBlack,
+                                         1);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 120.0F, stage_name_,
+                                         battle_city::kNesGoldLight, 1);
         } else if (state.phase == battle_city::GamePhase::Paused) {
-            renderer().draw_rect_filled({74.0F, 106.0F, 92.0F, 26.0F}, battle_city::kNesBlack);
-            renderer().draw_rect_outline({74.0F, 106.0F, 92.0F, 26.0F}, battle_city::kNesWhite);
-            battle_city::draw_pixel_text(renderer(), {92.0F, 115.0F}, "PAUSED",
-                                         battle_city::kNesRed, 1.0F);
+            wope::ui::draw_panel(renderer(), {74.0F, 106.0F, 92.0F, 26.0F}, battle_city::kNesBlack,
+                                 battle_city::kNesWhite);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 116.0F, "PAUSED",
+                                         battle_city::kNesRed, 1);
         } else if (state.phase == battle_city::GamePhase::StageClear) {
-            renderer().draw_rect_filled({56.0F, 98.0F, 128.0F, 36.0F}, battle_city::kNesBlack);
-            renderer().draw_rect_outline({56.0F, 98.0F, 128.0F, 36.0F}, battle_city::kNesGold);
-            battle_city::draw_pixel_text(renderer(), {72.0F, 108.0F}, "STAGE CLEAR!",
-                                         battle_city::kNesGoldLight, 1.0F);
+            wope::ui::draw_panel(renderer(), {56.0F, 98.0F, 128.0F, 36.0F}, battle_city::kNesBlack,
+                                 battle_city::kNesGold);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 108.0F, "STAGE CLEAR!",
+                                         battle_city::kNesGoldLight, 1);
             char kills_buf[24]{};
             std::snprintf(kills_buf, sizeof(kills_buf), "KILLS: %u", state.stage_kills);
-            battle_city::draw_pixel_text(renderer(), {82.0F, 120.0F}, kills_buf,
-                                         battle_city::kNesWhite, 1.0F);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 120.0F, kills_buf,
+                                         battle_city::kNesWhite, 1);
         } else if (state.phase == battle_city::GamePhase::GameOver) {
             const wope::f32 y = state.game_over_y;
-            renderer().draw_rect_filled({64.0F, y - 6.0F, 112.0F, 36.0F}, battle_city::kNesBlack);
-            renderer().draw_rect_outline({64.0F, y - 6.0F, 112.0F, 36.0F}, battle_city::kNesRed);
-            battle_city::draw_pixel_text(renderer(), {80.0F, y}, "GAME OVER", battle_city::kNesRed,
-                                         1.0F);
-            battle_city::draw_pixel_text(renderer(), {72.0F, y + 14.0F}, "ENTER: RETRY",
-                                         battle_city::kNesWhite, 1.0F);
+            wope::ui::draw_panel(renderer(), {64.0F, y - 6.0F, 112.0F, 36.0F},
+                                 battle_city::kNesBlack, battle_city::kNesRed);
+            wope::ui::draw_centered_text(renderer(), 120.0F, y, "GAME OVER", battle_city::kNesRed,
+                                         1);
+            wope::ui::draw_centered_text(renderer(), 120.0F, y + 14.0F, "ENTER: RETRY",
+                                         battle_city::kNesWhite, 1);
         } else if (state.phase == battle_city::GamePhase::Victory) {
-            renderer().draw_rect_filled({48.0F, 92.0F, 144.0F, 48.0F}, battle_city::kNesBlack);
-            renderer().draw_rect_outline({48.0F, 92.0F, 144.0F, 48.0F}, battle_city::kNesGold);
-            battle_city::draw_pixel_text(renderer(), {82.0F, 102.0F}, "VICTORY!",
-                                         battle_city::kNesGoldLight, 1.0F);
+            wope::ui::draw_panel(renderer(), {48.0F, 92.0F, 144.0F, 48.0F}, battle_city::kNesBlack,
+                                 battle_city::kNesGold);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 102.0F, "VICTORY!",
+                                         battle_city::kNesGoldLight, 1);
             char score_buf[24]{};
             std::snprintf(score_buf, sizeof(score_buf), "SCORE %u", state.score);
-            battle_city::draw_pixel_text(renderer(), {72.0F, 116.0F}, score_buf,
-                                         battle_city::kNesWhite, 1.0F);
-            battle_city::draw_pixel_text(renderer(), {64.0F, 128.0F}, "ENTER: PLAY AGAIN",
-                                         battle_city::kNesCyan, 1.0F);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 116.0F, score_buf,
+                                         battle_city::kNesWhite, 1);
+            wope::ui::draw_centered_text(renderer(), 120.0F, 128.0F, "ENTER: PLAY AGAIN",
+                                         battle_city::kNesCyan, 1);
         }
     }
 

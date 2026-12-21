@@ -2,7 +2,7 @@
 
 /**
  * @file session_manager.hpp
- * @brief Transport-agnostic 4+ player room lobby, ready-up, heartbeat, and RollbackConfig handoff.
+ * @brief Transport-agnostic 4+ player room lobby, live stage sync, rematch, heartbeat, and RollbackConfig handoff.
  */
 
 #include <array>
@@ -56,7 +56,10 @@ public:
     bool create_room(std::string_view room_code);
     bool join_room(PeerId host_peer, std::string_view room_code);
     void set_local_ready(bool ready);
+    void set_lobby_stage(u32 stage_id, u32 mode_flags = 0U);
     bool start_match(u64 match_seed);
+    bool return_to_lobby();
+    bool accept_return_to_lobby(u32 stage_id, u32 mode_flags = 0U);
     void leave_room();
 
     void update(f32 dt);
@@ -67,6 +70,8 @@ public:
     [[nodiscard]] u32 local_slot() const noexcept { return local_slot_; }
     [[nodiscard]] PeerId host_peer() const noexcept { return host_peer_; }
     [[nodiscard]] u64 match_seed() const noexcept { return match_seed_; }
+    [[nodiscard]] u32 stage_id() const noexcept { return stage_id_; }
+    [[nodiscard]] u32 mode_flags() const noexcept { return mode_flags_; }
     [[nodiscard]] JoinRejectReason last_reject_reason() const noexcept { return reject_reason_; }
     [[nodiscard]] const std::array<SessionMember, kMaxSupportedPlayers>& members() const noexcept {
         return members_;
@@ -89,6 +94,8 @@ private:
     PeerId host_peer_{kInvalidPeerId};
     u32 local_slot_{0U};
     u64 match_seed_{0ULL};
+    u32 stage_id_{0U};
+    u32 mode_flags_{0U};
     u32 active_player_count_{0U};
     std::array<SessionMember, kMaxSupportedPlayers> members_{};
     f32 heartbeat_timer_{0.0F};
@@ -100,6 +107,9 @@ private:
     u32 start_match_retries_left_{0U};
     f32 start_match_retry_timer_{0.0F};
     std::vector<u8> start_match_wire_{};
+    u32 return_lobby_retries_left_{0U};
+    f32 return_lobby_retry_timer_{0.0F};
+    std::vector<u8> return_lobby_wire_{};
     std::vector<NetPacket> rx_scratch_{};
     std::vector<u8> tx_scratch_{};
 };

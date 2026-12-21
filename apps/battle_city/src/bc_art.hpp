@@ -5,10 +5,6 @@
 #include "bc_types.hpp"
 #include "wope/renderer/render_types.hpp"
 
-namespace wope {
-class Renderer;
-}
-
 namespace battle_city {
 
 inline constexpr wope::u32 kTilesetCols = 6U;
@@ -74,8 +70,5 @@ inline constexpr wope::Color kNesGreenDark{0, 148, 0, 255};
 [[nodiscard]] std::vector<wope::u8> build_shield_sheet_rgba();
 [[nodiscard]] std::vector<wope::u8> build_powerup_sheet_rgba();
 [[nodiscard]] std::vector<wope::u8> build_hud_icons_rgba();
-
-void draw_pixel_text(wope::Renderer& renderer, wope::Vec2 pos, const char* text, wope::Color color,
-                     wope::f32 scale = 1.0F);
 
 }  // namespace battle_city

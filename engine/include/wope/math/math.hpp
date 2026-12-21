@@ -125,4 +125,21 @@ constexpr Vec2& operator-=(Vec2& a, Vec2 b) noexcept {
     return Vec2{std::cos(radians), std::sin(radians)};
 }
 
+inline constexpr f32 kPi = 3.14159265F;
+inline constexpr f32 kTwoPi = 6.28318530F;
+
+[[nodiscard]] constexpr f32 wrap_angle(f32 rad) noexcept {
+    while (rad > kPi) {
+        rad -= kTwoPi;
+    }
+    while (rad < -kPi) {
+        rad += kTwoPi;
+    }
+    return rad;
+}
+
+[[nodiscard]] constexpr f32 lerp_angle(f32 from, f32 to, f32 t) noexcept {
+    return wrap_angle(from + wrap_angle(to - from) * t);
+}
+
 }  // namespace wope

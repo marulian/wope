@@ -76,6 +76,8 @@ void encode_join_accept(const JoinAcceptPacket& pkt, std::vector<u8>& out) {
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         writer.write_u32(pkt.roster_peers[i]);
     }
+    writer.write_u32(pkt.stage_id);
+    writer.write_u32(pkt.mode_flags);
 }
 
 void encode_join_reject(const JoinRejectPacket& pkt, std::vector<u8>& out) {
@@ -96,6 +98,8 @@ void encode_lobby_state(const LobbyStatePacket& pkt, std::vector<u8>& out) {
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         writer.write_u32(pkt.roster_peers[i]);
     }
+    writer.write_u32(pkt.stage_id);
+    writer.write_u32(pkt.mode_flags);
 }
 
 void encode_ready_toggle(const ReadyTogglePacket& pkt, std::vector<u8>& out) {
@@ -117,6 +121,8 @@ void encode_start_match(const StartMatchPacket& pkt, std::vector<u8>& out) {
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         writer.write_u32(pkt.player_peers[i]);
     }
+    writer.write_u32(pkt.stage_id);
+    writer.write_u32(pkt.mode_flags);
 }
 
 void encode_heartbeat(const HeartbeatPacket& pkt, std::vector<u8>& out) {
@@ -131,6 +137,14 @@ void encode_leave_room(const LeaveRoomPacket& pkt, std::vector<u8>& out) {
     ByteWriter writer(out);
     write_header(writer, PacketType::LeaveRoom);
     writer.write_u8(static_cast<u8>(pkt.player_slot));
+}
+
+void encode_return_to_lobby(const ReturnToLobbyPacket& pkt, std::vector<u8>& out) {
+    out.clear();
+    ByteWriter writer(out);
+    write_header(writer, PacketType::ReturnToLobby);
+    writer.write_u32(pkt.stage_id);
+    writer.write_u32(pkt.mode_flags);
 }
 
 PacketType peek_packet_type(std::span<const u8> payload) noexcept {
@@ -158,6 +172,8 @@ PacketType peek_packet_type(std::span<const u8> payload) noexcept {
             return PacketType::Heartbeat;
         case static_cast<u8>(PacketType::LeaveRoom):
             return PacketType::LeaveRoom;
+        case static_cast<u8>(PacketType::ReturnToLobby):
+            return PacketType::ReturnToLobby;
         default:
             return PacketType::Invalid;
     }
@@ -227,6 +243,8 @@ bool decode_join_accept(std::span<const u8> payload, JoinAcceptPacket& out) noex
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         out.roster_peers[i] = reader.read_u32();
     }
+    out.stage_id = reader.read_u32();
+    out.mode_flags = reader.read_u32();
     return reader.ok() && reader.remaining() == 0U && out.max_players >= 1U &&
            out.max_players <= kMaxSupportedPlayers && out.assigned_slot < out.max_players;
 }
@@ -256,6 +274,8 @@ bool decode_lobby_state(std::span<const u8> payload, LobbyStatePacket& out) noex
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         out.roster_peers[i] = reader.read_u32();
     }
+    out.stage_id = reader.read_u32();
+    out.mode_flags = reader.read_u32();
     return reader.ok() && reader.remaining() == 0U && out.max_players >= 1U &&
            out.max_players <= kMaxSupportedPlayers;
 }
@@ -286,6 +306,8 @@ bool decode_start_match(std::span<const u8> payload, StartMatchPacket& out) noex
     for (u32 i = 0U; i < kMaxSupportedPlayers; ++i) {
         out.player_peers[i] = reader.read_u32();
     }
+    out.stage_id = reader.read_u32();
+    out.mode_flags = reader.read_u32();
     return reader.ok() && reader.remaining() == 0U && out.player_count >= 1U &&
            out.player_count <= kMaxSupportedPlayers;
 }
@@ -310,6 +332,18 @@ bool decode_leave_room(std::span<const u8> payload, LeaveRoomPacket& out) noexce
     (void)reader.read_u8();
     out.player_slot = reader.read_u8();
     return reader.ok() && reader.remaining() == 0U && out.player_slot < kMaxSupportedPlayers;
+}
+
+bool decode_return_to_lobby(std::span<const u8> payload, ReturnToLobbyPacket& out) noexcept {
+    if (peek_packet_type(payload) != PacketType::ReturnToLobby) {
+        return false;
+    }
+    ByteReader reader(payload);
+    (void)reader.read_u8();
+    (void)reader.read_u8();
+    out.stage_id = reader.read_u32();
+    out.mode_flags = reader.read_u32();
+    return reader.ok() && reader.remaining() == 0U;
 }
 
 }  // namespace wope::net

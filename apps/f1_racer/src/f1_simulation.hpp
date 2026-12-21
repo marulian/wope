@@ -7,6 +7,7 @@
 #include <entt/fwd.hpp>
 
 #include "f1_components.hpp"
+#include "f1_systems.hpp"
 #include "f1_tracks.hpp"
 #include "f1_types.hpp"
 #include "wope/core/types.hpp"
@@ -40,9 +41,11 @@ public:
     void reset(const F1SimConfig& cfg, const TrackData* track, entt::entity state_entity,
                const std::array<entt::entity, kCarCount>& car_entities);
 
-    void set_track(const TrackData* track) noexcept { track_ = track; }
+    void set_track(const TrackData* track) noexcept;
 
     void advance_tick(wope::u32 tick, std::span<const wope::PlayerInputFrame> inputs) override;
+    void advance_tick_with_context(const wope::net::TickContext& ctx,
+                                   std::span<const wope::PlayerInputFrame> inputs) override;
     void save_state(wope::net::ByteWriter& writer) const override;
     [[nodiscard]] bool load_state(wope::net::ByteReader& reader) override;
 
@@ -58,6 +61,9 @@ private:
     entt::entity state_entity_{entt::null};
     std::array<entt::entity, kCarCount> car_entities_{
         entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
+    AIRacerSystem ai_sys_{nullptr};
+    CarPhysicsSystem phys_sys_;
+    RaceTimingSystem timing_sys_;
     F1SimConfig config_{};
     wope::u32 highest_tick_{0U};
     std::array<wope::u32, kCarCount> logged_laps_{};

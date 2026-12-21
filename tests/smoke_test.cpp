@@ -1402,5 +1402,253 @@ int main() {
         }
     }
 
+    // 72. ClosedSpline2D Catmull-Rom resampling, orthogonality, curvature, and rotation.
+    {
+        const std::array<wope::Vec2, 4> ctrl = {{
+            {100.0F, 100.0F},
+            {300.0F, 100.0F},
+            {300.0F, 260.0F},
+            {100.0F, 260.0F},
+        }};
+        wope::ClosedSpline2D sp = wope::ClosedSpline2D::from_catmull_rom(ctrl, 64U);
+        if (sp.samples().size() != 64U || sp.total_length() <= 600.0F) {
+            return 72;
+        }
+        const auto s0 = sp.samples()[0];
+        if (std::abs(wope::length(s0.tangent) - 1.0F) > 0.01F ||
+            std::abs(wope::dot(s0.tangent, s0.normal)) > 0.01F) {
+            return 72;
+        }
+        const wope::Vec2 old_pos16 = sp.samples()[16].pos;
+        sp.rotate_start_index(16U);
+        if (wope::distance(sp.samples()[0].pos, old_pos16) > 0.01F ||
+            std::abs(sp.samples()[0].arc_s) > 0.001F) {
+            return 72;
+        }
+        const auto wrapped = sp.sample_at_distance(sp.total_length() + 10.0F);
+        const auto direct = sp.sample_at_distance(10.0F);
+        if (wope::distance(wrapped.pos, direct.pos) > 0.01F) {
+            return 72;
+        }
+    }
+
+    // 73. wrap_angle, lerp_angle, and expanded bitmap font glyph measurements.
+    {
+        const wope::f32 w1 = wope::wrap_angle(wope::kTwoPi + 0.5F);
+        const wope::f32 w2 = wope::wrap_angle(-wope::kTwoPi - 0.25F);
+        if (std::abs(w1 - 0.5F) > 0.001F || std::abs(w2 - (-0.25F)) > 0.001F) {
+            return 73;
+        }
+        const wope::f32 la = wope::lerp_angle(wope::kPi - 0.2F, -wope::kPi + 0.2F, 0.5F);
+        if (std::abs(std::abs(la) - wope::kPi) > 0.01F) {
+            return 73;
+        }
+        if (wope::measure_pixel_text(",_#=*", 1).x != 19.0F) {
+            return 73;
+        }
+    }
+
+    // 74. Protocol v2 roundtrip for stage_id, mode_flags, and ReturnToLobbyPacket.
+    {
+        std::vector<wope::u8> wire{};
+        wope::net::JoinAcceptPacket ja{};
+        ja.room_code = {'A', 'B', 'C', 'D'};
+        ja.assigned_slot = 1U;
+        ja.max_players = 6U;
+        ja.host_peer = 10U;
+        ja.stage_id = 2U;
+        ja.mode_flags = 0x55AAU;
+        wope::net::encode_join_accept(ja, wire);
+        wope::net::JoinAcceptPacket ja_out{};
+        if (!wope::net::decode_join_accept(wire, ja_out) || ja_out.stage_id != 2U ||
+            ja_out.mode_flags != 0x55AAU) {
+            return 74;
+        }
+
+        wope::net::LobbyStatePacket ls{};
+        ls.room_code = {'A', 'B', 'C', 'D'};
+        ls.max_players = 6U;
+        ls.stage_id = 1U;
+        ls.mode_flags = 7U;
+        wope::net::encode_lobby_state(ls, wire);
+        wope::net::LobbyStatePacket ls_out{};
+        if (!wope::net::decode_lobby_state(wire, ls_out) || ls_out.stage_id != 1U ||
+            ls_out.mode_flags != 7U) {
+            return 74;
+        }
+
+        wope::net::StartMatchPacket sm{};
+        sm.player_count = 2U;
+        sm.stage_id = 2U;
+        sm.mode_flags = 9U;
+        wope::net::encode_start_match(sm, wire);
+        wope::net::StartMatchPacket sm_out{};
+        if (!wope::net::decode_start_match(wire, sm_out) || sm_out.stage_id != 2U ||
+            sm_out.mode_flags != 9U) {
+            return 74;
+        }
+
+        wope::net::ReturnToLobbyPacket rtl{.stage_id = 2U, .mode_flags = 3U};
+        wope::net::encode_return_to_lobby(rtl, wire);
+        wope::net::ReturnToLobbyPacket rtl_out{};
+        if (!wope::net::decode_return_to_lobby(wire, rtl_out) || rtl_out.stage_id != 2U ||
+            rtl_out.mode_flags != 3U) {
+            return 74;
+        }
+    }
+
+    // 75. SessionManager live stage sync and return-to-lobby rematch cycle.
+    {
+        wope::net::LoopbackNetwork rnet{wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 10U,
+            .jitter_ms = 0U,
+            .packet_loss_rate = 0.0F,
+            .rng_seed = 42ULL,
+        }};
+        wope::net::LoopbackTransport rt0(rnet, 1U);
+        wope::net::LoopbackTransport rt1(rnet, 2U);
+        wope::net::SessionConfig cfg{.max_players = 4U, .disconnect_timeout_s = 5.0F};
+        wope::net::SessionManager sm0(rt0, cfg);
+        wope::net::SessionManager sm1(rt1, cfg);
+        (void)sm0.create_room("SYNC");
+        (void)sm1.join_room(1U, "SYNC");
+        for (int i = 0; i < 15; ++i) {
+            rnet.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm1.update(0.016F);
+        }
+        sm0.set_lobby_stage(2U, 0x12U);
+        for (int i = 0; i < 10; ++i) {
+            rnet.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm1.update(0.016F);
+        }
+        if (sm1.stage_id() != 2U || sm1.mode_flags() != 0x12U) {
+            return 75;
+        }
+        if (!sm0.start_match(0xBEEFULL)) {
+            return 75;
+        }
+        for (int i = 0; i < 10; ++i) {
+            rnet.advance_time_ms(16U);
+            sm0.update(0.016F);
+            sm1.update(0.016F);
+        }
+        if (sm1.state() != wope::net::SessionState::InGame || sm1.stage_id() != 2U) {
+            return 75;
+        }
+        if (!sm0.return_to_lobby() || !sm1.accept_return_to_lobby(2U, 0x12U)) {
+            return 75;
+        }
+        if (sm0.state() != wope::net::SessionState::Lobby ||
+            sm1.state() != wope::net::SessionState::Lobby) {
+            return 75;
+        }
+    }
+
+    // 76. RollbackSession disconnect (LeaveRoom & silence timeout) + TickContext reporting.
+    {
+        class ContextSpySim final : public wope::net::ISimulation {
+        public:
+            bool saw_resim{false};
+            wope::u8 saw_dc_mask{0U};
+            wope::u32 ticks{0U};
+
+            void advance_tick(wope::u32, std::span<const wope::PlayerInputFrame>) override {
+                ++ticks;
+            }
+            void advance_tick_with_context(const wope::net::TickContext& ctx,
+                                           std::span<const wope::PlayerInputFrame>) override {
+                if (ctx.is_resimulating) {
+                    saw_resim = true;
+                }
+                saw_dc_mask |= ctx.disconnected_mask;
+                ++ticks;
+            }
+            void save_state(wope::net::ByteWriter& w) const override { w.write_u32(ticks); }
+            bool load_state(wope::net::ByteReader& r) override {
+                ticks = r.read_u32();
+                return r.ok();
+            }
+        } spy;
+
+        wope::net::WebTransport tp{1U};
+        wope::net::RollbackConfig rcfg{};
+        rcfg.player_count = 2U;
+        rcfg.local_player_index = 0U;
+        rcfg.player_peers = {1U, 2U};
+        rcfg.host_peer = 1U;
+        rcfg.disconnect_timeout_s = 0.5F;
+        wope::net::RollbackSession rb{spy, tp, rcfg};
+
+        // LeaveRoom from peer 2 unblocks confirmation without stalling.
+        std::vector<wope::u8> lv_wire{};
+        wope::net::encode_leave_room(wope::net::LeaveRoomPacket{.player_slot = 1U}, lv_wire);
+        tp.inject_incoming_packet(2U, lv_wire);
+        for (int i = 0; i < 30; ++i) {
+            (void)rb.advance_frame(wope::PlayerInputFrame{.buttons = 1U}, 1.0F / 60.0F);
+        }
+        if (rb.stats().current_tick != 30U || rb.stats().stall_frames != 0U ||
+            rb.is_peer_connected(1U) || (spy.saw_dc_mask & 2U) == 0U) {
+            return 76;
+        }
+
+        // Silence timeout marks unresponsive peer disconnected.
+        ContextSpySim spy2{};
+        wope::net::WebTransport tp2{1U};
+        wope::net::RollbackSession rb2{spy2, tp2, rcfg};
+        for (int i = 0; i < 40; ++i) {
+            (void)rb2.advance_frame(wope::PlayerInputFrame{}, 0.02F);
+        }
+        if ((rb2.stats().disconnected_mask & 2U) == 0U || rb2.is_peer_connected(1U)) {
+            return 76;
+        }
+    }
+
+    // 77. OnlineController command routing and status JSON fields.
+    {
+        DeterministicArenaSim os_sim{};
+        wope::net::WebTransport os_tp{1U};
+        bool saw_stage = false;
+        bool saw_match = false;
+        bool saw_rematch = false;
+        wope::net::OnlineController ctrl{
+            os_tp, os_sim,
+            wope::net::SessionConfig{.max_players = 4U},
+            wope::net::OnlineCallbacks{
+                .on_enter_lobby = [&](wope::u32, wope::u32, bool is_rematch) {
+                    if (is_rematch) {
+                        saw_rematch = true;
+                    }
+                },
+                .on_stage_changed = [&](wope::u32 st, wope::u32) { saw_stage = (st == 2U); },
+                .on_start_match = [&](const wope::net::OnlineMatchInfo& m) {
+                    saw_match = (m.stage_id == 2U);
+                },
+            }};
+
+        os_tp.inject_ui_command(wope::net::WebTransport::parse_command_line("HOST|1|0|CTRL|0|0"));
+        os_tp.inject_ui_command(wope::net::WebTransport::parse_command_line("STAGE|1|0|CTRL|2|0"));
+        os_tp.inject_ui_command(wope::net::WebTransport::parse_command_line("READY|1|0|CTRL|0|1"));
+        ctrl.update(0.016F, 6U, 0U);
+        const std::string lobby_json = ctrl.build_status_json(6U, 0U);
+        if (!saw_stage || !ctrl.is_in_lobby() ||
+            lobby_json.find("\"stageId\":2") == std::string::npos ||
+            lobby_json.find("\"disconnectedMask\":0") == std::string::npos) {
+            return 77;
+        }
+        os_tp.inject_ui_command(wope::net::WebTransport::parse_command_line("START|1|0|CTRL|0|0"));
+        ctrl.update(0.016F, 1U, 0U);
+        if (!saw_match || !ctrl.is_in_game()) {
+            return 77;
+        }
+        os_tp.inject_ui_command(
+            wope::net::WebTransport::parse_command_line("REMATCH|1|0|CTRL|0|0"));
+        ctrl.update(0.016F, 5U, 10U);
+        if (!saw_rematch || !ctrl.is_in_lobby()) {
+            return 77;
+        }
+    }
+
     return 0;
 }
