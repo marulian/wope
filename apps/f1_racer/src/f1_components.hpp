@@ -16,6 +16,7 @@ struct CarIdentityComponent {
     wope::u32 car_index{0U};
     wope::u32 livery_index{0U};
     bool is_player{false};
+    bool is_human{false};
 };
 
 struct CarInputComponent {
@@ -90,6 +91,12 @@ struct RaceStateComponent {
     wope::f32 overall_best_lap{0.0F};
     wope::u32 overall_best_car{kCarCount};
     wope::u32 overall_best_lap_num{0U};
+    bool is_multiplayer{false};
+    wope::u32 human_count{1U};
+    wope::u32 local_car_index{kPlayerStartSlot};
+    wope::f32 mp_finish_timer{0.0F};
+    bool mp_finish_active{false};
+    bool suppress_side_effects{false};
     std::string player_banner_text{};
     wope::f32 player_banner_timer{0.0F};
     wope::Color player_banner_color{};

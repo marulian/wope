@@ -2,11 +2,14 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "f1_art.hpp"
 #include "f1_components.hpp"
+#include "f1_simulation.hpp"
 #include "f1_systems.hpp"
 #include "f1_tracks.hpp"
 #include "f1_types.hpp"
@@ -55,7 +58,8 @@ public:
               .vsync = true,
               .resizable = true,
               .fixed_timestep = 1.0F / 60.0F,
-          }) {}
+          }),
+          f1_sim_(scene_.world().registry(), events()) {}
 
 protected:
     void on_init() override {
@@ -111,13 +115,7 @@ protected:
         const wope::Vec2 vp{static_cast<wope::f32>(f1_racer::kScreenWidth),
                             static_cast<wope::f32>(f1_racer::kPlayfieldHeight)};
 
-        world.add_system<f1_racer::PlayerInputSystem>(wope::ecs::SystemPhase::Update, input());
-        ai_system_ = &world.add_system<f1_racer::AIRacerSystem>(wope::ecs::SystemPhase::Update,
-                                                                &track_);
-        physics_system_ = &world.add_system<f1_racer::CarPhysicsSystem>(
-            wope::ecs::SystemPhase::Update, &track_, events());
-        timing_system_ = &world.add_system<f1_racer::RaceTimingSystem>(
-            wope::ecs::SystemPhase::Update, &track_, events(), state_entity_);
+        // Gameplay runs deterministically via F1Simulation::advance_tick() in on_fixed_update().
         world.add_system<f1_racer::CarVisualSyncSystem>(wope::ecs::SystemPhase::Update,
                                                         state_entity_, camera_entity_);
         world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
@@ -135,31 +133,55 @@ protected:
         auto& reg = scene_.world().registry();
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
 
-        if (state.phase == f1_racer::RacePhase::Racing ||
-            state.phase == f1_racer::RacePhase::CheckeredFlag) {
-            scene_.world().run_phase(wope::ecs::SystemPhase::Update, fixed_dt);
-
-            if (state.phase == f1_racer::RacePhase::Racing && reg.valid(player_entity_)) {
-                const auto& p_timing = reg.get<f1_racer::RacerTimingComponent>(player_entity_);
-                if (p_timing.finished) {
-                    state.phase = f1_racer::RacePhase::CheckeredFlag;
-                    state.checkered_timer = 1.25F;
-                    reg.get<f1_racer::AIControllerComponent>(player_entity_).autopilot_enabled =
-                        true;
+        if (rollback_session_ != nullptr && state.is_multiplayer) {
+            if (state.phase == f1_racer::RacePhase::GridCountdown ||
+                state.phase == f1_racer::RacePhase::Racing ||
+                state.phase == f1_racer::RacePhase::CheckeredFlag ||
+                state.phase == f1_racer::RacePhase::Results) {
+                if (rollback_session_->stats().frame_advantage >= 2 &&
+                    (++pace_skip_counter_ % 3U) == 0U) {
+                    rollback_session_->poll_network();
+                } else {
+                    const wope::PlayerInputFrame local_frame =
+                        f1_racer::sample_local_f1_input(input());
+                    (void)rollback_session_->advance_frame(local_frame);
                 }
-            } else if (state.phase == f1_racer::RacePhase::CheckeredFlag) {
-                state.checkered_timer -= fixed_dt;
-                if (state.checkered_timer <= 0.0F) {
-                    f1_racer::finish_remaining_ai_racers(reg, track_, events());
-                    state.phase = f1_racer::RacePhase::Results;
-                    state.results_tab = f1_racer::ResultsTab::Leaderboard;
+                if (state.phase != f1_racer::RacePhase::Results) {
+                    scene_.world().run_phase(wope::ecs::SystemPhase::Update, fixed_dt);
+                    f1_sim_.decay_visual_timers(fixed_dt);
                 }
             }
+            return;
+        }
+
+        if (state.phase == f1_racer::RacePhase::GridCountdown ||
+            state.phase == f1_racer::RacePhase::Racing ||
+            state.phase == f1_racer::RacePhase::CheckeredFlag) {
+            const wope::PlayerInputFrame local_frame =
+                f1_racer::sample_local_f1_input(input());
+            f1_sim_.advance_tick(
+                sp_tick_++, std::span<const wope::PlayerInputFrame>(&local_frame, 1U));
+            scene_.world().run_phase(wope::ecs::SystemPhase::Update, fixed_dt);
+            f1_sim_.decay_visual_timers(fixed_dt);
         }
     }
 
     void on_update(wope::f32 dt) override {
+        poll_network_ui_commands();
+        update_network_session(dt);
+
+        status_publish_timer_ -= dt;
+        if (status_publish_timer_ <= 0.0F) {
+            status_publish_timer_ = 0.10F;
+            publish_net_status();
+        }
+
         if (input().is_key_pressed(wope::KeyCode::Escape)) {
+            if (session_mgr_ != nullptr &&
+                session_mgr_->state() != wope::net::SessionState::Idle) {
+                leave_multiplayer_session();
+                return;
+            }
             quit();
             return;
         }
@@ -185,41 +207,95 @@ protected:
         // Camera zoom (+ / - / 0 / scroll wheel).
         handle_zoom_input(reg);
 
-        // Quick circuit selection keys 1/2/3.
-        if (input().is_key_pressed(wope::KeyCode::Num1)) {
-            load_circuit(f1_racer::CircuitId::Monza,
-                         state.phase == f1_racer::RacePhase::CircuitSelect
-                             ? f1_racer::RacePhase::CircuitSelect
-                             : f1_racer::RacePhase::GridCountdown);
-            events().enqueue<f1_racer::SfxEvent>(
-                f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
-            return;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Num2)) {
-            load_circuit(f1_racer::CircuitId::Monaco,
-                         state.phase == f1_racer::RacePhase::CircuitSelect
-                             ? f1_racer::RacePhase::CircuitSelect
-                             : f1_racer::RacePhase::GridCountdown);
-            events().enqueue<f1_racer::SfxEvent>(
-                f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
-            return;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Num3)) {
-            load_circuit(f1_racer::CircuitId::Suzuka,
-                         state.phase == f1_racer::RacePhase::CircuitSelect
-                             ? f1_racer::RacePhase::CircuitSelect
-                             : f1_racer::RacePhase::GridCountdown);
-            events().enqueue<f1_racer::SfxEvent>(
-                f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
-            return;
-        }
-
         const bool confirm_pressed = input().is_key_pressed(wope::KeyCode::Enter) ||
                                      input().is_gamepad_pressed(0U, wope::GamepadButton::Start);
         const bool action_pressed = confirm_pressed ||
                                     input().is_key_pressed(wope::KeyCode::Space) ||
                                     input().is_key_pressed(wope::KeyCode::Z) ||
                                     input().is_gamepad_pressed(0U, wope::GamepadButton::South);
+
+        // Multiplayer lobby input handling.
+        if (state.phase == f1_racer::RacePhase::MultiplayerLobby) {
+            if (session_mgr_ != nullptr &&
+                session_mgr_->state() == wope::net::SessionState::Lobby) {
+                const bool am_host =
+                    (session_mgr_->host_peer() == web_transport_.local_peer_id());
+                if (am_host) {
+                    if (input().is_key_pressed(wope::KeyCode::Num1)) {
+                        load_circuit(f1_racer::CircuitId::Monza,
+                                     f1_racer::RacePhase::MultiplayerLobby);
+                    } else if (input().is_key_pressed(wope::KeyCode::Num2)) {
+                        load_circuit(f1_racer::CircuitId::Monaco,
+                                     f1_racer::RacePhase::MultiplayerLobby);
+                    } else if (input().is_key_pressed(wope::KeyCode::Num3)) {
+                        load_circuit(f1_racer::CircuitId::Suzuka,
+                                     f1_racer::RacePhase::MultiplayerLobby);
+                    } else if (input().is_key_pressed(wope::KeyCode::Left) ||
+                               input().is_key_pressed(wope::KeyCode::A)) {
+                        const wope::u32 next_id =
+                            (static_cast<wope::u32>(state.circuit_id) +
+                             static_cast<wope::u32>(f1_racer::CircuitId::Count) - 1U) %
+                            static_cast<wope::u32>(f1_racer::CircuitId::Count);
+                        load_circuit(static_cast<f1_racer::CircuitId>(next_id),
+                                     f1_racer::RacePhase::MultiplayerLobby);
+                    } else if (input().is_key_pressed(wope::KeyCode::Right) ||
+                               input().is_key_pressed(wope::KeyCode::D)) {
+                        const wope::u32 next_id =
+                            (static_cast<wope::u32>(state.circuit_id) + 1U) %
+                            static_cast<wope::u32>(f1_racer::CircuitId::Count);
+                        load_circuit(static_cast<f1_racer::CircuitId>(next_id),
+                                     f1_racer::RacePhase::MultiplayerLobby);
+                    }
+                    if (confirm_pressed && session_mgr_->occupied_count() >= 1U) {
+                        const wope::u64 seed = f1_racer::encode_match_seed(
+                            state.circuit_id, state.rng.next_u32() ^ 0xF1C40000ULL);
+                        (void)session_mgr_->start_match(seed);
+                    }
+                }
+                if (input().is_key_pressed(wope::KeyCode::Space) ||
+                    input().is_key_pressed(wope::KeyCode::Z)) {
+                    const wope::u32 slot = session_mgr_->local_slot();
+                    const bool cur_ready =
+                        slot < wope::net::kMaxSupportedPlayers &&
+                        session_mgr_->members()[slot].ready;
+                    session_mgr_->set_local_ready(!cur_ready);
+                    events().enqueue<f1_racer::SfxEvent>(
+                        f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+                }
+            }
+            return;
+        }
+
+        // Quick circuit selection keys 1/2/3 (single-player only).
+        if (!state.is_multiplayer) {
+            if (input().is_key_pressed(wope::KeyCode::Num1)) {
+                load_circuit(f1_racer::CircuitId::Monza,
+                             state.phase == f1_racer::RacePhase::CircuitSelect
+                                 ? f1_racer::RacePhase::CircuitSelect
+                                 : f1_racer::RacePhase::GridCountdown);
+                events().enqueue<f1_racer::SfxEvent>(
+                    f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+                return;
+            }
+            if (input().is_key_pressed(wope::KeyCode::Num2)) {
+                load_circuit(f1_racer::CircuitId::Monaco,
+                             state.phase == f1_racer::RacePhase::CircuitSelect
+                                 ? f1_racer::RacePhase::CircuitSelect
+                                 : f1_racer::RacePhase::GridCountdown);
+                events().enqueue<f1_racer::SfxEvent>(
+                    f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+                return;
+            }
+            if (input().is_key_pressed(wope::KeyCode::Num3)) {
+                load_circuit(f1_racer::CircuitId::Suzuka,
+                             state.phase == f1_racer::RacePhase::CircuitSelect
+                                 ? f1_racer::RacePhase::CircuitSelect
+                                 : f1_racer::RacePhase::GridCountdown);
+                events().enqueue<f1_racer::SfxEvent>(
+                    f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+                return;
+            }
+        }
 
         if (state.phase == f1_racer::RacePhase::CircuitSelect) {
             if (input().is_key_pressed(wope::KeyCode::Left) ||
@@ -253,32 +329,6 @@ protected:
             return;
         }
 
-        if (input().is_key_pressed(wope::KeyCode::R) ||
-            input().is_gamepad_pressed(0U, wope::GamepadButton::Back)) {
-            load_circuit(state.circuit_id, f1_racer::RacePhase::GridCountdown);
-            return;
-        }
-
-        if (state.phase == f1_racer::RacePhase::GridCountdown) {
-            state.countdown_timer += dt;
-            const wope::u32 prev_lights = state.lights_lit;
-            const wope::u32 target_lights =
-                std::min<wope::u32>(5U, static_cast<wope::u32>(state.countdown_timer / 0.55F));
-            state.lights_lit = target_lights;
-            if (target_lights > prev_lights) {
-                events().enqueue<f1_racer::SfxEvent>(
-                    f1_racer::SfxEvent{.id = f1_racer::SfxId::CountdownBeep});
-            }
-            if (state.countdown_timer >= 3.20F) {
-                state.phase = f1_racer::RacePhase::Racing;
-                go_flash_timer_ = 1.0F;
-                state.lights_lit = 0U;
-                events().enqueue<f1_racer::SfxEvent>(
-                    f1_racer::SfxEvent{.id = f1_racer::SfxId::LightsOut});
-            }
-            return;
-        }
-
         if (state.phase == f1_racer::RacePhase::Results) {
             if (input().is_key_pressed(wope::KeyCode::Tab) ||
                 input().is_key_pressed(wope::KeyCode::Left) ||
@@ -290,6 +340,14 @@ protected:
                                         : f1_racer::ResultsTab::Leaderboard;
                 events().enqueue<f1_racer::SfxEvent>(
                     f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+            } else if (state.is_multiplayer) {
+                if (input().is_key_pressed(wope::KeyCode::R) || confirm_pressed ||
+                    input().is_key_pressed(wope::KeyCode::Space)) {
+                    leave_multiplayer_session();
+                }
+            } else if (input().is_key_pressed(wope::KeyCode::R) ||
+                       input().is_gamepad_pressed(0U, wope::GamepadButton::Back)) {
+                load_circuit(state.circuit_id, f1_racer::RacePhase::GridCountdown);
             } else if (confirm_pressed || input().is_key_pressed(wope::KeyCode::Space)) {
                 const wope::u32 next_id =
                     (static_cast<wope::u32>(state.circuit_id) + 1U) %
@@ -300,7 +358,14 @@ protected:
             return;
         }
 
-        if (state.phase == f1_racer::RacePhase::CheckeredFlag) {
+        if (!state.is_multiplayer &&
+            (input().is_key_pressed(wope::KeyCode::R) ||
+             input().is_gamepad_pressed(0U, wope::GamepadButton::Back))) {
+            load_circuit(state.circuit_id, f1_racer::RacePhase::GridCountdown);
+            return;
+        }
+
+        if (!state.is_multiplayer && state.phase == f1_racer::RacePhase::CheckeredFlag) {
             if (action_pressed) {
                 f1_racer::finish_remaining_ai_racers(reg, track_, events());
                 state.phase = f1_racer::RacePhase::Results;
@@ -309,7 +374,8 @@ protected:
             return;
         }
 
-        if ((state.phase == f1_racer::RacePhase::Racing ||
+        if (!state.is_multiplayer &&
+            (state.phase == f1_racer::RacePhase::Racing ||
              state.phase == f1_racer::RacePhase::Paused) &&
             (input().is_key_pressed(wope::KeyCode::P) || confirm_pressed)) {
             state.phase = (state.phase == f1_racer::RacePhase::Paused)
@@ -320,17 +386,14 @@ protected:
             return;
         }
 
-        if (go_flash_timer_ > 0.0F) {
-            go_flash_timer_ = std::max(0.0F, go_flash_timer_ - dt);
-        }
-
         if (state.phase == f1_racer::RacePhase::Racing) {
             if (input().is_key_pressed(wope::KeyCode::Tab)) {
                 state.show_lap_feed = !state.show_lap_feed;
             }
             // Subtle engine hum pulse tied to player speed & throttle.
             engine_sfx_timer_ -= dt;
-            if (engine_sfx_timer_ <= 0.0F && reg.valid(player_entity_)) {
+            if (engine_sfx_timer_ <= 0.0F && player_entity_ != entt::null &&
+                reg.valid(player_entity_)) {
                 const auto& p_in = reg.get<f1_racer::CarInputComponent>(player_entity_);
                 const auto& p_ph = reg.get<f1_racer::CarPhysicsComponent>(player_entity_);
                 if (p_in.throttle > 0.15F || std::abs(p_ph.forward_speed) > 20.0F) {
@@ -396,7 +459,11 @@ protected:
             if (state.player_banner_timer > 0.0F && !state.player_banner_text.empty()) {
                 render_player_banner(state);
             }
-            if (state.phase == f1_racer::RacePhase::Racing && reg.valid(player_entity_) &&
+            if (state.is_multiplayer && rollback_session_ != nullptr) {
+                render_net_telemetry(state);
+            }
+            if (state.phase == f1_racer::RacePhase::Racing && player_entity_ != entt::null &&
+                reg.valid(player_entity_) &&
                 reg.get<f1_racer::CarPhysicsComponent>(player_entity_).wrong_way) {
                 draw_panel(renderer(), {112.0F, 48.0F, 96.0F, 18.0F}, {42U, 10U, 12U, 255U},
                            kF1Red);
@@ -406,9 +473,12 @@ protected:
 
         if (state.phase == f1_racer::RacePhase::CircuitSelect) {
             render_circuit_select(state);
+        } else if (state.phase == f1_racer::RacePhase::MultiplayerLobby) {
+            render_multiplayer_lobby(state);
         } else if (state.phase == f1_racer::RacePhase::GridCountdown) {
             render_start_lights(state.lights_lit, false);
-        } else if (go_flash_timer_ > 0.0F && state.phase == f1_racer::RacePhase::Racing) {
+        } else if (f1_sim_.go_flash_remaining() > 0.0F &&
+                   state.phase == f1_racer::RacePhase::Racing) {
             render_start_lights(0U, true);
         } else if (state.phase == f1_racer::RacePhase::Paused) {
             render_paused_overlay();
@@ -437,6 +507,8 @@ protected:
     }
 
     void on_shutdown() override {
+        rollback_session_.reset();
+        session_mgr_.reset();
         events().dispatcher().sink<f1_racer::SfxEvent>().disconnect(this);
         audio_.shutdown();
         scene_.on_unload();
@@ -588,7 +660,12 @@ private:
         }
     }
 
-    void load_circuit(f1_racer::CircuitId circuit_id, f1_racer::RacePhase start_phase) {
+    void spawn_track_and_cars(f1_racer::CircuitId circuit_id,
+                              f1_racer::RacePhase start_phase,
+                              bool is_multiplayer,
+                              wope::u32 human_count,
+                              wope::u32 local_car_index,
+                              wope::u64 match_seed) {
         auto& world = scene_.world();
         auto& reg = world.registry();
 
@@ -613,18 +690,13 @@ private:
                                                     track_rgba.data(),
                                                     wope::TextureAlphaMode::Opaque);
 
-        if (ai_system_ != nullptr) {
-            ai_system_->set_track(&track_);
-        }
-        if (physics_system_ != nullptr) {
-            physics_system_->set_track(&track_);
-        }
-        if (timing_system_ != nullptr) {
-            timing_system_->set_track(&track_);
-        }
         if (overlay_system_ != nullptr) {
             overlay_system_->set_track(&track_);
         }
+
+        const wope::u32 clamped_humans =
+            std::max<wope::u32>(1U, std::min<wope::u32>(human_count, f1_racer::kCarCount));
+        const wope::u32 clamped_local = std::min<wope::u32>(local_car_index, f1_racer::kCarCount - 1U);
 
         // Preserve user UI toggles across restarts.
         const auto prev_state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
@@ -632,11 +704,17 @@ private:
         state = f1_racer::RaceStateComponent{};
         state.circuit_id = circuit_id;
         state.phase = start_phase;
+        state.is_multiplayer = is_multiplayer;
+        state.human_count = clamped_humans;
+        state.local_car_index = clamped_local;
+        if (is_multiplayer) {
+            // Identical RNG seed across every peer before computing lap_pace_variance.
+            state.rng = wope::DeterministicRng{match_seed ^ 0xA5A55A5AF1C4ULL};
+        }
         state.show_minimap = prev_state.show_minimap;
         state.show_lap_feed = prev_state.show_lap_feed;
         state.show_debug = prev_state.show_debug;
         state.muted = prev_state.muted;
-        go_flash_timer_ = 0.0F;
         engine_sfx_timer_ = 0.0F;
 
         // Track background entity.
@@ -656,14 +734,17 @@ private:
                 .visible = true,
             });
 
-        // Spawn 6 cars on the staggered 2x3 starting grid.
+        // Spawn 6 cars on the staggered 2x3 starting grid in canonical car_index order.
         const auto& roster = f1_racer::get_driver_roster();
         for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
             const auto& slot = track_.grid_slots[i];
             const auto& profile = roster[i];
             const auto car = world.create_entity();
             car_entities_[i] = car;
-            if (profile.is_player) {
+
+            const bool is_human = is_multiplayer ? (i < clamped_humans) : profile.is_player;
+            const bool is_local = (i == clamped_local);
+            if (is_local) {
                 player_entity_ = car;
             }
 
@@ -689,7 +770,8 @@ private:
                 car, f1_racer::CarIdentityComponent{
                          .car_index = i,
                          .livery_index = profile.livery_index,
-                         .is_player = profile.is_player,
+                         .is_player = is_local,
+                         .is_human = is_human,
                      });
             reg.emplace<f1_racer::CarInputComponent>(car);
             reg.emplace<f1_racer::CarPhysicsComponent>(
@@ -711,6 +793,17 @@ private:
             state.standings[i] = i;
         }
 
+        f1_sim_.reset(
+            f1_racer::F1SimConfig{
+                .circuit_id = circuit_id,
+                .match_seed = match_seed,
+                .is_multiplayer = is_multiplayer,
+                .human_count = clamped_humans,
+                .local_player_slot = clamped_local,
+                .total_laps = f1_racer::kTotalLaps,
+            },
+            &track_, state_entity_, car_entities_);
+
         // Sync sprite orientations immediately so grid looks sharp on frame 1.
         f1_racer::CarVisualSyncSystem sync_once{state_entity_, camera_entity_};
         sync_once.update(reg, 0.0F);
@@ -727,6 +820,240 @@ private:
 
         wope::Log::write(wope::LogLevel::Info, "F1Racer",
                          std::string("LOADED CIRCUIT: ") + track_.name);
+    }
+
+    void load_circuit(f1_racer::CircuitId circuit_id, f1_racer::RacePhase start_phase) {
+        rollback_session_.reset();
+        mp_race_started_ = false;
+        sp_tick_ = 0U;
+        pace_skip_counter_ = 0U;
+        spawn_track_and_cars(circuit_id, start_phase, false, 1U, f1_racer::kPlayerStartSlot, 0ULL);
+    }
+
+    void start_multiplayer_race(f1_racer::CircuitId circuit_id,
+                                wope::u64 match_seed,
+                                const wope::net::RollbackConfig& rb_cfg) {
+        rollback_session_.reset();
+        sp_tick_ = 0U;
+        pace_skip_counter_ = 0U;
+        spawn_track_and_cars(circuit_id, f1_racer::RacePhase::GridCountdown, true,
+                             rb_cfg.player_count, rb_cfg.local_player_index, match_seed);
+        rollback_session_ =
+            std::make_unique<wope::net::RollbackSession>(f1_sim_, web_transport_, rb_cfg);
+        wope::Log::write(wope::LogLevel::Info, "F1Net",
+                         "STARTED MP ROLLBACK RACE P" +
+                             std::to_string(rb_cfg.local_player_index + 1U) + "/" +
+                             std::to_string(rb_cfg.player_count));
+    }
+
+    void leave_multiplayer_session() {
+        if (session_mgr_ != nullptr) {
+            session_mgr_->leave_room();
+        }
+        rollback_session_.reset();
+        session_mgr_.reset();
+        mp_race_started_ = false;
+        load_circuit(track_.id, f1_racer::RacePhase::CircuitSelect);
+    }
+
+    void poll_network_ui_commands() {
+        ui_cmds_.clear();
+        web_transport_.poll_ui_commands(ui_cmds_);
+        if (ui_cmds_.empty()) {
+            return;
+        }
+
+        auto& reg = scene_.world().registry();
+        auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
+
+        const wope::net::SessionConfig sess_cfg{
+            .max_players = f1_racer::kCarCount,
+            .input_delay = 2U,
+            .max_rollback_frames = 12U,
+            .checksum_interval = 30U,
+            .heartbeat_interval_s = 0.5F,
+            .disconnect_timeout_s = 8.0F,
+        };
+
+        for (const auto& cmd : ui_cmds_) {
+            switch (cmd.type) {
+                case wope::net::WebNetCommandType::HostRoom: {
+                    if (cmd.local_peer != wope::net::kInvalidPeerId) {
+                        web_transport_.set_local_peer_id(cmd.local_peer);
+                    }
+                    rollback_session_.reset();
+                    mp_race_started_ = false;
+                    session_mgr_ =
+                        std::make_unique<wope::net::SessionManager>(web_transport_, sess_cfg);
+                    if (session_mgr_->create_room(cmd.room_code)) {
+                        load_circuit(track_.id, f1_racer::RacePhase::MultiplayerLobby);
+                    } else {
+                        session_mgr_.reset();
+                        wope::Log::write(wope::LogLevel::Warn, "F1Net",
+                                         "FAILED TO CREATE ROOM: " + cmd.room_code);
+                    }
+                    break;
+                }
+                case wope::net::WebNetCommandType::JoinRoom: {
+                    if (cmd.local_peer != wope::net::kInvalidPeerId) {
+                        web_transport_.set_local_peer_id(cmd.local_peer);
+                    }
+                    rollback_session_.reset();
+                    mp_race_started_ = false;
+                    session_mgr_ =
+                        std::make_unique<wope::net::SessionManager>(web_transport_, sess_cfg);
+                    if (session_mgr_->join_room(cmd.host_peer, cmd.room_code)) {
+                        load_circuit(track_.id, f1_racer::RacePhase::MultiplayerLobby);
+                    } else {
+                        session_mgr_.reset();
+                        wope::Log::write(wope::LogLevel::Warn, "F1Net",
+                                         "FAILED TO JOIN ROOM: " + cmd.room_code);
+                    }
+                    break;
+                }
+                case wope::net::WebNetCommandType::SetReady:
+                    if (session_mgr_ != nullptr) {
+                        session_mgr_->set_local_ready(cmd.arg_bool);
+                    }
+                    break;
+                case wope::net::WebNetCommandType::SelectCircuit:
+                    if (session_mgr_ != nullptr &&
+                        session_mgr_->state() == wope::net::SessionState::Lobby &&
+                        session_mgr_->host_peer() == web_transport_.local_peer_id() &&
+                        cmd.arg_u32 < static_cast<wope::u32>(f1_racer::CircuitId::Count)) {
+                        load_circuit(static_cast<f1_racer::CircuitId>(cmd.arg_u32),
+                                     f1_racer::RacePhase::MultiplayerLobby);
+                    }
+                    break;
+                case wope::net::WebNetCommandType::StartMatch:
+                    if (session_mgr_ != nullptr &&
+                        session_mgr_->state() == wope::net::SessionState::Lobby &&
+                        session_mgr_->host_peer() == web_transport_.local_peer_id() &&
+                        session_mgr_->occupied_count() >= 1U) {
+                        const wope::u64 seed = f1_racer::encode_match_seed(
+                            state.circuit_id, state.rng.next_u32() ^ 0xF1C40000ULL);
+                        (void)session_mgr_->start_match(seed);
+                    }
+                    break;
+                case wope::net::WebNetCommandType::LeaveRoom:
+                    leave_multiplayer_session();
+                    break;
+                case wope::net::WebNetCommandType::None:
+                    break;
+            }
+        }
+        publish_net_status();
+    }
+
+    void update_network_session(wope::f32 dt) {
+        if (session_mgr_ == nullptr) {
+            return;
+        }
+        session_mgr_->update(dt);
+        if (session_mgr_->state() == wope::net::SessionState::InGame && !mp_race_started_) {
+            mp_race_started_ = true;
+            const wope::u64 seed = session_mgr_->match_seed();
+            const f1_racer::CircuitId cid = f1_racer::decode_match_circuit(seed);
+            const wope::net::RollbackConfig rb_cfg = session_mgr_->build_rollback_config();
+            start_multiplayer_race(cid, seed, rb_cfg);
+            publish_net_status();
+        } else if (session_mgr_->state() == wope::net::SessionState::Disconnected) {
+            leave_multiplayer_session();
+            auto& reg = scene_.world().registry();
+            auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
+            state.player_banner_text = "DISCONNECTED FROM ROOM";
+            state.player_banner_timer = 3.0F;
+            state.player_banner_color = kF1Red;
+            publish_net_status();
+        }
+    }
+
+    [[nodiscard]] static std::string sanitize_room_code(const std::array<char, 4>& code) {
+        std::string out;
+        out.reserve(4U);
+        for (char c : code) {
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+                out.push_back(c);
+            } else if (c >= 'a' && c <= 'z') {
+                out.push_back(static_cast<char>(c - ('a' - 'A')));
+            } else {
+                out.push_back('?');
+            }
+        }
+        return out;
+    }
+
+    void publish_net_status() {
+        const auto& reg = scene_.world().registry();
+        const auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
+
+        const unsigned sess_state =
+            session_mgr_ != nullptr ? static_cast<unsigned>(session_mgr_->state()) : 0U;
+        const bool is_host =
+            session_mgr_ != nullptr &&
+            session_mgr_->host_peer() == web_transport_.local_peer_id();
+        const std::string room_str =
+            session_mgr_ != nullptr ? sanitize_room_code(session_mgr_->room_code()) : std::string{};
+        const wope::u32 local_slot =
+            session_mgr_ != nullptr ? session_mgr_->local_slot() : state.local_car_index;
+        const wope::u32 occupied =
+            session_mgr_ != nullptr ? session_mgr_->occupied_count() : 0U;
+        const bool all_ready = session_mgr_ != nullptr && session_mgr_->all_ready();
+
+        wope::u32 max_rtt = 0U;
+        std::string members_json = "[";
+        if (session_mgr_ != nullptr) {
+            const auto& members = session_mgr_->members();
+            for (wope::u32 i = 0U; i < wope::net::kMaxSupportedPlayers; ++i) {
+                const auto& m = members[i];
+                if (i > 0U) {
+                    members_json.push_back(',');
+                }
+                if (m.occupied && m.peer_id != web_transport_.local_peer_id()) {
+                    max_rtt = std::max(max_rtt, web_transport_.peer_rtt_ms(m.peer_id));
+                }
+                char mbuf[128]{};
+                std::snprintf(mbuf, sizeof(mbuf),
+                              "{\"slot\":%u,\"peerId\":%u,\"occupied\":%s,\"ready\":%s,\"isHost\":%s}",
+                              i, m.peer_id, m.occupied ? "true" : "false",
+                              m.ready ? "true" : "false", m.is_host ? "true" : "false");
+                members_json += mbuf;
+            }
+        }
+        members_json.push_back(']');
+
+        const wope::u32 current_tick =
+            rollback_session_ != nullptr ? rollback_session_->stats().current_tick : sp_tick_;
+        const wope::u32 rollback_count =
+            rollback_session_ != nullptr ? rollback_session_->stats().rollback_count : 0U;
+        const wope::u32 desync_count =
+            rollback_session_ != nullptr ? rollback_session_->stats().desync_count : 0U;
+        const wope::u32 stall_frames =
+            rollback_session_ != nullptr ? rollback_session_->stats().stall_frames : 0U;
+
+        std::string json;
+        json.reserve(512U);
+        char head[320]{};
+        std::snprintf(
+            head, sizeof(head),
+            "{\"phase\":%u,\"sessionState\":%u,\"isHost\":%s,\"roomCode\":\"%s\","
+            "\"circuitId\":%u,\"localSlot\":%u,\"occupiedCount\":%u,\"allReady\":%s,",
+            static_cast<unsigned>(state.phase), sess_state, is_host ? "true" : "false",
+            room_str.c_str(), static_cast<unsigned>(state.circuit_id), local_slot, occupied,
+            all_ready ? "true" : "false");
+        json += head;
+        json += "\"members\":";
+        json += members_json;
+
+        char tail[160]{};
+        std::snprintf(
+            tail, sizeof(tail),
+            ",\"rttMs\":%u,\"currentTick\":%u,\"rollbackCount\":%u,"
+            "\"desyncCount\":%u,\"stallFrames\":%u}",
+            max_rtt, current_tick, rollback_count, desync_count, stall_frames);
+        json += tail;
+
+        web_transport_.publish_status_json(json);
     }
 
     void render_hud(const entt::registry& reg, const f1_racer::RaceStateComponent& state) {
@@ -925,6 +1252,117 @@ private:
         draw_centered_text(renderer(), 160.0F, 130.0F, "R: RESTART   1-3: TRACK", kTextMuted, 1);
     }
 
+    void render_net_telemetry(const f1_racer::RaceStateComponent& state) {
+        if (rollback_session_ == nullptr) {
+            return;
+        }
+        wope::u32 max_rtt = 0U;
+        if (session_mgr_ != nullptr) {
+            for (const auto& m : session_mgr_->members()) {
+                if (m.occupied && m.peer_id != web_transport_.local_peer_id()) {
+                    max_rtt = std::max(max_rtt, web_transport_.peer_rtt_ms(m.peer_id));
+                }
+            }
+        }
+        const auto& stats = rollback_session_->stats();
+        char net_buf[48]{};
+        std::snprintf(net_buf, sizeof(net_buf), "NET %uMS RB:%u D:%u", max_rtt,
+                      stats.rollback_count, stats.desync_count);
+        const wope::Vec2 sz = wope::measure_pixel_text(net_buf, 1);
+        draw_panel(renderer(), {4.0F, 24.0F, sz.x + 8.0F, 11.0F}, {14U, 18U, 24U, 255U},
+                   stats.desync_count > 0U ? kF1Red : kCyan);
+        wope::draw_pixel_text(renderer(), {8.0F, 27.0F}, net_buf,
+                              stats.desync_count > 0U ? kF1Red : kCyan, 1);
+
+        if (state.mp_finish_active) {
+            const wope::u32 secs_left =
+                static_cast<wope::u32>(std::ceil(std::max(0.0F, state.mp_finish_timer)));
+            char fin_buf[32]{};
+            std::snprintf(fin_buf, sizeof(fin_buf), "FINISH %uS", secs_left);
+            draw_panel(renderer(), {118.0F, 48.0F, 84.0F, 15.0F}, kPanelBg, kGold);
+            draw_centered_text(renderer(), 160.0F, 53.0F, fin_buf, kGold, 1);
+        }
+    }
+
+    void render_multiplayer_lobby(const f1_racer::RaceStateComponent& state) {
+        draw_panel(renderer(), {26.0F, 34.0F, 268.0F, 178.0F}, kPanelBg, kCyan);
+        renderer().draw_rect_filled({27.0F, 35.0F, 266.0F, 18.0F}, kF1Red);
+        draw_centered_text(renderer(), 160.0F, 41.0F, "ONLINE MULTIPLAYER LOBBY", kTextWhite, 1);
+
+        const bool has_mgr = (session_mgr_ != nullptr);
+        const bool is_host =
+            has_mgr && (session_mgr_->host_peer() == web_transport_.local_peer_id());
+        const std::string room_str =
+            has_mgr ? sanitize_room_code(session_mgr_->room_code()) : std::string("----");
+
+        const char* status_lbl = "IDLE";
+        if (has_mgr) {
+            switch (session_mgr_->state()) {
+                case wope::net::SessionState::Hosting:
+                    status_lbl = "HOSTING";
+                    break;
+                case wope::net::SessionState::Joining:
+                    status_lbl = "JOINING...";
+                    break;
+                case wope::net::SessionState::Lobby:
+                    status_lbl = "LOBBY";
+                    break;
+                case wope::net::SessionState::InGame:
+                    status_lbl = "STARTING";
+                    break;
+                case wope::net::SessionState::Disconnected:
+                    status_lbl = "DISCONNECTED";
+                    break;
+                case wope::net::SessionState::Idle:
+                    break;
+            }
+        }
+
+        char room_buf[64]{};
+        std::snprintf(room_buf, sizeof(room_buf), "ROOM: %s   %s", room_str.c_str(), status_lbl);
+        draw_centered_text(renderer(), 160.0F, 59.0F, room_buf, kGold, 1);
+
+        char track_buf[64]{};
+        std::snprintf(track_buf, sizeof(track_buf), "TRACK: %s", track_.short_name);
+        draw_centered_text(renderer(), 160.0F, 70.0F, track_buf, kCyan, 1);
+
+        const auto& roster = f1_racer::get_driver_roster();
+        const wope::u32 local_slot = has_mgr ? session_mgr_->local_slot() : 0U;
+        for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
+            const wope::f32 ry = 84.0F + static_cast<wope::f32>(i) * 16.0F;
+            const bool occupied = has_mgr && session_mgr_->members()[i].occupied;
+            const bool ready = occupied && session_mgr_->members()[i].ready;
+            const bool member_host = occupied && session_mgr_->members()[i].is_host;
+            const bool is_you = occupied && (i == local_slot);
+
+            const wope::Color bg =
+                is_you ? wope::Color{24U, 44U, 58U, 255U}
+                       : ((i & 1U) == 0U ? kPanelAlt : kBgDark);
+            draw_panel(renderer(), {38.0F, ry, 244.0F, 13.0F}, bg,
+                       is_you ? kCyan : kPanelBorder);
+            renderer().draw_rect_filled({41.0F, ry + 3.0F, 3.0F, 7.0F}, roster[i].primary_color);
+
+            char slot_buf[48]{};
+            std::snprintf(slot_buf, sizeof(slot_buf), "P%u %s", i + 1U,
+                          occupied ? (is_you ? "YOU" : "DRIVER") : "AI BOT");
+            wope::draw_pixel_text(renderer(), {48.0F, ry + 4.0F}, slot_buf,
+                                  occupied ? (is_you ? kCyan : kTextWhite) : kTextMuted, 1);
+
+            if (member_host) {
+                wope::draw_pixel_text(renderer(), {152.0F, ry + 4.0F}, "HOST", kGold, 1);
+            }
+
+            const char* ready_lbl = occupied ? (ready ? "READY" : "WAIT") : "OPEN";
+            const wope::Color ready_col = occupied ? (ready ? kGreen : kGold) : kTextMuted;
+            wope::draw_pixel_text(renderer(), {242.0F, ry + 4.0F}, ready_lbl, ready_col, 1);
+        }
+
+        const char* hint = is_host ? "1-3: TRACK   SPACE: READY   ENTER: START"
+                                   : "SPACE: READY   ESC: LEAVE";
+        draw_centered_text(renderer(), 160.0F, 190.0F, hint, kGold, 1);
+        (void)state;
+    }
+
     void render_results_screen(const entt::registry& reg,
                                const f1_racer::RaceStateComponent& state) {
         draw_panel(renderer(), {10.0F, 24.0F, 300.0F, 206.0F}, kPanelBg, kPanelBorder);
@@ -975,17 +1413,20 @@ private:
                     continue;
                 }
                 const auto& timing = reg.get<f1_racer::RacerTimingComponent>(car_e);
+                const auto& id = reg.get<f1_racer::CarIdentityComponent>(car_e);
                 const auto& profile = roster[car_idx];
+                const bool is_local =
+                    state.is_multiplayer ? (car_idx == state.local_car_index) : profile.is_player;
                 if (slot == 0U && timing.finished) {
                     leader_time = timing.finish_time;
                 }
 
                 const wope::f32 ry = 80.0F + static_cast<wope::f32>(slot) * 16.0F;
                 const wope::Color row_bg =
-                    profile.is_player ? wope::Color{24U, 44U, 58U, 255U}
-                                      : ((slot & 1U) == 0U ? kPanelAlt : kPanelBg);
+                    is_local ? wope::Color{24U, 44U, 58U, 255U}
+                             : ((slot & 1U) == 0U ? kPanelAlt : kPanelBg);
                 renderer().draw_rect_filled({16.0F, ry, 288.0F, 14.0F}, row_bg);
-                if (profile.is_player) {
+                if (is_local) {
                     renderer().draw_rect_outline({16.0F, ry, 288.0F, 14.0F}, kCyan);
                 }
 
@@ -998,8 +1439,14 @@ private:
                 wope::draw_pixel_text(renderer(), {18.0F, ry + 4.0F}, pbuf, pos_col, 1);
 
                 renderer().draw_rect_filled({31.0F, ry + 3.0F, 3.0F, 8.0F}, profile.primary_color);
-                wope::draw_pixel_text(renderer(), {38.0F, ry + 4.0F}, profile.code,
-                                      profile.is_player ? kCyan : kTextWhite, 1);
+                char drv_buf[8]{};
+                if (state.is_multiplayer && id.is_human) {
+                    std::snprintf(drv_buf, sizeof(drv_buf), "P%u", car_idx + 1U);
+                } else {
+                    std::snprintf(drv_buf, sizeof(drv_buf), "%s", profile.code);
+                }
+                wope::draw_pixel_text(renderer(), {38.0F, ry + 4.0F}, drv_buf,
+                                      is_local ? kCyan : kTextWhite, 1);
 
                 for (wope::usize li = 0U; li < 3U; ++li) {
                     const wope::f32 lx = 58.0F + static_cast<wope::f32>(li) * 36.0F;
@@ -1081,8 +1528,10 @@ private:
         }
 
         // Controls footer.
-        draw_centered_text(renderer(), 160.0F, 210.0F,
-                           "TAB: LAP LOG   ENTER: NEXT GP   R: RETRY   1-3: TRACK", kGold, 1);
+        const char* footer = state.is_multiplayer
+                                 ? "TAB: LAP LOG   ENTER/R: LEAVE ROOM"
+                                 : "TAB: LAP LOG   ENTER: NEXT GP   R: RETRY   1-3: TRACK";
+        draw_centered_text(renderer(), 160.0F, 210.0F, footer, kGold, 1);
     }
 
     wope::Scene scene_{"F1Racer"};
@@ -1102,12 +1551,17 @@ private:
     std::array<entt::entity, f1_racer::kCarCount> car_entities_{
         entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
 
-    f1_racer::AIRacerSystem* ai_system_{nullptr};
-    f1_racer::CarPhysicsSystem* physics_system_{nullptr};
-    f1_racer::RaceTimingSystem* timing_system_{nullptr};
     f1_racer::TrackOverlayRenderSystem* overlay_system_{nullptr};
 
-    wope::f32 go_flash_timer_{0.0F};
+    wope::net::WebTransport web_transport_{1U};
+    std::unique_ptr<wope::net::SessionManager> session_mgr_{};
+    std::unique_ptr<wope::net::RollbackSession> rollback_session_{};
+    f1_racer::F1Simulation f1_sim_;
+    std::vector<wope::net::WebNetCommand> ui_cmds_{};
+    bool mp_race_started_{false};
+    wope::u32 sp_tick_{0U};
+    wope::f32 status_publish_timer_{0.0F};
+    wope::u32 pace_skip_counter_{0U};
     wope::f32 engine_sfx_timer_{0.0F};
 };
 

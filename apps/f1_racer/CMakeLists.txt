@@ -2,6 +2,7 @@ add_library(wope_f1_racer_core STATIC
     src/f1_tracks.cpp
     src/f1_art.cpp
     src/f1_systems.cpp
+    src/f1_simulation.cpp
 )
 
 target_include_directories(wope_f1_racer_core
@@ -53,7 +54,8 @@ if(EMSCRIPTEN)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/web/mobile-controls.css"
             "${CMAKE_SOURCE_DIR}/web/mobile-controls.js"
+            "${CMAKE_SOURCE_DIR}/web/net-transport.js"
             "${CMAKE_BINARY_DIR}/apps/"
-        COMMENT "Copying shared mobile controls assets for wope_f1_racer"
+        COMMENT "Copying shared mobile controls and net transport assets for wope_f1_racer"
     )
 endif()

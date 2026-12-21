@@ -20,6 +20,7 @@ add_library(wope_engine STATIC
     src/net/session_manager.cpp
     src/net/snapshot_buffer.cpp
     src/net/udp_transport.cpp
+    src/net/web_transport.cpp
     src/scene/scene.cpp
 )
 
