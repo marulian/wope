@@ -42,6 +42,7 @@
 #include "wope/net/snapshot_buffer.hpp"
 #include "wope/net/transport.hpp"
 #include "wope/net/udp_transport.hpp"
+#include "wope/net/web_transport.hpp"
 #include "wope/platform/input.hpp"
 #include "wope/platform/input_frame.hpp"
 #include "wope/platform/window.hpp"

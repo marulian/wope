@@ -246,6 +246,103 @@ async function verifyMobileWasmApp(browser, baseUrl, route, viewport, label) {
   }
 }
 
+async function verifyF1MultiplayerTabs(browser, baseUrl) {
+  const targetUrl = new URL('f1_racer/', baseUrl).toString();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page1 = await context.newPage();
+  const page2 = await context.newPage();
+  const errors = [];
+  for (const [label, p] of [['tab1', page1], ['tab2', page2]]) {
+    p.on('pageerror', (err) => errors.push(`${label} pageerror: ${err.message}`));
+    p.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        errors.push(`${label} console.error: ${msg.text()}`);
+      }
+    });
+  }
+
+  try {
+    await Promise.all([
+      page1.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }),
+      page2.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }),
+    ]);
+    await Promise.all([
+      page1.waitForSelector('#status.hidden', { state: 'attached', timeout: 25000 }),
+      page2.waitForSelector('#status.hidden', { state: 'attached', timeout: 25000 }),
+    ]);
+
+    await page1.click('#mp-toggle');
+    await page1.click('#mp-tab-btn-tab');
+    await page1.fill('#mp-tab-room', 'TEST');
+    await page1.click('#mp-tab-host');
+
+    await page2.click('#mp-toggle');
+    await page2.click('#mp-tab-btn-tab');
+    await page2.fill('#mp-tab-room', 'TEST');
+    await page2.click('#mp-tab-join');
+
+    const lobbyPred = () =>
+      window.WopeNet &&
+      window.WopeNet.lastStatus &&
+      window.WopeNet.lastStatus.sessionState === 3 &&
+      window.WopeNet.lastStatus.occupiedCount === 2;
+    await Promise.all([
+      page1.waitForFunction(lobbyPred, { timeout: 20000 }),
+      page2.waitForFunction(lobbyPred, { timeout: 20000 }),
+    ]);
+
+    await page1.click('#mp-ready-btn');
+    await page2.click('#mp-ready-btn');
+    await page1.waitForFunction(
+      () => window.WopeNet && window.WopeNet.lastStatus && window.WopeNet.lastStatus.allReady === true,
+      { timeout: 10000 },
+    );
+
+    await page1.click('#mp-start-btn');
+
+    await Promise.all([page1.click('#mp-close'), page2.click('#mp-close')]);
+    await Promise.all([page1.click('#canvas'), page2.click('#canvas')]);
+
+    await page1.keyboard.down('ArrowUp');
+    await page1.keyboard.down('ArrowRight');
+    await page2.keyboard.down('KeyW');
+    await page2.keyboard.down('KeyA');
+
+    const racePred = () =>
+      window.WopeNet &&
+      window.WopeNet.lastStatus &&
+      window.WopeNet.lastStatus.sessionState === 4 &&
+      window.WopeNet.lastStatus.currentTick >= 35;
+    await Promise.all([
+      page1.waitForFunction(racePred, { timeout: 25000 }),
+      page2.waitForFunction(racePred, { timeout: 25000 }),
+    ]);
+
+    await page1.keyboard.up('ArrowUp');
+    await page1.keyboard.up('ArrowRight');
+    await page2.keyboard.up('KeyW');
+    await page2.keyboard.up('KeyA');
+
+    const [st1, st2] = await Promise.all([
+      page1.evaluate(() => window.WopeNet.lastStatus),
+      page2.evaluate(() => window.WopeNet.lastStatus),
+    ]);
+    for (const [label, st] of [['tab1', st1], ['tab2', st2]]) {
+      if (!st || st.occupiedCount !== 2 || st.currentTick < 35 || st.desyncCount !== 0) {
+        throw new Error(`F1 MP ${label} bad status: ${JSON.stringify(st)}`);
+      }
+    }
+    if (errors.length > 0) {
+      throw new Error(errors.join('\n'));
+    }
+    console.log(
+      `[PASS] F1 Rollback Multiplayer 2-Tab (ticks=${st1.currentTick}/${st2.currentTick}, rb=${st1.rollbackCount}/${st2.rollbackCount})`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const browser = await chromium.launch({
@@ -268,6 +365,7 @@ async function main() {
         await verifyWasmApp(browser, opts.url, 'battle_city/', ['ArrowUp', 'Space']);
         await verifyWasmApp(browser, opts.url, 'metal_gear_gb/', ['ArrowRight', 'KeyC', 'Space']);
         await verifyWasmApp(browser, opts.url, 'f1_racer/', ['Space', 'ArrowRight', 'KeyM']);
+        await verifyF1MultiplayerTabs(browser, opts.url);
         await verifyMobileLauncher(browser, opts.url);
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 844, height: 390 }, 'landscape');
