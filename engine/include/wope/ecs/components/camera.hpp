@@ -76,9 +76,18 @@ inline void trigger_camera_shake(Registry& registry, f32 duration, f32 intensity
     auto view = registry.template view<CameraFollow2DComponent>();
     for (auto entity : view) {
         auto& follow = view.template get<CameraFollow2DComponent>(entity);
-        follow.shake_timer = std::max(follow.shake_timer, duration);
-        follow.shake_max_duration = std::max(follow.shake_max_duration, follow.shake_timer);
-        follow.shake_intensity = std::max(follow.shake_intensity, intensity);
+        const f32 current_amp =
+            (follow.shake_timer > 0.0F && follow.shake_intensity > 0.0F)
+                ? follow.shake_intensity *
+                      (follow.shake_max_duration > 0.0F
+                           ? std::clamp(follow.shake_timer / follow.shake_max_duration, 0.0F, 1.0F)
+                           : 1.0F)
+                : 0.0F;
+        if (intensity >= current_amp) {
+            follow.shake_intensity = intensity;
+            follow.shake_timer = std::max(follow.shake_timer, duration);
+            follow.shake_max_duration = follow.shake_timer;
+        }
     }
 }
 

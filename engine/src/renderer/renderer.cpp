@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <unordered_map>
 #include <vector>
@@ -383,30 +384,41 @@ void Renderer::draw_circle_filled(Vec2 center, i32 radius, Color color) {
     }
 
     const i32 r2 = radius * radius;
-    std::vector<SDL_FRect> spans{};
-    spans.reserve(static_cast<usize>(radius * 2 + 1));
-
-    for (i32 dy = -radius; dy <= radius; ++dy) {
-        const i32 rem = r2 - dy * dy;
-        if (rem < 0) {
-            continue;
+    constexpr i32 kStackMaxRadius = 64;
+    auto fill_spans = [&](SDL_FRect* out, i32& out_count) {
+        out_count = 0;
+        for (i32 dy = -radius; dy <= radius; ++dy) {
+            const i32 rem = r2 - dy * dy;
+            if (rem < 0) {
+                continue;
+            }
+            const i32 dx = static_cast<i32>(std::sqrt(static_cast<double>(rem)));
+            out[out_count++] = SDL_FRect{
+                static_cast<f32>(cx - dx),
+                static_cast<f32>(cy + dy),
+                static_cast<f32>(dx * 2 + 1),
+                1.0F,
+            };
         }
-        const i32 dx = static_cast<i32>(std::sqrt(static_cast<double>(rem)));
-        spans.push_back(SDL_FRect{
-            static_cast<f32>(cx - dx),
-            static_cast<f32>(cy + dy),
-            static_cast<f32>(dx * 2 + 1),
-            1.0F,
-        });
-    }
-
-    if (spans.empty()) {
-        return;
-    }
+    };
 
     SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
-    SDL_RenderFillRects(impl_->renderer, spans.data(), static_cast<int>(spans.size()));
+    if (radius <= kStackMaxRadius) {
+        std::array<SDL_FRect, static_cast<usize>(kStackMaxRadius * 2 + 1)> stack_spans{};
+        i32 span_count = 0;
+        fill_spans(stack_spans.data(), span_count);
+        if (span_count > 0) {
+            SDL_RenderFillRects(impl_->renderer, stack_spans.data(), span_count);
+        }
+    } else {
+        std::vector<SDL_FRect> heap_spans(static_cast<usize>(radius * 2 + 1));
+        i32 span_count = 0;
+        fill_spans(heap_spans.data(), span_count);
+        if (span_count > 0) {
+            SDL_RenderFillRects(impl_->renderer, heap_spans.data(), span_count);
+        }
+    }
 }
 
 void Renderer::draw_dithered_triangle(Vec2 p0, Vec2 p1, Vec2 p2, Color color, u8 dither_step) {

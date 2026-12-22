@@ -72,26 +72,28 @@ void ParticleBuffer::update(f32 dt, f32 drag_rate) {
         return;
     }
 
-    const f32 damp = drag_rate > 0.0F ? std::exp(-drag_rate * dt) : 1.0F;
-    const usize cap = items_.size();
-    std::vector<Particle> alive{};
-    alive.reserve(count_);
+    if (head_ != 0U) {
+        std::rotate(items_.begin(), items_.begin() + static_cast<std::ptrdiff_t>(head_),
+                    items_.end());
+        head_ = 0U;
+    }
 
-    for (usize i = 0U; i < count_; ++i) {
-        Particle p = items_[(head_ + i) % cap];
+    const f32 damp = drag_rate > 0.0F ? std::exp(-drag_rate * dt) : 1.0F;
+    usize write = 0U;
+    for (usize read = 0U; read < count_; ++read) {
+        Particle p = items_[read];
         p.life -= dt;
         if (p.life > 0.0F) {
             p.pos += p.vel * dt;
             if (drag_rate > 0.0F) {
                 p.vel *= damp;
             }
-            alive.push_back(p);
+            items_[write++] = p;
         }
     }
 
-    items_ = std::move(alive);
-    head_ = 0U;
-    count_ = items_.size();
+    items_.resize(write);
+    count_ = write;
 }
 
 void ParticleBuffer::render(Renderer& renderer, const Vec2& world_origin,

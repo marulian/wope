@@ -710,9 +710,13 @@ private:
                 if (event.has_pos) {
                     const auto cam =
                         wope::components::resolve_primary_camera(scene_.world().registry());
-                    atten = wope::compute_distance_attenuation(event.world_pos, cam.position,
+                    const wope::Vec2 cam_center =
+                        cam.position +
+                        wope::Vec2{static_cast<wope::f32>(f1_racer::kScreenWidth) * 0.5F,
+                                   static_cast<wope::f32>(f1_racer::kPlayfieldHeight) * 0.5F};
+                    atten = wope::compute_distance_attenuation(event.world_pos, cam_center,
                                                                56.0F, 280.0F, 0.0F);
-                    audio_gain = wope::compute_distance_attenuation(event.world_pos, cam.position,
+                    audio_gain = wope::compute_distance_attenuation(event.world_pos, cam_center,
                                                                     0.0F, 460.0F, 0.15F);
                 }
 
@@ -758,7 +762,11 @@ private:
                 if (event.has_pos) {
                     const auto cam =
                         wope::components::resolve_primary_camera(scene_.world().registry());
-                    gain = wope::compute_distance_attenuation(event.world_pos, cam.position,
+                    const wope::Vec2 cam_center =
+                        cam.position +
+                        wope::Vec2{static_cast<wope::f32>(f1_racer::kScreenWidth) * 0.5F,
+                                   static_cast<wope::f32>(f1_racer::kPlayfieldHeight) * 0.5F};
+                    gain = wope::compute_distance_attenuation(event.world_pos, cam_center,
                                                               0.0F, 280.0F, 0.0F);
                 }
                 if (gain > 0.08F) {

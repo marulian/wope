@@ -1702,7 +1702,21 @@ int main() {
             return 82;
         }
         wope::systems::Camera2DSystem cam_sys{};
-        cam_sys.update(cam_world.registry(), 0.5F);
+        cam_sys.update(cam_world.registry(), 0.25F);
+        // Current decayed amplitude is 2.0; a weaker 1.0 shake must not inflate it or reset max duration.
+        wope::components::trigger_camera_shake(cam_world.registry(), 0.4F, 1.0F);
+        if (std::abs(follow.shake_timer - 0.25F) > 1.0e-4F ||
+            std::abs(follow.shake_intensity - 4.0F) > 1.0e-4F) {
+            return 83;
+        }
+        // A stronger 3.0 shake overrides amplitude cleanly.
+        wope::components::trigger_camera_shake(cam_world.registry(), 0.35F, 3.0F);
+        if (std::abs(follow.shake_timer - 0.35F) > 1.0e-4F ||
+            std::abs(follow.shake_max_duration - 0.35F) > 1.0e-4F ||
+            std::abs(follow.shake_intensity - 3.0F) > 1.0e-4F) {
+            return 83;
+        }
+        cam_sys.update(cam_world.registry(), 0.35F);
         if (follow.shake_timer != 0.0F || follow.shake_max_duration != 0.0F ||
             follow.shake_intensity != 0.0F) {
             return 83;
