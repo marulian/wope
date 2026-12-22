@@ -216,6 +216,19 @@ int test_simulation_snapshot_determinism() {
         return 41;
     }
 
+    // A truncated snapshot must fail without partially mutating live simulation state.
+    const wope::u64 h_before_bad_load = h2;
+    std::vector<wope::u8> truncated_snap(snap.begin(), snap.begin() + 32);
+    wope::net::ByteReader bad_reader{truncated_snap};
+    if (sim.load_state(bad_reader)) {
+        std::fprintf(stderr, "Truncated snapshot unexpectedly succeeded\n");
+        return 45;
+    }
+    if (wope::net::compute_simulation_hash(sim) != h_before_bad_load) {
+        std::fprintf(stderr, "Failed load_state partially mutated simulation state\n");
+        return 46;
+    }
+
     wope::net::ByteReader reader{snap};
     if (!sim.load_state(reader)) {
         return 42;
@@ -644,6 +657,265 @@ int test_online_controller_rematch_flow() {
     return 0;
 }
 
+int test_autopilot_eagle_safety() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<battle_city::BattleStateComponent>(state_e);
+
+    battle_city::BattleCitySimulation sim{reg};
+    sim.reset_match(
+        battle_city::BattleCitySimConfig{
+            .stage_index = 0U,
+            .match_seed = battle_city::encode_match_seed(0U, 0xEA61E5AF00ULL),
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .start_phase = battle_city::GamePhase::Playing,
+        },
+        state_e);
+
+    auto& state = reg.get<battle_city::BattleStateComponent>(state_e);
+    state.enemies_remaining_to_spawn = 0U;  // Isolate autopilot firing checks from enemy spawns.
+    state.player_autopilot = {true, true, false, false};
+
+    // Remove initial spawn effects so only the explicitly placed flanking test tanks act.
+    {
+        auto spawn_view = reg.view<battle_city::SpawnEffectComponent>();
+        std::vector<entt::entity> to_destroy(spawn_view.begin(), spawn_view.end());
+        reg.destroy(to_destroy.begin(), to_destroy.end());
+    }
+
+    // Remove the brick walls shielding the Eagle so any unsafe shot immediately destroys it.
+    auto& map = reg.get<wope::components::TilemapComponent>(state.tilemap_entity);
+    battle_city::set_eagle_fortress_tiles(map, battle_city::TileType::Empty);
+
+    const battle_city::BattleTextures empty_tex{};
+    battle_city::TankComponent p0_tank{
+        .sim_id = battle_city::alloc_sim_id(state),
+        .kind = battle_city::TankKind::Player,
+        .player_index = 0U,
+        .facing = battle_city::Direction::Right,
+        .move_speed = 0.0F,
+        .fire_cooldown = 0.1F,
+        .hp = 1,
+        .max_hp = 1,
+        .is_player = true,
+        .alive = true,
+    };
+    battle_city::PlayerTankComponent p0_pt{
+        .player_index = 0U,
+        .ai_turn_timer = 5.0F,
+        .ai_fire_timer = 0.0F,
+    };
+    (void)battle_city::create_tank_entity(reg, empty_tex, state, p0_tank, {64.0F, 192.0F, 0.0F},
+                                          &p0_pt, nullptr);
+
+    battle_city::TankComponent p1_tank{
+        .sim_id = battle_city::alloc_sim_id(state),
+        .kind = battle_city::TankKind::Player,
+        .player_index = 1U,
+        .facing = battle_city::Direction::Left,
+        .move_speed = 0.0F,
+        .fire_cooldown = 0.1F,
+        .hp = 1,
+        .max_hp = 1,
+        .is_player = true,
+        .alive = true,
+    };
+    battle_city::PlayerTankComponent p1_pt{
+        .player_index = 1U,
+        .ai_turn_timer = 5.0F,
+        .ai_fire_timer = 0.0F,
+    };
+    (void)battle_city::create_tank_entity(reg, empty_tex, state, p1_tank, {112.0F, 192.0F, 0.0F},
+                                          &p1_pt, nullptr);
+
+    const std::array<wope::PlayerInputFrame, 2> empty_inputs{};
+    for (wope::u32 tick = 0U; tick < 60U; ++tick) {
+        sim.advance_tick(tick, empty_inputs);
+    }
+
+    const auto& post_state = reg.get<battle_city::BattleStateComponent>(state_e);
+    const auto& eagle = reg.get<battle_city::EagleComponent>(post_state.eagle_entity);
+    if (eagle.destroyed) {
+        std::fprintf(stderr, "Autopilot tank destroyed the Eagle HQ from its flanks\n");
+        return 90;
+    }
+    if (reg.view<battle_city::BulletComponent>().size() != 0U) {
+        std::fprintf(stderr, "Autopilot tank fired unsafe bullets toward the Eagle HQ\n");
+        return 91;
+    }
+    return 0;
+}
+
+int test_multiplayer_3p_disconnect_zero_desync() {
+    constexpr wope::u32 kPeerCount = 3U;
+    constexpr wope::u32 kDisconnectTick = 220U;
+    constexpr wope::u32 kTargetTicks = 540U;
+    const std::array<wope::net::PeerId, kPeerCount> peer_ids = {10U, 20U, 30U};
+
+    wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+        .base_latency_ms = 60U,
+        .jitter_ms = 20U,
+        .packet_loss_rate = 0.12F,
+        .rng_seed = 0xBC3D15C0ULL,
+    }};
+
+    const wope::net::SessionConfig sess_cfg{
+        .max_players = battle_city::kMaxPlayers,
+        .input_delay = 2U,
+        .max_rollback_frames = 12U,
+        .checksum_interval = 30U,
+        .heartbeat_interval_s = 0.5F,
+        .disconnect_timeout_s = 1.5F,
+    };
+
+    std::array<std::unique_ptr<wope::net::LoopbackTransport>, kPeerCount> transports{};
+    std::array<std::unique_ptr<wope::net::SessionManager>, kPeerCount> sessions{};
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        transports[p] = std::make_unique<wope::net::LoopbackTransport>(net, peer_ids[p]);
+        sessions[p] = std::make_unique<wope::net::SessionManager>(*transports[p], sess_cfg);
+    }
+
+    if (!sessions[0]->create_room("DC3P")) {
+        return 100;
+    }
+    if (!sessions[1]->join_room(peer_ids[0], "DC3P") ||
+        !sessions[2]->join_room(peer_ids[0], "DC3P")) {
+        return 101;
+    }
+    for (wope::u32 step = 0U; step < 300U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->occupied_count() == kPeerCount &&
+            sessions[1]->state() == wope::net::SessionState::Lobby &&
+            sessions[2]->state() == wope::net::SessionState::Lobby) {
+            break;
+        }
+    }
+    sessions[0]->set_lobby_stage(1U);
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        sessions[p]->set_local_ready(true);
+    }
+    for (wope::u32 step = 0U; step < 300U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->all_ready() && sessions[1]->stage_id() == 1U &&
+            sessions[2]->stage_id() == 1U) {
+            break;
+        }
+    }
+    if (!sessions[0]->start_match(battle_city::encode_match_seed(1U, 0xDC302026ULL))) {
+        return 102;
+    }
+    for (wope::u32 step = 0U; step < 300U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->state() == wope::net::SessionState::InGame &&
+            sessions[1]->state() == wope::net::SessionState::InGame &&
+            sessions[2]->state() == wope::net::SessionState::InGame) {
+            break;
+        }
+    }
+
+    struct PeerRig {
+        wope::ecs::World world{};
+        entt::entity state_e{entt::null};
+        std::unique_ptr<battle_city::BattleCitySimulation> sim{};
+        std::unique_ptr<wope::net::RollbackSession> rb{};
+    };
+    std::array<std::unique_ptr<PeerRig>, kPeerCount> rigs{};
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        const wope::net::RollbackConfig rb_cfg = sessions[p]->build_rollback_config();
+        auto rig = std::make_unique<PeerRig>();
+        rig->state_e = rig->world.create_entity();
+        rig->world.registry().emplace<battle_city::BattleStateComponent>(rig->state_e);
+        rig->sim = std::make_unique<battle_city::BattleCitySimulation>(rig->world.registry());
+        rig->sim->reset_match(
+            battle_city::BattleCitySimConfig{
+                .stage_index = sessions[p]->stage_id(),
+                .match_seed = sessions[p]->match_seed(),
+                .is_multiplayer = true,
+                .human_count = rb_cfg.player_count,
+                .local_player_slot = rb_cfg.local_player_index,
+                .start_phase = battle_city::GamePhase::StageIntro,
+            },
+            rig->state_e);
+        rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *transports[p], rb_cfg);
+        rigs[p] = std::move(rig);
+    }
+
+    bool peer1_dropped = false;
+    for (wope::u32 iter = 0U; iter < 4000U; ++iter) {
+        net.advance_time_ms(16U);
+        bool survivors_done = true;
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            if (p == 1U) {
+                const wope::u32 p1_cur = rigs[p]->rb->stats().current_tick;
+                if (p1_cur >= kDisconnectTick) {
+                    peer1_dropped = true;
+                    continue;  // Abrupt silent disconnect (no LeaveRoomPacket).
+                }
+                (void)rigs[p]->rb->advance_frame(make_test_tank_input(p, p1_cur), 1.0F / 60.0F);
+                continue;
+            }
+            const wope::u32 cur = rigs[p]->rb->stats().current_tick;
+            if (cur < kTargetTicks) {
+                survivors_done = false;
+                (void)rigs[p]->rb->advance_frame(make_test_tank_input(p, cur), 1.0F / 60.0F);
+            } else {
+                rigs[p]->rb->poll_network(1.0F / 60.0F);
+            }
+        }
+        if (peer1_dropped && survivors_done) {
+            break;
+        }
+    }
+
+    for (wope::u32 flush = 0U; flush < 60U; ++flush) {
+        net.advance_time_ms(16U);
+        rigs[0]->rb->poll_network(1.0F / 60.0F);
+        rigs[2]->rb->poll_network(1.0F / 60.0F);
+    }
+
+    if (!peer1_dropped) {
+        return 103;
+    }
+    for (const wope::u32 p : {0U, 2U}) {
+        const auto& st = rigs[p]->rb->stats();
+        const auto& bstate =
+            rigs[p]->world.registry().get<battle_city::BattleStateComponent>(rigs[p]->state_e);
+        if (st.current_tick != kTargetTicks) {
+            std::fprintf(stderr, "Survivor peer %u stalled at tick %u\n", p, st.current_tick);
+            return 104;
+        }
+        if (st.desync_count != 0U) {
+            std::fprintf(stderr, "Survivor peer %u detected %u desyncs\n", p, st.desync_count);
+            return 105;
+        }
+        if ((st.disconnected_mask & 2U) == 0U || !bstate.player_autopilot[1]) {
+            std::fprintf(stderr, "Survivor peer %u missing autopilot takeover for P2\n", p);
+            return 106;
+        }
+    }
+
+    const wope::u64 h0 = wope::net::compute_simulation_hash(*rigs[0]->sim);
+    const wope::u64 h2 = wope::net::compute_simulation_hash(*rigs[2]->sim);
+    if (h0 != h2) {
+        std::fprintf(stderr, "3P disconnect survivor hash mismatch: %llu vs %llu\n",
+                     static_cast<unsigned long long>(h0), static_cast<unsigned long long>(h2));
+        return 107;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -651,7 +923,7 @@ int main() {
         const char* name;
         int (*fn)();
     };
-    const std::array<Case, 7> cases = {{
+    const std::array<Case, 9> cases = {{
         {"test_stages_and_art", test_stages_and_art},
         {"test_seed_encoding", test_seed_encoding},
         {"test_simulation_snapshot_determinism", test_simulation_snapshot_determinism},
@@ -659,6 +931,8 @@ int main() {
         {"test_multiplayer_rollback_zero_desync", test_multiplayer_rollback_zero_desync},
         {"test_multiplayer_disconnect_ai_takeover", test_multiplayer_disconnect_ai_takeover},
         {"test_online_controller_rematch_flow", test_online_controller_rematch_flow},
+        {"test_autopilot_eagle_safety", test_autopilot_eagle_safety},
+        {"test_multiplayer_3p_disconnect_zero_desync", test_multiplayer_3p_disconnect_zero_desync},
     }};
 
     for (const auto& c : cases) {

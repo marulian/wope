@@ -301,13 +301,13 @@ void sort_by_key(std::vector<SortedEntity>& items) {
 }
 
 [[nodiscard]] bool is_safe_to_fire_from(Direction facing, const wope::Vec3& pos) noexcept {
-    if (facing == Direction::Down && pos.x >= 80.0F && pos.x <= 128.0F) {
+    if (facing == Direction::Down && pos.x >= 76.0F && pos.x <= 120.0F) {
         return false;
     }
-    if (facing == Direction::Right && pos.y >= 176.0F && pos.x < 96.0F) {
+    if (facing == Direction::Right && pos.y >= 174.0F && pos.x <= 112.0F) {
         return false;
     }
-    if (facing == Direction::Left && pos.y >= 176.0F && pos.x > 112.0F) {
+    if (facing == Direction::Left && pos.y >= 174.0F && pos.x >= 86.0F) {
         return false;
     }
     return true;

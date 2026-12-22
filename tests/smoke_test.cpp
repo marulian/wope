@@ -607,6 +607,18 @@ int main() {
             return 46;
         }
 
+        wope::net::PeerDisconnectPacket pd_pkt{.player_slot = 2U, .disconnect_tick = 219U};
+        wope::net::encode_peer_disconnect(pd_pkt, wire);
+        wope::net::PeerDisconnectPacket pd_dec{};
+        if (!wope::net::decode_peer_disconnect(wire, pd_dec) || pd_dec.player_slot != 2U ||
+            pd_dec.disconnect_tick != 219U) {
+            return 46;
+        }
+        wire.pop_back();
+        if (wope::net::decode_peer_disconnect(wire, pd_dec)) {
+            return 46;
+        }
+
         constexpr wope::u32 kTotalTicks = 600U;
         constexpr wope::u32 kInputDelay = 2U;
         wope::net::LoopbackNetwork net(wope::net::SimulatedLinkConfig{

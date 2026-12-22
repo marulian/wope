@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -229,20 +230,18 @@ protected:
         if (state.is_multiplayer &&
             (state.phase == battle_city::GamePhase::GameOver ||
              state.phase == battle_city::GamePhase::Victory)) {
+            mp_end_input_delay_ = std::max(0.0F, mp_end_input_delay_ - dt);
             if (input().is_key_pressed(wope::KeyCode::R)) {
                 online_.leave_room();
                 return;
             }
-            if (confirm_pressed || input().is_key_pressed(wope::KeyCode::Space)) {
-                if (online_.is_host()) {
-                    (void)online_.return_to_lobby();
-                } else {
-                    online_.leave_room();
-                }
+            if (online_.is_host() && confirm_pressed && mp_end_input_delay_ <= 0.0F) {
+                (void)online_.return_to_lobby();
                 return;
             }
             return;
         }
+        mp_end_input_delay_ = 0.6F;
 
         if (state.is_multiplayer) {
             return;
@@ -461,16 +460,28 @@ private:
 
     void render_hud(const battle_city::BattleStateComponent& state) {
         // Top header strip: Score.
+        const wope::u32 hud_player_count =
+            (state.phase == battle_city::GamePhase::MultiplayerLobby && online_.session() != nullptr)
+                ? std::max(1U, online_.session()->occupied_count())
+                : state.active_player_count;
         char score_buf[32]{};
-        std::snprintf(score_buf, sizeof(score_buf), "%uP %06u", state.active_player_count,
-                      state.score);
+        std::snprintf(score_buf, sizeof(score_buf), "%uP %06u", hud_player_count, state.score);
         wope::draw_pixel_text(renderer(), {16.0F, 5.0F}, score_buf, battle_city::kNesWhite, 1);
 
         if (state.is_multiplayer) {
-            char you_buf[16]{};
-            std::snprintf(you_buf, sizeof(you_buf), "YOU:P%u", state.local_player_index + 1U);
-            wope::draw_pixel_text(renderer(), {92.0F, 5.0F}, you_buf,
-                                  battle_city::player_accent_color(state.local_player_index), 1);
+            const bool in_lobby_phase =
+                (state.phase == battle_city::GamePhase::MultiplayerLobby);
+            const bool lobby_ready =
+                online_.session() != nullptr &&
+                online_.session()->state() == wope::net::SessionState::Lobby;
+            if (!in_lobby_phase || lobby_ready) {
+                const wope::u32 shown_slot =
+                    in_lobby_phase ? online_.local_slot() : state.local_player_index;
+                char you_buf[16]{};
+                std::snprintf(you_buf, sizeof(you_buf), "YOU:P%u", shown_slot + 1U);
+                wope::draw_pixel_text(renderer(), {92.0F, 5.0F}, you_buf,
+                                      battle_city::player_accent_color(shown_slot), 1);
+            }
         }
 
         if (state.freeze_timer > 0.0F) {
@@ -710,7 +721,7 @@ private:
                                          battle_city::kNesWhite, 1);
         } else if (state.phase == battle_city::GamePhase::GameOver) {
             if (state.is_multiplayer) {
-                const wope::f32 y = std::min(state.game_over_y, 70.0F);
+                const wope::f32 y = std::max(70.0F, state.game_over_y - 38.0F);
                 const wope::f32 rows_h = static_cast<wope::f32>(state.active_player_count) * 11.0F;
                 const wope::f32 panel_h = 54.0F + rows_h;
                 wope::ui::draw_panel(renderer(), {46.0F, y, 148.0F, panel_h},
@@ -786,6 +797,7 @@ private:
     wope::net::OnlineController online_;
     wope::u32 sp_tick_{0U};
     wope::u32 match_nonce_{0U};
+    wope::f32 mp_end_input_delay_{0.6F};
 };
 
 int main() {
