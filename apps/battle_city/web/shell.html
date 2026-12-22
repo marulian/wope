@@ -16,6 +16,9 @@
       --wope-muted: #a69c8e;
       --wope-accent: #e79c21;
       --wope-accent-strong: #f5b94c;
+      --wope-cyan: #3cbcfc;
+      --wope-green: #58d854;
+      --wope-gold: #e79c21;
       --wope-aspect-w: 256;
       --wope-aspect-h: 240;
     }
@@ -63,6 +66,7 @@
     }
   </style>
   <link rel="stylesheet" href="../mobile-controls.css">
+  <link rel="stylesheet" href="../mp-drawer.css">
 </head>
 <body>
   <div id="status">Loading Battle City WebAssembly...</div>
@@ -74,6 +78,8 @@
   </div>
 
   <script src="../mobile-controls.js"></script>
+  <script src="../net-transport.js"></script>
+  <script src="../mp-drawer.js"></script>
   <script>
     var statusElement = document.getElementById('status');
     var canvasElement = document.getElementById('canvas');
@@ -86,11 +92,27 @@
       e.preventDefault();
     }, { passive: false });
 
+    function isEditableTarget(target) {
+      if (!target) return false;
+      var tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    }
+
     window.addEventListener('keydown', function (e) {
+      if (isEditableTarget(e.target)) {
+        e.stopPropagation();
+        return;
+      }
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].indexOf(e.code) !== -1) {
         e.preventDefault();
       }
-    }, { passive: false });
+    }, { capture: true, passive: false });
+
+    window.addEventListener('keyup', function (e) {
+      if (isEditableTarget(e.target)) {
+        e.stopPropagation();
+      }
+    }, { capture: true });
 
     if (window.WopeMobileControls) {
       window.WopeMobileControls.init({
@@ -104,6 +126,21 @@
           { label: 'RST', title: 'Restart Stage', code: 'KeyR' },
           { label: 'DBG', title: 'Toggle Debug', code: 'KeyB' }
         ]
+      });
+    }
+
+    if (window.WopeMpDrawer) {
+      window.WopeMpDrawer.init({
+        canvas: canvasElement,
+        title: 'BATTLE CITY CO-OP MP',
+        stageLabel: 'Stage',
+        stages: [
+          { id: 0, label: '1. Classic Arena' },
+          { id: 1, label: '2. River Crossing' },
+          { id: 2, label: '3. Iron Fortress' }
+        ],
+        maxPlayers: 4,
+        emptySlotLabel: 'OPEN SLOT'
       });
     }
 
