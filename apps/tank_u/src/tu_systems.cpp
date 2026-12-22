@@ -1,13 +1,13 @@
-#include "bc_systems.hpp"
+#include "tu_systems.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <entt/entity/registry.hpp>
 
-#include "bc_art.hpp"
-#include "bc_components.hpp"
-#include "bc_stages.hpp"
+#include "tu_art.hpp"
+#include "tu_components.hpp"
+#include "tu_stages.hpp"
 #include "wope/core/events.hpp"
 #include "wope/ecs/components/physics2d.hpp"
 #include "wope/ecs/components/sprite.hpp"
@@ -17,16 +17,16 @@
 #include "wope/platform/input.hpp"
 #include "wope/platform/input_frame.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
 namespace {
 
-[[nodiscard]] BattleStateComponent* find_battle_state(entt::registry& registry) {
-    BattleStateComponent* found = nullptr;
-    auto view = registry.view<BattleStateComponent>();
+[[nodiscard]] TankUStateComponent* find_tank_u_state(entt::registry& registry) {
+    TankUStateComponent* found = nullptr;
+    auto view = registry.view<TankUStateComponent>();
     for (auto entity : view) {
         if (found == nullptr) {
-            found = &view.get<BattleStateComponent>(entity);
+            found = &view.get<TankUStateComponent>(entity);
         }
     }
     return found;
@@ -66,8 +66,8 @@ namespace {
     return 1U;
 }
 
-void spawn_explosion(entt::registry& registry, const BattleTextures& textures,
-                     BattleStateComponent& state, wope::Vec2 center, bool large) {
+void spawn_explosion(entt::registry& registry, const TankUTextures& textures,
+                     TankUStateComponent& state, wope::Vec2 center, bool large) {
     const wope::f32 half = static_cast<wope::f32>(kExplosionSize) * 0.5F;
     const ExplosionComponent exp{
         .sim_id = alloc_sim_id(state),
@@ -80,8 +80,8 @@ void spawn_explosion(entt::registry& registry, const BattleTextures& textures,
                                   {center.x - half, center.y - half, 0.0F});
 }
 
-void spawn_shield_ring(entt::registry& registry, const BattleTextures& textures,
-                       BattleStateComponent& state, const TankComponent& owner_tank,
+void spawn_shield_ring(entt::registry& registry, const TankUTextures& textures,
+                       TankUStateComponent& state, const TankComponent& owner_tank,
                        const wope::Vec3& pos) {
     const ShieldRingComponent ring{
         .sim_id = alloc_sim_id(state),
@@ -93,8 +93,8 @@ void spawn_shield_ring(entt::registry& registry, const BattleTextures& textures,
     (void)create_shield_ring_entity(registry, textures, ring, pos);
 }
 
-void spawn_bullet_for_tank(entt::registry& registry, const BattleTextures& textures,
-                           BattleStateComponent& state, const TankComponent& tank,
+void spawn_bullet_for_tank(entt::registry& registry, const TankUTextures& textures,
+                           TankUStateComponent& state, const TankComponent& tank,
                            const wope::Vec3& tank_pos) {
     wope::f32 bx = tank_pos.x + 6.0F;
     wope::f32 by = tank_pos.y + 6.0F;
@@ -139,8 +139,8 @@ void spawn_bullet_for_tank(entt::registry& registry, const BattleTextures& textu
     (void)create_bullet_entity(registry, textures, bullet, {bx, by, 0.0F});
 }
 
-void queue_player_spawn(entt::registry& registry, const BattleTextures& textures,
-                        BattleStateComponent& state, wope::u32 player_index) {
+void queue_player_spawn(entt::registry& registry, const TankUTextures& textures,
+                        TankUStateComponent& state, wope::u32 player_index) {
     const wope::Vec2 pad = player_spawn_pos(player_index);
     const SpawnEffectComponent sp{
         .sim_id = alloc_sim_id(state),
@@ -155,8 +155,8 @@ void queue_player_spawn(entt::registry& registry, const BattleTextures& textures
     (void)create_spawn_effect_entity(registry, textures, sp, {pad.x, pad.y, 0.0F});
 }
 
-void create_tank_from_spawn(entt::registry& registry, const BattleTextures& textures,
-                            BattleStateComponent& state, const SpawnEffectComponent& sp,
+void create_tank_from_spawn(entt::registry& registry, const TankUTextures& textures,
+                            TankUStateComponent& state, const SpawnEffectComponent& sp,
                             const wope::Vec3& pos) {
     TankComponent tc{};
     tc.sim_id = alloc_sim_id(state);
@@ -240,8 +240,8 @@ void create_tank_from_spawn(entt::registry& registry, const BattleTextures& text
     return false;
 }
 
-void spawn_random_powerup(entt::registry& registry, const BattleTextures& textures,
-                          BattleStateComponent& state) {
+void spawn_random_powerup(entt::registry& registry, const TankUTextures& textures,
+                          TankUStateComponent& state) {
     if (!registry.valid(state.tilemap_entity)) {
         return;
     }
@@ -269,7 +269,7 @@ void spawn_random_powerup(entt::registry& registry, const BattleTextures& textur
     (void)create_powerup_entity(registry, textures, pu, {chosen.x, chosen.y, 0.0F});
 }
 
-void trigger_game_over(BattleStateComponent& state) noexcept {
+void trigger_game_over(TankUStateComponent& state) noexcept {
     if (state.phase != GamePhase::GameOver && state.phase != GamePhase::Victory) {
         state.phase = GamePhase::GameOver;
         state.phase_timer = 0.0F;
@@ -277,7 +277,7 @@ void trigger_game_over(BattleStateComponent& state) noexcept {
     }
 }
 
-void check_stage_clear(BattleStateComponent& state) noexcept {
+void check_stage_clear(TankUStateComponent& state) noexcept {
     if (state.phase == GamePhase::Playing && state.enemies_alive == 0U &&
         state.enemies_remaining_to_spawn == 0U) {
         if (state.stage_index + 1U >= kStageCount) {
@@ -314,7 +314,7 @@ void sort_by_key(std::vector<SortedEntity>& items) {
 }
 
 [[nodiscard]] wope::PlayerInputFrame synthesize_autopilot_input(
-    BattleStateComponent& state, PlayerTankComponent& player, const TankComponent& tank,
+    TankUStateComponent& state, PlayerTankComponent& player, const TankComponent& tank,
     const wope::Vec3& tf_pos, const std::vector<wope::Vec3>& sorted_enemies, wope::f32 dt) noexcept {
     player.ai_turn_timer -= dt;
     player.ai_fire_timer -= dt;
@@ -378,7 +378,7 @@ void sort_by_key(std::vector<SortedEntity>& items) {
 
 }  // namespace
 
-wope::PlayerInputFrame sample_local_bc_input(const wope::Input& input, wope::u32 gamepad_slot,
+wope::PlayerInputFrame sample_local_tu_input(const wope::Input& input, wope::u32 gamepad_slot,
                                              bool include_keyboard) noexcept {
     static const wope::InputActionMap kActionMap = []() {
         wope::InputActionMap map{};
@@ -395,7 +395,7 @@ wope::PlayerInputFrame sample_local_bc_input(const wope::Input& input, wope::u32
     return kActionMap.sample(input, gamepad_slot, include_keyboard);
 }
 
-wope::u32 alloc_sim_id(BattleStateComponent& state) noexcept {
+wope::u32 alloc_sim_id(TankUStateComponent& state) noexcept {
     if (state.next_sim_id == 0U) {
         state.next_sim_id = 1U;
     }
@@ -469,8 +469,8 @@ void update_powerup_sprite_rect(const PowerUpComponent& pu,
     sprite.visible = (static_cast<int>(pu.blink_timer * 8.0F) % 2 == 0);
 }
 
-entt::entity create_tank_entity(entt::registry& registry, const BattleTextures& textures,
-                                BattleStateComponent& state, const TankComponent& tank,
+entt::entity create_tank_entity(entt::registry& registry, const TankUTextures& textures,
+                                TankUStateComponent& state, const TankComponent& tank,
                                 const wope::Vec3& pos, const PlayerTankComponent* player_opt,
                                 const EnemyTankComponent* enemy_opt) {
     const auto entity = registry.create();
@@ -515,7 +515,7 @@ entt::entity create_tank_entity(entt::registry& registry, const BattleTextures& 
     return entity;
 }
 
-entt::entity create_bullet_entity(entt::registry& registry, const BattleTextures& textures,
+entt::entity create_bullet_entity(entt::registry& registry, const TankUTextures& textures,
                                   const BulletComponent& bullet, const wope::Vec3& pos) {
     const auto entity = registry.create();
     registry.emplace<wope::components::TransformComponent>(
@@ -531,7 +531,7 @@ entt::entity create_bullet_entity(entt::registry& registry, const BattleTextures
     return entity;
 }
 
-entt::entity create_spawn_effect_entity(entt::registry& registry, const BattleTextures& textures,
+entt::entity create_spawn_effect_entity(entt::registry& registry, const TankUTextures& textures,
                                         const SpawnEffectComponent& sp, const wope::Vec3& pos) {
     const auto entity = registry.create();
     registry.emplace<wope::components::TransformComponent>(
@@ -547,7 +547,7 @@ entt::entity create_spawn_effect_entity(entt::registry& registry, const BattleTe
     return entity;
 }
 
-entt::entity create_powerup_entity(entt::registry& registry, const BattleTextures& textures,
+entt::entity create_powerup_entity(entt::registry& registry, const TankUTextures& textures,
                                    const PowerUpComponent& pu, const wope::Vec3& pos) {
     const auto entity = registry.create();
     registry.emplace<wope::components::TransformComponent>(
@@ -563,7 +563,7 @@ entt::entity create_powerup_entity(entt::registry& registry, const BattleTexture
     return entity;
 }
 
-entt::entity create_explosion_entity(entt::registry& registry, const BattleTextures& textures,
+entt::entity create_explosion_entity(entt::registry& registry, const TankUTextures& textures,
                                      const ExplosionComponent& exp, const wope::Vec3& pos) {
     const auto entity = registry.create();
     registry.emplace<wope::components::TransformComponent>(
@@ -579,7 +579,7 @@ entt::entity create_explosion_entity(entt::registry& registry, const BattleTextu
     return entity;
 }
 
-entt::entity create_shield_ring_entity(entt::registry& registry, const BattleTextures& textures,
+entt::entity create_shield_ring_entity(entt::registry& registry, const TankUTextures& textures,
                                        const ShieldRingComponent& ring, const wope::Vec3& pos) {
     const auto entity = registry.create();
     registry.emplace<wope::components::TransformComponent>(
@@ -595,12 +595,12 @@ entt::entity create_shield_ring_entity(entt::registry& registry, const BattleTex
     return entity;
 }
 
-SpawnAndEffectsSystem::SpawnAndEffectsSystem(const BattleTextures& textures,
+SpawnAndEffectsSystem::SpawnAndEffectsSystem(const TankUTextures& textures,
                                              const std::vector<TankKind>& wave_queue)
     : textures_(textures), wave_queue_(wave_queue) {}
 
 void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_battle_state(registry);
+    auto* state = find_tank_u_state(registry);
     if (state == nullptr) {
         return;
     }
@@ -801,14 +801,14 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 }
 
-PlayerTankSystem::PlayerTankSystem(const BattleTextures& textures) : textures_(textures) {}
+PlayerTankSystem::PlayerTankSystem(const TankUTextures& textures) : textures_(textures) {}
 
 void PlayerTankSystem::set_inputs(std::span<const wope::PlayerInputFrame> inputs) noexcept {
     inputs_ = inputs;
 }
 
 void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_battle_state(registry);
+    auto* state = find_tank_u_state(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         inputs_ = {};
         return;
@@ -957,7 +957,7 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
 }
 
 EnemyTankAISystem::EnemyTankAISystem(entt::registry& registry, wope::EventBus& events,
-                                     const BattleTextures& textures)
+                                     const TankUTextures& textures)
     : registry_(registry), events_(events), textures_(textures) {
     events_.dispatcher().sink<wope::WallHitEvent>().connect<&EnemyTankAISystem::on_wall_hit>(this);
 }
@@ -978,7 +978,7 @@ void EnemyTankAISystem::on_wall_hit(const wope::WallHitEvent& event) {
 }
 
 void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_battle_state(registry);
+    auto* state = find_tank_u_state(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
@@ -1056,7 +1056,7 @@ void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
 }
 
 void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
-    const auto* state = find_battle_state(registry);
+    const auto* state = find_tank_u_state(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
@@ -1111,10 +1111,10 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 }
 
-BulletSystem::BulletSystem(const BattleTextures& textures) : textures_(textures) {}
+BulletSystem::BulletSystem(const TankUTextures& textures) : textures_(textures) {}
 
 void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_battle_state(registry);
+    auto* state = find_tank_u_state(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
@@ -1198,7 +1198,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
                             if (idx < map->tiles.size()) {
                                 map->tiles[idx] = static_cast<wope::u16>(TileType::Empty);
                             }
-                            // Classic Battle City 2-subtile wide blast along perpendicular axis.
+                            // Classic 2-subtile wide blast along perpendicular axis.
                             const wope::i32 ntx =
                                 (b.dir == Direction::Up || b.dir == Direction::Down)
                                     ? (tx ^ 1)
@@ -1385,10 +1385,10 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 }
 
-PowerUpSystem::PowerUpSystem(const BattleTextures& textures) : textures_(textures) {}
+PowerUpSystem::PowerUpSystem(const TankUTextures& textures) : textures_(textures) {}
 
 void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_battle_state(registry);
+    auto* state = find_tank_u_state(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
@@ -1533,4 +1533,4 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 }
 
-}  // namespace battle_city
+}  // namespace tank_u

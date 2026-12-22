@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#121212">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>WOPE Battle City</title>
+  <title>WOPE Tank U</title>
   <style>
     :root {
       --wope-bg: #121212;
@@ -69,7 +69,7 @@
   <link rel="stylesheet" href="../mp-drawer.css">
 </head>
 <body>
-  <div id="status">Loading Battle City WebAssembly...</div>
+  <div id="status">Loading Tank U WebAssembly...</div>
   <div id="stage-wrap">
     <canvas id="canvas" width="768" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
   </div>
@@ -132,7 +132,7 @@
     if (window.WopeMpDrawer) {
       window.WopeMpDrawer.init({
         canvas: canvasElement,
-        title: 'BATTLE CITY CO-OP MP',
+        title: 'TANK U CO-OP MP',
         stageLabel: 'Stage',
         stages: [
           { id: 0, label: '1. Classic Arena' },
@@ -162,7 +162,7 @@
         Module.setStatus('');
       }
     };
-    Module.setStatus('Loading Battle City WebAssembly...');
+    Module.setStatus('Loading Tank U WebAssembly...');
   </script>
   {{{ SCRIPT }}}
 </body>

@@ -4,12 +4,12 @@
 #include <memory>
 #include <vector>
 
-#include "bc_art.hpp"
-#include "bc_components.hpp"
-#include "bc_simulation.hpp"
-#include "bc_stages.hpp"
-#include "bc_systems.hpp"
-#include "bc_types.hpp"
+#include "tu_art.hpp"
+#include "tu_components.hpp"
+#include "tu_simulation.hpp"
+#include "tu_stages.hpp"
+#include "tu_systems.hpp"
+#include "tu_types.hpp"
 #include "wope/wope.hpp"
 
 namespace {
@@ -46,28 +46,28 @@ namespace {
         frame.move_x = (slot % 2U == 0U) ? 127 : -127;
     }
     if (phase < 140U && ((tick + slot * 13U) % 18U) < 4U) {
-        frame.buttons = battle_city::kInputBtnFire;
+        frame.buttons = tank_u::kInputBtnFire;
     }
     return frame;
 }
 
 int test_stages_and_art() {
-    const auto solid = battle_city::build_battle_city_solid_flags();
-    for (wope::u32 s = 0U; s < battle_city::kStageCount; ++s) {
-        const auto stage = battle_city::load_stage(s);
-        if (stage.name == nullptr || stage.tiles.size() != battle_city::kGridSize * battle_city::kGridSize ||
+    const auto solid = tank_u::build_tank_u_solid_flags();
+    for (wope::u32 s = 0U; s < tank_u::kStageCount; ++s) {
+        const auto stage = tank_u::load_stage(s);
+        if (stage.name == nullptr || stage.tiles.size() != tank_u::kGridSize * tank_u::kGridSize ||
             stage.enemy_wave.empty()) {
             std::fprintf(stderr, "Stage %u invalid dimensions/wave\n", s);
             return 10;
         }
         // All 4 player spawn pads must be clear of solid tiles.
-        for (wope::u32 p = 0U; p < battle_city::kMaxPlayers; ++p) {
-            const wope::Vec2 pad = battle_city::player_spawn_pos(p);
+        for (wope::u32 p = 0U; p < tank_u::kMaxPlayers; ++p) {
+            const wope::Vec2 pad = tank_u::player_spawn_pos(p);
             const wope::u32 tx = static_cast<wope::u32>(pad.x / 8.0F);
             const wope::u32 ty = static_cast<wope::u32>(pad.y / 8.0F);
             for (wope::u32 dy = 0U; dy < 2U; ++dy) {
                 for (wope::u32 dx = 0U; dx < 2U; ++dx) {
-                    const wope::usize idx = static_cast<wope::usize>(ty + dy) * battle_city::kGridSize +
+                    const wope::usize idx = static_cast<wope::usize>(ty + dy) * tank_u::kGridSize +
                                             static_cast<wope::usize>(tx + dx);
                     const wope::u16 tile = stage.tiles[idx];
                     if (tile < solid.size() && solid[tile] != 0U) {
@@ -80,51 +80,51 @@ int test_stages_and_art() {
         }
     }
 
-    const auto tileset = battle_city::build_tileset_rgba();
-    const wope::usize tileset_bytes = static_cast<wope::usize>(battle_city::kTilesetWidth) *
-                                      static_cast<wope::usize>(battle_city::kTilesetHeight) * 4U;
+    const auto tileset = tank_u::build_tileset_rgba();
+    const wope::usize tileset_bytes = static_cast<wope::usize>(tank_u::kTilesetWidth) *
+                                      static_cast<wope::usize>(tank_u::kTilesetHeight) * 4U;
     if (tileset.size() != tileset_bytes) {
         return 12;
     }
 
-    if (!is_cutout_rgba(battle_city::build_tank_sheet_rgba(),
-                        static_cast<wope::usize>(battle_city::kTankSheetWidth) *
-                            static_cast<wope::usize>(battle_city::kTankSheetHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_tank_sheet_rgba(),
+                        static_cast<wope::usize>(tank_u::kTankSheetWidth) *
+                            static_cast<wope::usize>(tank_u::kTankSheetHeight) * 4U)) {
         return 13;
     }
-    if (!is_cutout_rgba(battle_city::build_forest_tile_rgba(),
-                        static_cast<wope::usize>(battle_city::kSubTileSize) *
-                            static_cast<wope::usize>(battle_city::kSubTileSize) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_forest_tile_rgba(),
+                        static_cast<wope::usize>(tank_u::kSubTileSize) *
+                            static_cast<wope::usize>(tank_u::kSubTileSize) * 4U)) {
         return 14;
     }
-    if (!is_cutout_rgba(battle_city::build_eagle_sheet_rgba(),
-                        static_cast<wope::usize>(battle_city::kEagleSheetWidth) *
-                            static_cast<wope::usize>(battle_city::kEagleSheetHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_eagle_sheet_rgba(),
+                        static_cast<wope::usize>(tank_u::kEagleSheetWidth) *
+                            static_cast<wope::usize>(tank_u::kEagleSheetHeight) * 4U)) {
         return 15;
     }
-    if (!is_cutout_rgba(battle_city::build_bullet_sheet_rgba(),
-                        static_cast<wope::usize>(battle_city::kBulletSheetWidth) *
-                            static_cast<wope::usize>(battle_city::kBulletSheetHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_bullet_sheet_rgba(),
+                        static_cast<wope::usize>(tank_u::kBulletSheetWidth) *
+                            static_cast<wope::usize>(tank_u::kBulletSheetHeight) * 4U)) {
         return 16;
     }
-    if (!is_cutout_rgba(battle_city::build_explosion_sheet_rgba(),
-                        static_cast<wope::usize>(battle_city::kExplosionSheetWidth) *
-                            static_cast<wope::usize>(battle_city::kExplosionSheetHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_explosion_sheet_rgba(),
+                        static_cast<wope::usize>(tank_u::kExplosionSheetWidth) *
+                            static_cast<wope::usize>(tank_u::kExplosionSheetHeight) * 4U)) {
         return 17;
     }
-    if (!is_cutout_rgba(battle_city::build_spawn_star_sheet_rgba(),
-                        static_cast<wope::usize>(battle_city::kSpawnStarSheetWidth) *
-                            static_cast<wope::usize>(battle_city::kSpawnStarSheetHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_spawn_star_sheet_rgba(),
+                        static_cast<wope::usize>(tank_u::kSpawnStarSheetWidth) *
+                            static_cast<wope::usize>(tank_u::kSpawnStarSheetHeight) * 4U)) {
         return 18;
     }
-    if (!is_cutout_rgba(battle_city::build_shield_sheet_rgba(),
-                        static_cast<wope::usize>(battle_city::kShieldSheetWidth) *
-                            static_cast<wope::usize>(battle_city::kShieldSheetHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_shield_sheet_rgba(),
+                        static_cast<wope::usize>(tank_u::kShieldSheetWidth) *
+                            static_cast<wope::usize>(tank_u::kShieldSheetHeight) * 4U)) {
         return 19;
     }
-    const auto powerups = battle_city::build_powerup_sheet_rgba();
-    const wope::usize powerup_bytes = static_cast<wope::usize>(battle_city::kPowerUpSheetWidth) *
-                                      static_cast<wope::usize>(battle_city::kPowerUpSheetHeight) *
+    const auto powerups = tank_u::build_powerup_sheet_rgba();
+    const wope::usize powerup_bytes = static_cast<wope::usize>(tank_u::kPowerUpSheetWidth) *
+                                      static_cast<wope::usize>(tank_u::kPowerUpSheetHeight) *
                                       4U;
     if (powerups.size() != powerup_bytes) {
         return 20;
@@ -140,9 +140,9 @@ int test_stages_and_art() {
     if (!pu_opaque) {
         return 20;
     }
-    if (!is_cutout_rgba(battle_city::build_hud_icons_rgba(),
-                        static_cast<wope::usize>(battle_city::kHudIconWidth) *
-                            static_cast<wope::usize>(battle_city::kHudIconHeight) * 4U)) {
+    if (!is_cutout_rgba(tank_u::build_hud_icons_rgba(),
+                        static_cast<wope::usize>(tank_u::kHudIconWidth) *
+                            static_cast<wope::usize>(tank_u::kHudIconHeight) * 4U)) {
         return 21;
     }
     return 0;
@@ -150,16 +150,16 @@ int test_stages_and_art() {
 
 int test_seed_encoding() {
     const wope::u64 upper = 0xCAFEBABE12345600ULL;
-    for (wope::u32 s = 0U; s < battle_city::kStageCount; ++s) {
-        const wope::u64 seed = battle_city::encode_match_seed(s, upper);
-        if (battle_city::decode_match_stage(seed) != s) {
+    for (wope::u32 s = 0U; s < tank_u::kStageCount; ++s) {
+        const wope::u64 seed = tank_u::encode_match_seed(s, upper);
+        if (tank_u::decode_match_stage(seed) != s) {
             return 30;
         }
         if ((seed & ~0xFFULL) != (upper & ~0xFFULL)) {
             return 31;
         }
     }
-    if (battle_city::decode_match_stage(0x00FFULL) != 0U) {
+    if (tank_u::decode_match_stage(0x00FFULL) != 0U) {
         return 32;
     }
     return 0;
@@ -169,17 +169,17 @@ int test_simulation_snapshot_determinism() {
     wope::ecs::World world{};
     auto& reg = world.registry();
     const auto state_e = world.create_entity();
-    reg.emplace<battle_city::BattleStateComponent>(state_e);
+    reg.emplace<tank_u::TankUStateComponent>(state_e);
 
-    battle_city::BattleCitySimulation sim{reg};
+    tank_u::TankUSimulation sim{reg};
     sim.reset_match(
-        battle_city::BattleCitySimConfig{
+        tank_u::TankUSimConfig{
             .stage_index = 0U,
-            .match_seed = battle_city::encode_match_seed(0U, 0x1122334455667700ULL),
+            .match_seed = tank_u::encode_match_seed(0U, 0x1122334455667700ULL),
             .is_multiplayer = true,
             .human_count = 2U,
             .local_player_slot = 0U,
-            .start_phase = battle_city::GamePhase::StageIntro,
+            .start_phase = tank_u::GamePhase::StageIntro,
         },
         state_e);
 
@@ -192,8 +192,8 @@ int test_simulation_snapshot_determinism() {
         sim.advance_tick(tick, frame);
     }
 
-    const auto& st = reg.get<battle_city::BattleStateComponent>(state_e);
-    if (st.phase != battle_city::GamePhase::Playing || st.enemies_spawned_count == 0U) {
+    const auto& st = reg.get<tank_u::TankUStateComponent>(state_e);
+    if (st.phase != tank_u::GamePhase::Playing || st.enemies_spawned_count == 0U) {
         std::fprintf(stderr, "Expected active combat at tick 200 (phase=%u spawned=%u)\n",
                      static_cast<unsigned>(st.phase), st.enemies_spawned_count);
         return 40;
@@ -256,26 +256,26 @@ int test_rollback_across_stage_transition() {
     wope::ecs::World world{};
     auto& reg = world.registry();
     const auto state_e = world.create_entity();
-    reg.emplace<battle_city::BattleStateComponent>(state_e);
+    reg.emplace<tank_u::TankUStateComponent>(state_e);
 
-    battle_city::BattleCitySimulation sim{reg};
+    tank_u::TankUSimulation sim{reg};
     sim.reset_match(
-        battle_city::BattleCitySimConfig{
+        tank_u::TankUSimConfig{
             .stage_index = 0U,
-            .match_seed = battle_city::encode_match_seed(0U, 0xABCDEF1234567800ULL),
+            .match_seed = tank_u::encode_match_seed(0U, 0xABCDEF1234567800ULL),
             .is_multiplayer = true,
             .human_count = 2U,
             .local_player_slot = 0U,
-            .start_phase = battle_city::GamePhase::Playing,
+            .start_phase = tank_u::GamePhase::Playing,
         },
         state_e);
 
-    auto& st = reg.get<battle_city::BattleStateComponent>(state_e);
+    auto& st = reg.get<tank_u::TankUStateComponent>(state_e);
     // Modify a brick tile in Stage 1 and arm StageClear about to transition to Stage 2.
     auto& map_before = reg.get<wope::components::TilemapComponent>(st.tilemap_entity);
-    map_before.tiles[2U] = static_cast<wope::u16>(battle_city::TileType::Empty);
-    const wope::usize stage1_forest_count = reg.view<battle_city::ForestTileComponent>().size();
-    st.phase = battle_city::GamePhase::StageClear;
+    map_before.tiles[2U] = static_cast<wope::u16>(tank_u::TileType::Empty);
+    const wope::usize stage1_forest_count = reg.view<tank_u::ForestTileComponent>().size();
+    st.phase = tank_u::GamePhase::StageClear;
     st.phase_timer = 0.05F;
 
     std::vector<wope::u8> snap_stage1{};
@@ -288,7 +288,7 @@ int test_rollback_across_stage_transition() {
         sim.advance_tick(tick, empty_inputs);
     }
 
-    const auto& st_after = reg.get<battle_city::BattleStateComponent>(state_e);
+    const auto& st_after = reg.get<tank_u::TankUStateComponent>(state_e);
     if (st_after.stage_index != 1U) {
         std::fprintf(stderr, "Expected transition to stage 1, got %u\n", st_after.stage_index);
         return 50;
@@ -300,12 +300,12 @@ int test_rollback_across_stage_transition() {
     if (!sim.load_state(reader)) {
         return 51;
     }
-    const auto& st_restored = reg.get<battle_city::BattleStateComponent>(state_e);
+    const auto& st_restored = reg.get<tank_u::TankUStateComponent>(state_e);
     const auto& map_restored =
         reg.get<wope::components::TilemapComponent>(st_restored.tilemap_entity);
-    const wope::usize restored_forest_count = reg.view<battle_city::ForestTileComponent>().size();
+    const wope::usize restored_forest_count = reg.view<tank_u::ForestTileComponent>().size();
     if (st_restored.stage_index != 0U ||
-        map_restored.tiles[2U] != static_cast<wope::u16>(battle_city::TileType::Empty) ||
+        map_restored.tiles[2U] != static_cast<wope::u16>(tank_u::TileType::Empty) ||
         restored_forest_count != stage1_forest_count ||
         wope::net::compute_simulation_hash(sim) != h_stage1) {
         std::fprintf(stderr, "Stage rollback did not cleanly restore Stage 1 state\n");
@@ -316,7 +316,7 @@ int test_rollback_across_stage_transition() {
     for (wope::u32 tick = 0U; tick < 15U; ++tick) {
         sim.advance_tick(tick, empty_inputs);
     }
-    if (reg.get<battle_city::BattleStateComponent>(state_e).stage_index != 1U ||
+    if (reg.get<tank_u::TankUStateComponent>(state_e).stage_index != 1U ||
         wope::net::compute_simulation_hash(sim) != h_stage2) {
         std::fprintf(stderr, "Re-advancing across stage transition produced different hash\n");
         return 53;
@@ -337,7 +337,7 @@ int test_multiplayer_rollback_zero_desync() {
     }};
 
     const wope::net::SessionConfig sess_cfg{
-        .max_players = battle_city::kMaxPlayers,
+        .max_players = tank_u::kMaxPlayers,
         .input_delay = 2U,
         .max_rollback_frames = 12U,
         .checksum_interval = 30U,
@@ -352,11 +352,11 @@ int test_multiplayer_rollback_zero_desync() {
         sessions[p] = std::make_unique<wope::net::SessionManager>(*transports[p], sess_cfg);
     }
 
-    if (!sessions[0]->create_room("BCMP")) {
+    if (!sessions[0]->create_room("TUMP")) {
         return 60;
     }
-    if (!sessions[1]->join_room(peer_ids[0], "BCMP") ||
-        !sessions[2]->join_room(peer_ids[0], "BCMP")) {
+    if (!sessions[1]->join_room(peer_ids[0], "TUMP") ||
+        !sessions[2]->join_room(peer_ids[0], "TUMP")) {
         return 61;
     }
 
@@ -396,7 +396,7 @@ int test_multiplayer_rollback_zero_desync() {
         return 63;
     }
 
-    const wope::u64 match_seed = battle_city::encode_match_seed(1U, 0xBC20260000ULL);
+    const wope::u64 match_seed = tank_u::encode_match_seed(1U, 0xBC20260000ULL);
     if (!sessions[0]->start_match(match_seed)) {
         return 64;
     }
@@ -421,7 +421,7 @@ int test_multiplayer_rollback_zero_desync() {
     struct PeerRig {
         wope::ecs::World world{};
         entt::entity state_e{entt::null};
-        std::unique_ptr<battle_city::BattleCitySimulation> sim{};
+        std::unique_ptr<tank_u::TankUSimulation> sim{};
         std::unique_ptr<wope::net::RollbackSession> rb{};
     };
 
@@ -433,16 +433,16 @@ int test_multiplayer_rollback_zero_desync() {
 
         auto rig = std::make_unique<PeerRig>();
         rig->state_e = rig->world.create_entity();
-        rig->world.registry().emplace<battle_city::BattleStateComponent>(rig->state_e);
-        rig->sim = std::make_unique<battle_city::BattleCitySimulation>(rig->world.registry());
+        rig->world.registry().emplace<tank_u::TankUStateComponent>(rig->state_e);
+        rig->sim = std::make_unique<tank_u::TankUSimulation>(rig->world.registry());
         rig->sim->reset_match(
-            battle_city::BattleCitySimConfig{
+            tank_u::TankUSimConfig{
                 .stage_index = sid,
                 .match_seed = peer_seed,
                 .is_multiplayer = true,
                 .human_count = rb_cfg.player_count,
                 .local_player_slot = rb_cfg.local_player_index,
-                .start_phase = battle_city::GamePhase::StageIntro,
+                .start_phase = tank_u::GamePhase::StageIntro,
             },
             rig->state_e);
         rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *transports[p], rb_cfg);
@@ -510,17 +510,17 @@ int test_multiplayer_disconnect_ai_takeover() {
     wope::ecs::World world{};
     auto& reg = world.registry();
     const auto state_e = world.create_entity();
-    reg.emplace<battle_city::BattleStateComponent>(state_e);
+    reg.emplace<tank_u::TankUStateComponent>(state_e);
 
-    battle_city::BattleCitySimulation sim{reg};
+    tank_u::TankUSimulation sim{reg};
     sim.reset_match(
-        battle_city::BattleCitySimConfig{
+        tank_u::TankUSimConfig{
             .stage_index = 0U,
-            .match_seed = battle_city::encode_match_seed(0U, 0x2233445500ULL),
+            .match_seed = tank_u::encode_match_seed(0U, 0x2233445500ULL),
             .is_multiplayer = true,
             .human_count = 2U,
             .local_player_slot = 0U,
-            .start_phase = battle_city::GamePhase::Playing,
+            .start_phase = tank_u::GamePhase::Playing,
         },
         state_e);
 
@@ -530,7 +530,7 @@ int test_multiplayer_disconnect_ai_takeover() {
     for (wope::u32 i = 0U; i < 45U; ++i) {
         sim.advance_tick(i, idle_inputs);
     }
-    const auto& st_before = reg.get<battle_city::BattleStateComponent>(state_e);
+    const auto& st_before = reg.get<tank_u::TankUStateComponent>(state_e);
     const entt::entity p2_before = st_before.player_entities[1];
     if (p2_before == entt::null || !reg.valid(p2_before)) {
         return 70;
@@ -560,7 +560,7 @@ int test_multiplayer_disconnect_ai_takeover() {
     if ((rb.stats().disconnected_mask & 2U) == 0U) {
         return 72;
     }
-    const auto& st_after = reg.get<battle_city::BattleStateComponent>(state_e);
+    const auto& st_after = reg.get<tank_u::TankUStateComponent>(state_e);
     if (!st_after.player_autopilot[1]) {
         return 73;
     }
@@ -580,9 +580,9 @@ int test_online_controller_rematch_flow() {
     wope::ecs::World world{};
     auto& reg = world.registry();
     const auto state_e = world.create_entity();
-    reg.emplace<battle_city::BattleStateComponent>(state_e);
+    reg.emplace<tank_u::TankUStateComponent>(state_e);
 
-    battle_city::BattleCitySimulation sim{reg};
+    tank_u::TankUSimulation sim{reg};
     wope::net::WebTransport tp{100U};
 
     bool saw_start = false;
@@ -591,7 +591,7 @@ int test_online_controller_rematch_flow() {
         tp,
         sim,
         wope::net::SessionConfig{
-            .max_players = battle_city::kMaxPlayers,
+            .max_players = tank_u::kMaxPlayers,
             .input_delay = 2U,
             .max_rollback_frames = 12U,
             .checksum_interval = 30U,
@@ -602,28 +602,28 @@ int test_online_controller_rematch_flow() {
                     saw_rematch_lobby = (stage_id == 2U);
                 }
                 sim.reset_match(
-                    battle_city::BattleCitySimConfig{
+                    tank_u::TankUSimConfig{
                         .stage_index = stage_id,
                         .is_multiplayer = true,
                         .human_count = 1U,
                         .local_player_slot = 0U,
-                        .start_phase = battle_city::GamePhase::MultiplayerLobby,
+                        .start_phase = tank_u::GamePhase::MultiplayerLobby,
                     },
                     state_e);
             },
             .on_stage_changed = [&](wope::u32 stage_id, wope::u32) {
-                reg.get<battle_city::BattleStateComponent>(state_e).stage_index = stage_id;
+                reg.get<tank_u::TankUStateComponent>(state_e).stage_index = stage_id;
             },
             .on_start_match = [&](const wope::net::OnlineMatchInfo& match) {
                 saw_start = true;
                 sim.reset_match(
-                    battle_city::BattleCitySimConfig{
+                    tank_u::TankUSimConfig{
                         .stage_index = match.stage_id,
                         .match_seed = match.match_seed,
                         .is_multiplayer = true,
                         .human_count = match.rollback_config.player_count,
                         .local_player_slot = match.rollback_config.local_player_index,
-                        .start_phase = battle_city::GamePhase::StageIntro,
+                        .start_phase = tank_u::GamePhase::StageIntro,
                     },
                     state_e);
             },
@@ -636,7 +636,7 @@ int test_online_controller_rematch_flow() {
     if (online.stage_id() != 2U) {
         return 81;
     }
-    if (!online.start_match(battle_city::encode_match_seed(2U, 0x99887700ULL))) {
+    if (!online.start_match(tank_u::encode_match_seed(2U, 0x99887700ULL))) {
         return 82;
     }
     online.update(0.016F, 0U, 0U);
@@ -650,8 +650,8 @@ int test_online_controller_rematch_flow() {
         return 84;
     }
     if (!saw_rematch_lobby || !online.is_in_lobby() || online.stage_id() != 2U ||
-        reg.get<battle_city::BattleStateComponent>(state_e).phase !=
-            battle_city::GamePhase::MultiplayerLobby) {
+        reg.get<tank_u::TankUStateComponent>(state_e).phase !=
+            tank_u::GamePhase::MultiplayerLobby) {
         return 85;
     }
     return 0;
@@ -661,41 +661,41 @@ int test_autopilot_eagle_safety() {
     wope::ecs::World world{};
     auto& reg = world.registry();
     const auto state_e = world.create_entity();
-    reg.emplace<battle_city::BattleStateComponent>(state_e);
+    reg.emplace<tank_u::TankUStateComponent>(state_e);
 
-    battle_city::BattleCitySimulation sim{reg};
+    tank_u::TankUSimulation sim{reg};
     sim.reset_match(
-        battle_city::BattleCitySimConfig{
+        tank_u::TankUSimConfig{
             .stage_index = 0U,
-            .match_seed = battle_city::encode_match_seed(0U, 0xEA61E5AF00ULL),
+            .match_seed = tank_u::encode_match_seed(0U, 0xEA61E5AF00ULL),
             .is_multiplayer = true,
             .human_count = 2U,
             .local_player_slot = 0U,
-            .start_phase = battle_city::GamePhase::Playing,
+            .start_phase = tank_u::GamePhase::Playing,
         },
         state_e);
 
-    auto& state = reg.get<battle_city::BattleStateComponent>(state_e);
+    auto& state = reg.get<tank_u::TankUStateComponent>(state_e);
     state.enemies_remaining_to_spawn = 0U;  // Isolate autopilot firing checks from enemy spawns.
     state.player_autopilot = {true, true, false, false};
 
     // Remove initial spawn effects so only the explicitly placed flanking test tanks act.
     {
-        auto spawn_view = reg.view<battle_city::SpawnEffectComponent>();
+        auto spawn_view = reg.view<tank_u::SpawnEffectComponent>();
         std::vector<entt::entity> to_destroy(spawn_view.begin(), spawn_view.end());
         reg.destroy(to_destroy.begin(), to_destroy.end());
     }
 
     // Remove the brick walls shielding the Eagle so any unsafe shot immediately destroys it.
     auto& map = reg.get<wope::components::TilemapComponent>(state.tilemap_entity);
-    battle_city::set_eagle_fortress_tiles(map, battle_city::TileType::Empty);
+    tank_u::set_eagle_fortress_tiles(map, tank_u::TileType::Empty);
 
-    const battle_city::BattleTextures empty_tex{};
-    battle_city::TankComponent p0_tank{
-        .sim_id = battle_city::alloc_sim_id(state),
-        .kind = battle_city::TankKind::Player,
+    const tank_u::TankUTextures empty_tex{};
+    tank_u::TankComponent p0_tank{
+        .sim_id = tank_u::alloc_sim_id(state),
+        .kind = tank_u::TankKind::Player,
         .player_index = 0U,
-        .facing = battle_city::Direction::Right,
+        .facing = tank_u::Direction::Right,
         .move_speed = 0.0F,
         .fire_cooldown = 0.1F,
         .hp = 1,
@@ -703,19 +703,19 @@ int test_autopilot_eagle_safety() {
         .is_player = true,
         .alive = true,
     };
-    battle_city::PlayerTankComponent p0_pt{
+    tank_u::PlayerTankComponent p0_pt{
         .player_index = 0U,
         .ai_turn_timer = 5.0F,
         .ai_fire_timer = 0.0F,
     };
-    (void)battle_city::create_tank_entity(reg, empty_tex, state, p0_tank, {64.0F, 192.0F, 0.0F},
+    (void)tank_u::create_tank_entity(reg, empty_tex, state, p0_tank, {64.0F, 192.0F, 0.0F},
                                           &p0_pt, nullptr);
 
-    battle_city::TankComponent p1_tank{
-        .sim_id = battle_city::alloc_sim_id(state),
-        .kind = battle_city::TankKind::Player,
+    tank_u::TankComponent p1_tank{
+        .sim_id = tank_u::alloc_sim_id(state),
+        .kind = tank_u::TankKind::Player,
         .player_index = 1U,
-        .facing = battle_city::Direction::Left,
+        .facing = tank_u::Direction::Left,
         .move_speed = 0.0F,
         .fire_cooldown = 0.1F,
         .hp = 1,
@@ -723,12 +723,12 @@ int test_autopilot_eagle_safety() {
         .is_player = true,
         .alive = true,
     };
-    battle_city::PlayerTankComponent p1_pt{
+    tank_u::PlayerTankComponent p1_pt{
         .player_index = 1U,
         .ai_turn_timer = 5.0F,
         .ai_fire_timer = 0.0F,
     };
-    (void)battle_city::create_tank_entity(reg, empty_tex, state, p1_tank, {112.0F, 192.0F, 0.0F},
+    (void)tank_u::create_tank_entity(reg, empty_tex, state, p1_tank, {112.0F, 192.0F, 0.0F},
                                           &p1_pt, nullptr);
 
     const std::array<wope::PlayerInputFrame, 2> empty_inputs{};
@@ -736,13 +736,13 @@ int test_autopilot_eagle_safety() {
         sim.advance_tick(tick, empty_inputs);
     }
 
-    const auto& post_state = reg.get<battle_city::BattleStateComponent>(state_e);
-    const auto& eagle = reg.get<battle_city::EagleComponent>(post_state.eagle_entity);
+    const auto& post_state = reg.get<tank_u::TankUStateComponent>(state_e);
+    const auto& eagle = reg.get<tank_u::EagleComponent>(post_state.eagle_entity);
     if (eagle.destroyed) {
         std::fprintf(stderr, "Autopilot tank destroyed the Eagle HQ from its flanks\n");
         return 90;
     }
-    if (reg.view<battle_city::BulletComponent>().size() != 0U) {
+    if (reg.view<tank_u::BulletComponent>().size() != 0U) {
         std::fprintf(stderr, "Autopilot tank fired unsafe bullets toward the Eagle HQ\n");
         return 91;
     }
@@ -763,7 +763,7 @@ int test_multiplayer_3p_disconnect_zero_desync() {
     }};
 
     const wope::net::SessionConfig sess_cfg{
-        .max_players = battle_city::kMaxPlayers,
+        .max_players = tank_u::kMaxPlayers,
         .input_delay = 2U,
         .max_rollback_frames = 12U,
         .checksum_interval = 30U,
@@ -810,7 +810,7 @@ int test_multiplayer_3p_disconnect_zero_desync() {
             break;
         }
     }
-    if (!sessions[0]->start_match(battle_city::encode_match_seed(1U, 0xDC302026ULL))) {
+    if (!sessions[0]->start_match(tank_u::encode_match_seed(1U, 0xDC302026ULL))) {
         return 102;
     }
     for (wope::u32 step = 0U; step < 300U; ++step) {
@@ -828,7 +828,7 @@ int test_multiplayer_3p_disconnect_zero_desync() {
     struct PeerRig {
         wope::ecs::World world{};
         entt::entity state_e{entt::null};
-        std::unique_ptr<battle_city::BattleCitySimulation> sim{};
+        std::unique_ptr<tank_u::TankUSimulation> sim{};
         std::unique_ptr<wope::net::RollbackSession> rb{};
     };
     std::array<std::unique_ptr<PeerRig>, kPeerCount> rigs{};
@@ -836,16 +836,16 @@ int test_multiplayer_3p_disconnect_zero_desync() {
         const wope::net::RollbackConfig rb_cfg = sessions[p]->build_rollback_config();
         auto rig = std::make_unique<PeerRig>();
         rig->state_e = rig->world.create_entity();
-        rig->world.registry().emplace<battle_city::BattleStateComponent>(rig->state_e);
-        rig->sim = std::make_unique<battle_city::BattleCitySimulation>(rig->world.registry());
+        rig->world.registry().emplace<tank_u::TankUStateComponent>(rig->state_e);
+        rig->sim = std::make_unique<tank_u::TankUSimulation>(rig->world.registry());
         rig->sim->reset_match(
-            battle_city::BattleCitySimConfig{
+            tank_u::TankUSimConfig{
                 .stage_index = sessions[p]->stage_id(),
                 .match_seed = sessions[p]->match_seed(),
                 .is_multiplayer = true,
                 .human_count = rb_cfg.player_count,
                 .local_player_slot = rb_cfg.local_player_index,
-                .start_phase = battle_city::GamePhase::StageIntro,
+                .start_phase = tank_u::GamePhase::StageIntro,
             },
             rig->state_e);
         rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *transports[p], rb_cfg);
@@ -891,7 +891,7 @@ int test_multiplayer_3p_disconnect_zero_desync() {
     for (const wope::u32 p : {0U, 2U}) {
         const auto& st = rigs[p]->rb->stats();
         const auto& bstate =
-            rigs[p]->world.registry().get<battle_city::BattleStateComponent>(rigs[p]->state_e);
+            rigs[p]->world.registry().get<tank_u::TankUStateComponent>(rigs[p]->state_e);
         if (st.current_tick != kTargetTicks) {
             std::fprintf(stderr, "Survivor peer %u stalled at tick %u\n", p, st.current_tick);
             return 104;

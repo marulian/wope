@@ -1,17 +1,17 @@
-#include "bc_simulation.hpp"
+#include "tu_simulation.hpp"
 
 #include <algorithm>
 #include <entt/entity/registry.hpp>
 
-#include "bc_art.hpp"
-#include "bc_stages.hpp"
+#include "tu_art.hpp"
+#include "tu_stages.hpp"
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/sprite.hpp"
 #include "wope/ecs/components/tag.hpp"
 #include "wope/ecs/components/tilemap.hpp"
 #include "wope/ecs/components/transform.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
 namespace {
 
@@ -57,7 +57,7 @@ void destroy_all_with(entt::registry& registry) {
 
 }  // namespace
 
-BattleCitySimulation::BattleCitySimulation(entt::registry& registry)
+TankUSimulation::TankUSimulation(entt::registry& registry)
     : registry_(registry),
       spawn_sys_(textures_, wave_queue_),
       player_sys_(textures_),
@@ -66,7 +66,7 @@ BattleCitySimulation::BattleCitySimulation(entt::registry& registry)
       bullet_sys_(textures_),
       powerup_sys_(textures_) {}
 
-void BattleCitySimulation::set_render_assets(const BattleTextures& textures,
+void TankUSimulation::set_render_assets(const TankUTextures& textures,
                                              wope::TextureHandle tileset_tex,
                                              wope::TextureHandle forest_tex,
                                              wope::TextureHandle eagle_tex) noexcept {
@@ -76,7 +76,7 @@ void BattleCitySimulation::set_render_assets(const BattleTextures& textures,
     eagle_tex_ = eagle_tex;
 }
 
-void BattleCitySimulation::destroy_stage_and_dynamic_entities() {
+void TankUSimulation::destroy_stage_and_dynamic_entities() {
     std::vector<entt::entity> to_destroy{};
     for (auto entity : registry_.view<entt::entity>()) {
         if (entity == state_entity_) {
@@ -94,7 +94,7 @@ void BattleCitySimulation::destroy_stage_and_dynamic_entities() {
     }
 }
 
-void BattleCitySimulation::destroy_dynamic_entities() {
+void TankUSimulation::destroy_dynamic_entities() {
     destroy_all_with<TankComponent>(registry_);
     destroy_all_with<BulletComponent>(registry_);
     destroy_all_with<SpawnEffectComponent>(registry_);
@@ -103,11 +103,11 @@ void BattleCitySimulation::destroy_dynamic_entities() {
     destroy_all_with<ShieldRingComponent>(registry_);
 }
 
-void BattleCitySimulation::destroy_forest_entities() {
+void TankUSimulation::destroy_forest_entities() {
     destroy_all_with<ForestTileComponent>(registry_);
 }
 
-void BattleCitySimulation::spawn_forest_entities(const std::vector<wope::Vec2>& positions) {
+void TankUSimulation::spawn_forest_entities(const std::vector<wope::Vec2>& positions) {
     for (const auto& fp : positions) {
         const auto fe = registry_.create();
         registry_.emplace<ForestTileComponent>(fe);
@@ -123,7 +123,7 @@ void BattleCitySimulation::spawn_forest_entities(const std::vector<wope::Vec2>& 
     }
 }
 
-void BattleCitySimulation::build_stage_entities(BattleStateComponent& state,
+void TankUSimulation::build_stage_entities(TankUStateComponent& state,
                                                 wope::u32 stage_index) {
     const wope::u32 clamped_stage = stage_index % kStageCount;
     auto stage = load_stage(clamped_stage);
@@ -135,7 +135,7 @@ void BattleCitySimulation::build_stage_entities(BattleStateComponent& state,
 
     // 26x26 sub-tile playfield tilemap (8x8 px tiles = 208x208).
     state.tilemap_entity = registry_.create();
-    registry_.emplace<wope::components::TagComponent>(state.tilemap_entity, "BattleCityMap");
+    registry_.emplace<wope::components::TagComponent>(state.tilemap_entity, "TankUMap");
     registry_.emplace<wope::components::TransformComponent>(state.tilemap_entity);
     registry_.emplace<wope::components::TilemapComponent>(
         state.tilemap_entity,
@@ -147,7 +147,7 @@ void BattleCitySimulation::build_stage_entities(BattleStateComponent& state,
             .tileset_columns = kTilesetCols,
             .sort_layer = -100,
             .tiles = std::move(stage.tiles),
-            .solid_tiles = build_battle_city_solid_flags(),
+            .solid_tiles = build_tank_u_solid_flags(),
         });
 
     // Eagle HQ sprite at (96, 192).
@@ -168,7 +168,7 @@ void BattleCitySimulation::build_stage_entities(BattleStateComponent& state,
     spawn_forest_entities(stage.forest_positions);
 }
 
-void BattleCitySimulation::spawn_initial_player_spawns(BattleStateComponent& state) {
+void TankUSimulation::spawn_initial_player_spawns(TankUStateComponent& state) {
     for (wope::u32 p = 0U; p < kMaxPlayers; ++p) {
         if (!state.player_joined[p]) {
             continue;
@@ -188,17 +188,17 @@ void BattleCitySimulation::spawn_initial_player_spawns(BattleStateComponent& sta
     }
 }
 
-void BattleCitySimulation::reset_match(const BattleCitySimConfig& cfg, entt::entity state_entity) {
+void TankUSimulation::reset_match(const TankUSimConfig& cfg, entt::entity state_entity) {
     state_entity_ = state_entity;
     highest_tick_ = 0U;
     destroy_stage_and_dynamic_entities();
 
-    auto& state = registry_.get<BattleStateComponent>(state_entity_);
+    auto& state = registry_.get<TankUStateComponent>(state_entity_);
     const std::string kept_banner_text = state.banner_text;
     const wope::f32 kept_banner_timer = state.banner_timer;
     const wope::Color kept_banner_color = state.banner_color;
 
-    state = BattleStateComponent{};
+    state = TankUStateComponent{};
     state.phase = cfg.start_phase;
     state.stage_index = cfg.stage_index % kStageCount;
     state.is_multiplayer = cfg.is_multiplayer;
@@ -236,7 +236,7 @@ void BattleCitySimulation::reset_match(const BattleCitySimConfig& cfg, entt::ent
     }
 }
 
-void BattleCitySimulation::advance_to_stage(wope::u32 next_stage_index,
+void TankUSimulation::advance_to_stage(wope::u32 next_stage_index,
                                             bool reset_score_and_lives) {
     if (state_entity_ == entt::null || !registry_.valid(state_entity_)) {
         return;
@@ -244,7 +244,7 @@ void BattleCitySimulation::advance_to_stage(wope::u32 next_stage_index,
 
     destroy_stage_and_dynamic_entities();
 
-    auto& state = registry_.get<BattleStateComponent>(state_entity_);
+    auto& state = registry_.get<TankUStateComponent>(state_entity_);
     const bool kept_mp = state.is_multiplayer;
     const wope::u32 kept_humans = state.human_count;
     const wope::u32 kept_local = state.local_player_index;
@@ -278,7 +278,7 @@ void BattleCitySimulation::advance_to_stage(wope::u32 next_stage_index,
         }
     }
 
-    state = BattleStateComponent{};
+    state = TankUStateComponent{};
     state.phase = GamePhase::StageIntro;
     state.stage_index = next_stage_index % kStageCount;
     state.active_player_count = kept_players;
@@ -305,12 +305,12 @@ void BattleCitySimulation::advance_to_stage(wope::u32 next_stage_index,
     spawn_initial_player_spawns(state);
 }
 
-void BattleCitySimulation::drop_in_local_player(wope::u32 player_index) {
+void TankUSimulation::drop_in_local_player(wope::u32 player_index) {
     if (player_index >= kMaxPlayers || state_entity_ == entt::null ||
         !registry_.valid(state_entity_)) {
         return;
     }
-    auto& state = registry_.get<BattleStateComponent>(state_entity_);
+    auto& state = registry_.get<TankUStateComponent>(state_entity_);
     if (state.is_multiplayer || state.player_joined[player_index]) {
         return;
     }
@@ -342,18 +342,18 @@ void BattleCitySimulation::drop_in_local_player(wope::u32 player_index) {
     (void)create_spawn_effect_entity(registry_, textures_, sp, {pad.x, pad.y, 0.0F});
 }
 
-void BattleCitySimulation::advance_tick(wope::u32 tick,
+void TankUSimulation::advance_tick(wope::u32 tick,
                                         std::span<const wope::PlayerInputFrame> inputs) {
     advance_tick_with_context(wope::net::TickContext{.tick = tick}, inputs);
 }
 
-void BattleCitySimulation::advance_tick_with_context(
+void TankUSimulation::advance_tick_with_context(
     const wope::net::TickContext& ctx, std::span<const wope::PlayerInputFrame> inputs) {
     if (state_entity_ == entt::null || !registry_.valid(state_entity_)) {
         return;
     }
 
-    auto& state = registry_.get<BattleStateComponent>(state_entity_);
+    auto& state = registry_.get<TankUStateComponent>(state_entity_);
     const bool is_resim = ctx.is_resimulating || (ctx.tick < highest_tick_);
     state.suppress_side_effects = is_resim;
     if (!is_resim) {
@@ -383,20 +383,20 @@ void BattleCitySimulation::advance_tick_with_context(
     bullet_sys_.update(registry_, kFixedDt);
     powerup_sys_.update(registry_, kFixedDt);
 
-    auto& post_state = registry_.get<BattleStateComponent>(state_entity_);
+    auto& post_state = registry_.get<TankUStateComponent>(state_entity_);
     if (post_state.request_next_stage) {
         post_state.request_next_stage = false;
         advance_to_stage(post_state.stage_index + 1U, false);
     }
 
-    registry_.get<BattleStateComponent>(state_entity_).suppress_side_effects = false;
+    registry_.get<TankUStateComponent>(state_entity_).suppress_side_effects = false;
 }
 
-void BattleCitySimulation::save_state(wope::net::ByteWriter& writer) const {
+void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     if (state_entity_ == entt::null || !registry_.valid(state_entity_)) {
         return;
     }
-    const auto& state = registry_.get<BattleStateComponent>(state_entity_);
+    const auto& state = registry_.get<TankUStateComponent>(state_entity_);
 
     writer.write_u8(kSnapshotVersion);
     writer.write_u8(static_cast<wope::u8>(state.phase));
@@ -570,7 +570,7 @@ void BattleCitySimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 }
 
-bool BattleCitySimulation::load_state(wope::net::ByteReader& reader) {
+bool TankUSimulation::load_state(wope::net::ByteReader& reader) {
     if (state_entity_ == entt::null || !registry_.valid(state_entity_)) {
         return false;
     }
@@ -580,9 +580,9 @@ bool BattleCitySimulation::load_state(wope::net::ByteReader& reader) {
         return false;
     }
 
-    auto& state = registry_.get<BattleStateComponent>(state_entity_);
+    auto& state = registry_.get<TankUStateComponent>(state_entity_);
     const wope::u32 prev_stage_index = state.stage_index;
-    BattleStateComponent loaded_state = state;
+    TankUStateComponent loaded_state = state;
 
     loaded_state.phase = static_cast<GamePhase>(reader.read_u8());
     const wope::u32 loaded_stage_index = reader.read_u32();
@@ -838,4 +838,4 @@ bool BattleCitySimulation::load_state(wope::net::ByteReader& reader) {
     return true;
 }
 
-}  // namespace battle_city
+}  // namespace tank_u

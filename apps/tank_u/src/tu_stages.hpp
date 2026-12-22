@@ -2,11 +2,11 @@
 
 #include <vector>
 
-#include "bc_types.hpp"
+#include "tu_types.hpp"
 #include "wope/ecs/components/tilemap.hpp"
 #include "wope/math/math.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
 struct StageDefinition {
     const char* name{};
@@ -16,7 +16,7 @@ struct StageDefinition {
 };
 
 [[nodiscard]] StageDefinition load_stage(wope::u32 stage_index);
-[[nodiscard]] std::vector<wope::u8> build_battle_city_solid_flags();
+[[nodiscard]] std::vector<wope::u8> build_tank_u_solid_flags();
 void set_eagle_fortress_tiles(wope::components::TilemapComponent& map, TileType wall_tile);
 
-}  // namespace battle_city
+}  // namespace tank_u

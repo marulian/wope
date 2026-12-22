@@ -4,10 +4,10 @@
 #include <string>
 #include <entt/entity/entity.hpp>
 
-#include "bc_types.hpp"
+#include "tu_types.hpp"
 #include "wope/renderer/render_types.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
 struct ForestTileComponent {};
 
@@ -96,7 +96,7 @@ struct ShieldRingComponent {
     wope::u32 frame{0U};
 };
 
-struct BattleStateComponent {
+struct TankUStateComponent {
     // --- Serialized deterministic simulation state ---
     GamePhase phase{GamePhase::StageIntro};
     wope::u32 stage_index{0U};
@@ -141,4 +141,4 @@ struct BattleStateComponent {
     wope::Color banner_color{252U, 224U, 168U, 255U};
 };
 
-}  // namespace battle_city
+}  // namespace tank_u
