@@ -1341,11 +1341,12 @@ int main() {
     // 69. Expanded KeyCode entries state tracking.
     {
         wope::Input test_in{};
-        const std::array<wope::KeyCode, 11> new_keys = {
+        const std::array<wope::KeyCode, 12> new_keys = {
             wope::KeyCode::C,         wope::KeyCode::E,    wope::KeyCode::Q,
             wope::KeyCode::F,         wope::KeyCode::K,    wope::KeyCode::M,
             wope::KeyCode::Tab,       wope::KeyCode::LeftShift,
             wope::KeyCode::Num1,      wope::KeyCode::Num2, wope::KeyCode::Num3,
+            wope::KeyCode::Num4,
         };
         test_in.begin_frame();
         for (auto k : new_keys) {

@@ -46,7 +46,8 @@ enum class CircuitId : wope::u8 {
     Monza = 0,
     Monaco = 1,
     Suzuka = 2,
-    Count = 3
+    Arctic = 3,
+    Count = 4
 };
 
 enum class SurfaceType : wope::u8 {
@@ -54,7 +55,8 @@ enum class SurfaceType : wope::u8 {
     Gravel = 1,
     Asphalt = 2,
     Kerb = 3,
-    Barrier = 4
+    Barrier = 4,
+    Ice = 5
 };
 
 enum class RacePhase : wope::u8 {

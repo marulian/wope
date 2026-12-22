@@ -28,6 +28,7 @@ struct TrackPalette {
     wope::Color water_a{};
     wope::Color water_b{};
     bool has_water_backdrop{false};
+    bool is_ice_track{false};
 };
 
 struct SplineSample {
@@ -64,6 +65,23 @@ struct DestructiblePropDef {
     wope::u8 kind{0U};  // 0 = TrafficCone, 1 = FoamBollard, 2 = WoodenCrate, 3 = FlowerPatch
 };
 
+struct GoalSpectator {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::f32 side{1.0F};  // -1 = north/left of tangent, +1 = south/right
+    wope::Color shirt_color{};
+    wope::Color head_color{};
+    wope::Color accent_color{};  // hat / beanie / flag pennant
+    wope::f32 phase{0.0F};
+    bool has_flag{false};
+    wope::u8 winter_gear{0U};
+};
+
+struct GoalFenceSegment {
+    wope::Vec2 start{0.0F, 0.0F};
+    wope::Vec2 end{0.0F, 0.0F};
+    wope::f32 side{1.0F};
+};
+
 struct TrackQueryResult {
     SurfaceType surface{SurfaceType::Grass};
     wope::u16 nearest_sample{0U};
@@ -89,6 +107,8 @@ struct TrackData {
     std::array<GridSlot, kCarCount> grid_slots{};
     std::vector<TrackProp> props{};
     std::vector<DestructiblePropDef> destructibles{};
+    std::vector<GoalSpectator> goal_spectators{};
+    std::vector<GoalFenceSegment> goal_fences{};
     std::vector<TrackCell> grid{};
 
     [[nodiscard]] TrackQueryResult sample_at(wope::Vec2 world_pos) const noexcept;

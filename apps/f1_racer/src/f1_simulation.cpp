@@ -284,13 +284,6 @@ void F1Simulation::save_state(wope::net::ByteWriter& writer) const {
         writer.write_bool(entry.is_personal_best);
         writer.write_bool(entry.is_overall_best);
     }
-    writer.write_u32(static_cast<wope::u32>(state.fires.size()));
-    for (const auto& f : state.fires) {
-        writer.write_vec2(f.pos);
-        writer.write_f32(f.radius);
-        writer.write_f32(f.life);
-        writer.write_f32(f.max_life);
-    }
     writer.write_u32(static_cast<wope::u32>(state.destructibles_broken.size()));
     for (wope::u8 broken : state.destructibles_broken) {
         writer.write_u8(broken);
@@ -400,18 +393,6 @@ bool F1Simulation::load_state(wope::net::ByteReader& reader) {
         entry.is_personal_best = reader.read_bool();
         entry.is_overall_best = reader.read_bool();
         entry.is_player = (entry.car_index == state.local_car_index);
-    }
-    const wope::u32 fire_count = reader.read_u32();
-    if (!reader.ok() || fire_count > 64U) {
-        return false;
-    }
-    state.fires.resize(fire_count);
-    for (wope::u32 i = 0U; i < fire_count; ++i) {
-        auto& f = state.fires[i];
-        f.pos = reader.read_vec2();
-        f.radius = reader.read_f32();
-        f.life = reader.read_f32();
-        f.max_life = reader.read_f32();
     }
     const wope::u32 prop_count = reader.read_u32();
     if (!reader.ok() || prop_count > 256U) {
