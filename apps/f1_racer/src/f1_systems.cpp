@@ -21,7 +21,7 @@ namespace f1_racer {
 
 namespace {
 
-constexpr wope::usize kMaxSkids = 260U;
+constexpr wope::usize kMaxSkids = 420U;
 
 struct SurfaceParams {
     wope::f32 max_speed{185.0F};
@@ -86,7 +86,7 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
     if (phys.health <= 0.0F) {
         phys.health = 0.0F;
         phys.destroyed = true;
-        phys.explosion_timer = 0.85F;
+        phys.explosion_timer = kExplosionDuration;
         phys.ers_active = false;
         if (auto* timing = registry.try_get<RacerTimingComponent>(entity)) {
             timing->dnf = true;
@@ -95,6 +95,28 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
         if (!suppress_sfx) {
             events.enqueue<SfxEvent>(SfxEvent{.id = SfxId::Explosion, .pitch_hint = 1.0F});
         }
+    }
+}
+
+void draw_filled_circle(wope::Renderer& renderer, wope::Vec2 center, wope::i32 radius,
+                        wope::Color color) {
+    if (radius <= 0) {
+        renderer.draw_point(center, color);
+        return;
+    }
+    const wope::i32 r2 = radius * radius;
+    const wope::f32 cx = std::round(center.x);
+    const wope::f32 cy = std::round(center.y);
+    for (wope::i32 dy = -radius; dy <= radius; ++dy) {
+        const wope::i32 rem = r2 - dy * dy;
+        if (rem < 0) {
+            continue;
+        }
+        const wope::i32 dx = static_cast<wope::i32>(std::sqrt(static_cast<double>(rem)));
+        renderer.draw_rect_filled(
+            {cx - static_cast<wope::f32>(dx), cy + static_cast<wope::f32>(dy),
+             static_cast<wope::f32>(dx * 2 + 1), 1.0F},
+            color);
     }
 }
 
@@ -1152,7 +1174,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& id = view.get<CarIdentityComponent>(entity);
         const auto& phys = view.get<CarPhysicsComponent>(entity);
 
-        sprite.visible = !(phys.destroyed && phys.explosion_timer < 0.45F);
+        sprite.visible = !(phys.destroyed && phys.explosion_timer < kExplosionDuration * 0.85F);
 
         wope::f32 norm_ang = std::fmod(phys.heading, kTwoPi);
         if (norm_ang < 0.0F) {
@@ -1227,33 +1249,73 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                 }
             }
         } else {
-            // Destroyed car: explosive radial burst then lingering wreck smoke & embers.
+            // Destroyed car: staged high-energy explosion burst, debris, then towering smoke plume.
             if (phys.explosion_timer > 0.0F) {
-                for (int k = 0; k < 3; ++k) {
+                const wope::f32 t =
+                    1.0F - std::clamp(phys.explosion_timer / kExplosionDuration, 0.0F, 1.0F);
+                const int burst_count = (t < 0.30F) ? 10 : ((t < 0.72F) ? 6 : 4);
+                for (int k = 0; k < burst_count; ++k) {
                     const wope::f32 ang = visual_rng_.next_unit_f32() * kTwoPi;
-                    const wope::f32 spd = 22.0F + visual_rng_.next_unit_f32() * 58.0F;
-                    const wope::Vec2 evel{std::cos(ang) * spd, std::sin(ang) * spd - 8.0F};
-                    const wope::u32 c_pick = visual_rng_.next_u32() % 4U;
-                    wope::Color ecol{255U, 224U, 72U, 255U};
-                    if (c_pick == 1U) {
-                        ecol = {255U, 122U, 24U, 255U};
+                    const wope::f32 base_spd = (t < 0.30F) ? 55.0F : 26.0F;
+                    const wope::f32 spd_span = (t < 0.30F) ? 115.0F : 68.0F;
+                    const wope::f32 spd = base_spd + visual_rng_.next_unit_f32() * spd_span;
+                    const wope::Vec2 evel{std::cos(ang) * spd,
+                                          std::sin(ang) * spd - (t > 0.55F ? 22.0F : 10.0F)};
+                    const wope::f32 jitter = (t < 0.25F) ? 4.0F : 10.0F;
+                    const wope::Vec2 spawn{pos.x + (visual_rng_.next_unit_f32() - 0.5F) * jitter,
+                                           pos.y + (visual_rng_.next_unit_f32() - 0.5F) * jitter};
+
+                    const wope::u32 c_pick = visual_rng_.next_u32() % 6U;
+                    wope::Color ecol{255U, 246U, 152U, 255U};
+                    wope::u8 sz = 3U;
+                    wope::f32 life = 0.42F + visual_rng_.next_unit_f32() * 0.48F;
+                    if (t > 0.68F && c_pick >= 2U) {
+                        // Billowing dark smoke in final blast stage.
+                        ecol = (c_pick & 1U) == 0U ? wope::Color{34U, 36U, 42U, 255U}
+                                                   : wope::Color{68U, 66U, 68U, 255U};
+                        sz = (c_pick == 5U) ? 5U : 4U;
+                        life = 0.85F + visual_rng_.next_unit_f32() * 0.55F;
+                    } else if (c_pick == 0U && t < 0.45F) {
+                        ecol = {255U, 250U, 196U, 255U};
+                        sz = 2U;
+                    } else if (c_pick == 1U) {
+                        ecol = {255U, 212U, 52U, 255U};
+                        sz = 3U;
                     } else if (c_pick == 2U) {
-                        ecol = {224U, 42U, 24U, 255U};
+                        ecol = {255U, 118U, 22U, 255U};
+                        sz = 4U;
                     } else if (c_pick == 3U) {
-                        ecol = {46U, 46U, 52U, 255U};
+                        ecol = {222U, 38U, 22U, 255U};
+                        sz = 3U;
+                    } else if (c_pick == 4U) {
+                        // Flying charred debris chunks.
+                        ecol = {28U, 26U, 28U, 255U};
+                        sz = 3U;
+                        life = 0.72F + visual_rng_.next_unit_f32() * 0.45F;
+                    } else {
+                        // Thick dark smoke puff.
+                        ecol = {58U, 56U, 60U, 255U};
+                        sz = 5U;
+                        life = 0.80F + visual_rng_.next_unit_f32() * 0.50F;
                     }
-                    add_skid(state, pos, ecol, 0.35F + visual_rng_.next_unit_f32() * 0.35F,
-                             (c_pick == 3U) ? 3U : 2U, evel);
+                    add_skid(state, spawn, ecol, life, sz, evel);
                 }
-            } else if ((visual_rng_.next_u32() & 3U) == 0U) {
-                const wope::f32 jx = (visual_rng_.next_unit_f32() - 0.5F) * 5.0F;
-                const wope::Vec2 drift{(visual_rng_.next_unit_f32() - 0.5F) * 10.0F,
-                                       -16.0F - visual_rng_.next_unit_f32() * 14.0F};
-                const bool ember = (visual_rng_.next_u32() & 7U) == 0U;
-                const wope::Color scol = ember ? wope::Color{255U, 118U, 24U, 255U}
-                                               : wope::Color{38U, 40U, 46U, 255U};
-                add_skid(state, {pos.x + jx, pos.y - 2.0F}, scol, ember ? 0.32F : 0.85F,
-                         ember ? 2U : 3U, drift);
+            } else if ((visual_rng_.next_u32() & 1U) == 0U) {
+                const wope::f32 jx = (visual_rng_.next_unit_f32() - 0.5F) * 12.0F;
+                const wope::f32 jy = (visual_rng_.next_unit_f32() - 0.5F) * 6.0F;
+                const wope::Vec2 drift{(visual_rng_.next_unit_f32() - 0.5F) * 14.0F,
+                                       -22.0F - visual_rng_.next_unit_f32() * 18.0F};
+                const wope::u32 roll = visual_rng_.next_u32();
+                const bool ember = (roll & 7U) == 0U;
+                const wope::Color scol = ember
+                                             ? ((roll & 8U) == 0U
+                                                    ? wope::Color{255U, 152U, 28U, 255U}
+                                                    : wope::Color{242U, 74U, 22U, 255U})
+                                             : ((roll & 4U) == 0U
+                                                    ? wope::Color{32U, 34U, 40U, 255U}
+                                                    : wope::Color{62U, 64U, 70U, 255U});
+                add_skid(state, {pos.x + jx, pos.y + jy - 2.0F}, scol,
+                         ember ? 0.38F : 1.15F, ember ? 2U : 4U, drift);
             }
         }
 
@@ -1413,32 +1475,159 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
 
         if (phys.destroyed) {
-            // Charred scorch crater & wreckage silhouette.
-            renderer_.draw_rect_filled({cp.x - 6.0F, cp.y - 4.0F, 12.0F, 8.0F},
-                                       {24U, 22U, 22U, 255U});
-            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 2.0F, 8.0F, 4.0F},
-                                       {52U, 46U, 44U, 255U});
+            // Wide charred scorch crater, ash halo, wreckage chunks, and glowing embers.
+            draw_filled_circle(renderer_, cp, 15, {38U, 34U, 32U, 255U});
+            draw_filled_circle(renderer_, cp, 10, {20U, 18U, 18U, 255U});
+            renderer_.draw_rect_filled({cp.x - 7.0F, cp.y - 3.0F, 14.0F, 6.0F},
+                                       {54U, 48U, 46U, 255U});
+            renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 5.0F, 3.0F, 2.0F},
+                                       {28U, 26U, 28U, 255U});
+            renderer_.draw_rect_filled({cp.x + 3.0F, cp.y + 3.0F, 4.0F, 2.0F},
+                                       {32U, 28U, 28U, 255U});
+            const bool ember_blink = (static_cast<wope::i32>(state.visual_clock * 10.0F) & 1) == 0;
+            renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F},
+                                 ember_blink ? wope::Color{255U, 146U, 28U, 255U}
+                                             : wope::Color{216U, 56U, 22U, 255U});
+            renderer_.draw_point({cp.x + 2.0F, cp.y + 1.0F},
+                                 ember_blink ? wope::Color{216U, 56U, 22U, 255U}
+                                             : wope::Color{255U, 186U, 44U, 255U});
+
             if (phys.explosion_timer > 0.0F) {
-                const wope::f32 t = 1.0F - std::clamp(phys.explosion_timer / 0.85F, 0.0F, 1.0F);
-                const wope::i32 outer_r = static_cast<wope::i32>(4.0F + t * 14.0F);
-                const wope::i32 mid_r = std::max(1, outer_r - 3);
-                const wope::i32 core_r = std::max(1, outer_r - 6);
-                if (t < 0.72F) {
-                    renderer_.draw_circle_outline(cp, outer_r, {220U, 44U, 22U, 255U});
-                    renderer_.draw_rect_filled(
-                        {cp.x - static_cast<wope::f32>(mid_r),
-                         cp.y - static_cast<wope::f32>(mid_r),
-                         static_cast<wope::f32>(mid_r * 2),
-                         static_cast<wope::f32>(mid_r * 2)},
-                        {255U, 124U, 24U, 255U});
+                const wope::f32 t =
+                    1.0F - std::clamp(phys.explosion_timer / kExplosionDuration, 0.0F, 1.0F);
+                const wope::f32 ease_out = 1.0F - (1.0F - t) * (1.0F - t);
+
+                // 1) Twin expanding shockwave rings.
+                if (t < 0.62F) {
+                    const wope::f32 st = t / 0.62F;
+                    const wope::i32 shock_r = static_cast<wope::i32>(6.0F + st * 50.0F);
+                    const wope::Color shock_col =
+                        st < 0.35F ? wope::Color{255U, 250U, 210U, 255U}
+                                   : wope::Color{255U, 168U, 56U, 255U};
+                    renderer_.draw_circle_outline(cp, shock_r, shock_col);
+                    renderer_.draw_circle_outline(cp, shock_r + 1, shock_col);
                 }
-                if (t < 0.45F) {
-                    renderer_.draw_rect_filled(
-                        {cp.x - static_cast<wope::f32>(core_r),
-                         cp.y - static_cast<wope::f32>(core_r),
-                         static_cast<wope::f32>(core_r * 2),
-                         static_cast<wope::f32>(core_r * 2)},
-                        {255U, 242U, 132U, 255U});
+                if (t > 0.08F && t < 0.78F) {
+                    const wope::f32 st2 = (t - 0.08F) / 0.70F;
+                    const wope::i32 shock_r2 = static_cast<wope::i32>(5.0F + st2 * 38.0F);
+                    renderer_.draw_circle_outline(cp, shock_r2, {226U, 58U, 24U, 255U});
+                }
+
+                // 2) Sharp radial blast speed-lines during initial detonation.
+                if (t < 0.24F) {
+                    const wope::f32 rt = t / 0.24F;
+                    const wope::f32 r_in = 8.0F + rt * 18.0F;
+                    const wope::f32 r_out = r_in + 12.0F + (1.0F - rt) * 14.0F;
+                    const wope::Color ray_col =
+                        rt < 0.5F ? wope::Color{255U, 252U, 216U, 255U}
+                                  : wope::Color{255U, 196U, 64U, 255U};
+                    for (int ri = 0; ri < 12; ++ri) {
+                        const wope::f32 ang =
+                            static_cast<wope::f32>(ri) * (kTwoPi / 12.0F) + 0.17F;
+                        const wope::Vec2 dir{std::cos(ang), std::sin(ang)};
+                        renderer_.draw_line(cp + dir * r_in, cp + dir * r_out, ray_col);
+                    }
+                }
+
+                // 3) Massive multi-lobe billowing fireball.
+                if (t < 0.80F) {
+                    const wope::f32 ft = t / 0.80F;
+                    const wope::f32 swell =
+                        ft < 0.35F ? (0.45F + (ft / 0.35F) * 0.55F)
+                                   : std::max(0.0F, 1.0F - ((ft - 0.35F) / 0.65F) * 0.72F);
+                    const wope::i32 main_r = std::max(2, static_cast<wope::i32>(26.0F * swell));
+                    const wope::f32 lobe_spread = 7.0F + ease_out * 14.0F;
+                    const wope::f32 spin = t * 1.4F;
+                    const std::array<wope::f32, 6> lobe_angles = {
+                        0.0F, 1.05F, 2.09F, 3.14F, 4.19F, 5.24F};
+                    const std::array<wope::f32, 6> lobe_scales = {
+                        0.68F, 0.58F, 0.72F, 0.62F, 0.70F, 0.56F};
+
+                    // Dark smoke outer rim on late fireball.
+                    if (ft > 0.38F) {
+                        draw_filled_circle(renderer_, cp, main_r + 4, {46U, 42U, 44U, 255U});
+                        for (wope::usize li = 0U; li < lobe_angles.size(); ++li) {
+                            const wope::Vec2 off{
+                                std::cos(lobe_angles[li] + spin) * lobe_spread,
+                                std::sin(lobe_angles[li] + spin) * lobe_spread * 0.88F};
+                            const wope::i32 lr = std::max(
+                                2, static_cast<wope::i32>(static_cast<wope::f32>(main_r) *
+                                                          lobe_scales[li]) + 3);
+                            draw_filled_circle(renderer_, cp + off, lr, {46U, 42U, 44U, 255U});
+                        }
+                    }
+
+                    // Deep crimson outer blast lobes.
+                    draw_filled_circle(renderer_, cp, main_r, {212U, 38U, 20U, 255U});
+                    for (wope::usize li = 0U; li < lobe_angles.size(); ++li) {
+                        const wope::Vec2 off{
+                            std::cos(lobe_angles[li] + spin) * lobe_spread,
+                            std::sin(lobe_angles[li] + spin) * lobe_spread * 0.88F};
+                        const wope::i32 lr = std::max(
+                            2, static_cast<wope::i32>(static_cast<wope::f32>(main_r) *
+                                                      lobe_scales[li]));
+                        draw_filled_circle(renderer_, cp + off, lr, {212U, 38U, 20U, 255U});
+                    }
+
+                    // Blazing orange mid body.
+                    const wope::i32 orange_r = std::max(2, static_cast<wope::i32>(main_r * 0.78F));
+                    draw_filled_circle(renderer_, cp, orange_r, {255U, 122U, 22U, 255U});
+                    for (wope::usize li = 0U; li < lobe_angles.size(); ++li) {
+                        const wope::Vec2 off{
+                            std::cos(lobe_angles[li] + spin) * (lobe_spread * 0.82F),
+                            std::sin(lobe_angles[li] + spin) * (lobe_spread * 0.74F)};
+                        const wope::i32 lr = std::max(
+                            1, static_cast<wope::i32>(static_cast<wope::f32>(orange_r) *
+                                                      lobe_scales[li]));
+                        draw_filled_circle(renderer_, cp + off, lr, {255U, 122U, 22U, 255U});
+                    }
+
+                    // Hot yellow inner flame.
+                    if (ft < 0.78F) {
+                        const wope::i32 yellow_r =
+                            std::max(1, static_cast<wope::i32>(main_r * 0.56F));
+                        draw_filled_circle(renderer_, cp, yellow_r, {255U, 224U, 64U, 255U});
+                    }
+
+                    // Blinding white-hot flash core during initial detonation.
+                    if (t < 0.28F) {
+                        const wope::f32 wt = 1.0F - (t / 0.28F);
+                        const wope::i32 white_r =
+                            std::max(3, static_cast<wope::i32>(16.0F * wt + 4.0F));
+                        draw_filled_circle(renderer_, cp, white_r, {255U, 252U, 214U, 255U});
+                    }
+                }
+
+                // 4) Staggered secondary popping fuel-tank blasts around the wreck.
+                struct SubBlast {
+                    wope::f32 start_t;
+                    wope::f32 end_t;
+                    wope::Vec2 offset;
+                    wope::f32 max_r;
+                };
+                const std::array<SubBlast, 3> subs = {{
+                    {0.22F, 0.52F, {-14.0F, -9.0F}, 13.0F},
+                    {0.40F, 0.72F, {15.0F, -7.0F}, 14.0F},
+                    {0.58F, 0.90F, {-4.0F, 12.0F}, 11.0F},
+                }};
+                for (const auto& sb : subs) {
+                    if (t < sb.start_t || t > sb.end_t) {
+                        continue;
+                    }
+                    const wope::f32 st = (t - sb.start_t) / (sb.end_t - sb.start_t);
+                    const wope::f32 env = std::sin(st * kPi);
+                    const wope::Vec2 sc = cp + sb.offset;
+                    const wope::i32 sr = std::max(2, static_cast<wope::i32>(sb.max_r * env));
+                    draw_filled_circle(renderer_, sc, sr, {226U, 46U, 20U, 255U});
+                    draw_filled_circle(renderer_, sc, std::max(1, sr - 2),
+                                       {255U, 138U, 24U, 255U});
+                    if (st < 0.55F) {
+                        draw_filled_circle(renderer_, sc, std::max(1, sr - 4),
+                                           {255U, 246U, 152U, 255U});
+                    }
+                    renderer_.draw_circle_outline(
+                        sc, static_cast<wope::i32>(sr + 3 + st * 8.0F),
+                        {255U, 206U, 72U, 255U});
                 }
             }
         }

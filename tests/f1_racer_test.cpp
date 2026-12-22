@@ -1023,7 +1023,8 @@ int test_damage_smoke_and_explosion() {
     world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
     events.flush();
 
-    if (!phys.destroyed || phys.health != 0.0F || phys.explosion_timer <= 0.0F || !sfx.saw_explosion) {
+    if (!phys.destroyed || phys.health != 0.0F ||
+        phys.explosion_timer < f1_racer::kExplosionDuration * 0.9F || !sfx.saw_explosion) {
         return 112;
     }
     const auto& timing = reg.get<f1_racer::RacerTimingComponent>(car);
@@ -1031,10 +1032,10 @@ int test_damage_smoke_and_explosion() {
         return 113;
     }
 
-    // Explosion particle burst emits immediately.
+    // Dramatic explosion particle burst emits immediately.
     reg.get<f1_racer::RaceStateComponent>(state_e).skids.clear();
     visual_sys.update(reg, 1.0F / 60.0F);
-    if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.empty()) {
+    if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.size() < 8U) {
         return 114;
     }
 

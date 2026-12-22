@@ -204,6 +204,12 @@ protected:
     }
 
     void on_update(wope::f32 dt) override {
+        if (shake_timer_ > 0.0F) {
+            shake_timer_ = std::max(0.0F, shake_timer_ - dt);
+        }
+        if (flash_timer_ > 0.0F) {
+            flash_timer_ = std::max(0.0F, flash_timer_ - dt);
+        }
         auto& reg = scene_.world().registry();
         {
             const auto& pre_state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
@@ -465,11 +471,45 @@ protected:
              static_cast<wope::f32>(f1_racer::kHudHeight)},
             {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
              static_cast<wope::f32>(f1_racer::kHudHeight)});
+        wope::RectF world_src = frame.canvas_src;
+        if (shake_timer_ > 0.0F) {
+            const wope::f32 decay = std::clamp(shake_timer_ / 0.72F, 0.0F, 1.0F);
+            const wope::f32 amp = shake_intensity_ * decay;
+            const wope::f32 sx = std::round((shake_rng_.next_unit_f32() * 2.0F - 1.0F) * amp);
+            const wope::f32 sy = std::round((shake_rng_.next_unit_f32() * 2.0F - 1.0F) * amp);
+            const wope::f32 max_x = std::max(
+                0.0F, static_cast<wope::f32>(f1_racer::kWorldCanvasWidth) - world_src.w);
+            const wope::f32 max_y = std::max(
+                0.0F, static_cast<wope::f32>(f1_racer::kWorldCanvasHeight) - world_src.h);
+            world_src.x = std::clamp(world_src.x + sx, 0.0F, max_x);
+            world_src.y = std::clamp(world_src.y + sy, 0.0F, max_y);
+        }
         renderer().draw_texture(
-            world_canvas_, frame.canvas_src,
+            world_canvas_, world_src,
             {0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
              static_cast<wope::f32>(f1_racer::kScreenWidth),
              static_cast<wope::f32>(f1_racer::kPlayfieldHeight)});
+
+        // Cutout-safe impact flash (brief warm-white pop + amber/red screen-edge blast border).
+        if (flash_timer_ > 0.095F) {
+            renderer().draw_rect_filled(
+                {0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
+                 static_cast<wope::f32>(f1_racer::kScreenWidth),
+                 static_cast<wope::f32>(f1_racer::kPlayfieldHeight)},
+                {255U, 248U, 212U, 255U});
+        } else if (flash_timer_ > 0.0F) {
+            const wope::Color border_col = flash_timer_ > 0.05F
+                                               ? wope::Color{255U, 152U, 36U, 255U}
+                                               : wope::Color{220U, 42U, 22U, 255U};
+            const wope::f32 thick = flash_timer_ > 0.05F ? 4.0F : 2.0F;
+            const wope::f32 py = static_cast<wope::f32>(f1_racer::kHudHeight);
+            const wope::f32 pw = static_cast<wope::f32>(f1_racer::kScreenWidth);
+            const wope::f32 ph = static_cast<wope::f32>(f1_racer::kPlayfieldHeight);
+            renderer().draw_rect_filled({0.0F, py, pw, thick}, border_col);
+            renderer().draw_rect_filled({0.0F, py + ph - thick, pw, thick}, border_col);
+            renderer().draw_rect_filled({0.0F, py, thick, ph}, border_col);
+            renderer().draw_rect_filled({pw - thick, py, thick, ph}, border_col);
+        }
 
         // Live overlays during active race phases.
         if (state.phase == f1_racer::RacePhase::Racing ||
@@ -682,17 +722,38 @@ private:
                                   .waveform = SynthWaveform::Triangle});
                 break;
             case f1_racer::SfxId::Explosion:
-                audio_.play_tone({.freq_start_hz = 160.0F,
-                                  .freq_end_hz = 32.0F,
-                                  .duration_sec = 0.42F,
-                                  .volume = 0.34F,
+                shake_timer_ = 0.72F;
+                shake_intensity_ = 6.5F;
+                flash_timer_ = 0.135F;
+                audio_.play_tone({.freq_start_hz = 240.0F,
+                                  .freq_end_hz = 26.0F,
+                                  .duration_sec = 0.65F,
+                                  .volume = 0.40F,
                                   .waveform = SynthWaveform::Noise});
-                audio_.play_tone({.freq_start_hz = 96.0F,
-                                  .freq_end_hz = 28.0F,
-                                  .duration_sec = 0.35F,
-                                  .volume = 0.28F,
+                audio_.play_tone({.freq_start_hz = 110.0F,
+                                  .freq_end_hz = 22.0F,
+                                  .duration_sec = 0.60F,
+                                  .volume = 0.36F,
                                   .waveform = SynthWaveform::Square,
-                                  .delay_sec = 0.04F});
+                                  .delay_sec = 0.02F});
+                audio_.play_tone({.freq_start_hz = 180.0F,
+                                  .freq_end_hz = 40.0F,
+                                  .duration_sec = 0.28F,
+                                  .volume = 0.28F,
+                                  .waveform = SynthWaveform::Noise,
+                                  .delay_sec = 0.16F});
+                audio_.play_tone({.freq_start_hz = 68.0F,
+                                  .freq_end_hz = 20.0F,
+                                  .duration_sec = 0.55F,
+                                  .volume = 0.26F,
+                                  .waveform = SynthWaveform::Triangle,
+                                  .delay_sec = 0.18F});
+                audio_.play_tone({.freq_start_hz = 150.0F,
+                                  .freq_end_hz = 34.0F,
+                                  .duration_sec = 0.30F,
+                                  .volume = 0.22F,
+                                  .waveform = SynthWaveform::Noise,
+                                  .delay_sec = 0.34F});
                 break;
         }
     }
@@ -753,6 +814,9 @@ private:
         state.show_debug = prev_state.show_debug;
         state.muted = prev_state.muted;
         engine_sfx_timer_ = 0.0F;
+        shake_timer_ = 0.0F;
+        shake_intensity_ = 0.0F;
+        flash_timer_ = 0.0F;
 
         // Track background entity.
         track_entity_ = world.create_entity();
@@ -1370,6 +1434,10 @@ private:
     wope::net::OnlineController online_;
     wope::u32 sp_tick_{0U};
     wope::f32 engine_sfx_timer_{0.0F};
+    wope::f32 shake_timer_{0.0F};
+    wope::f32 shake_intensity_{0.0F};
+    wope::f32 flash_timer_{0.0F};
+    wope::DeterministicRng shake_rng_{0xB1A57E01ULL};
 };
 
 int main() {
