@@ -34,6 +34,7 @@ void F1Simulation::reset(const F1SimConfig& cfg, const TrackData* track, entt::e
     highest_tick_ = 0U;
     logged_laps_.fill(0U);
     logged_final_ = false;
+    wreck_banner_shown_ = false;
     go_flash_timer_ = 0.0F;
 }
 
@@ -173,10 +174,21 @@ void F1Simulation::advance_tick_with_context(const wope::net::TickContext& ctx,
             }
             const auto& id = registry_.get<CarIdentityComponent>(e);
             const auto& t = registry_.get<RacerTimingComponent>(e);
+            const auto& ph = registry_.get<CarPhysicsComponent>(e);
             if (id.is_human) {
                 ++humans_total;
-                if (t.finished) {
+                if (t.finished || ph.destroyed) {
                     ++humans_done;
+                }
+            }
+            if (i == state.local_car_index && !is_resim) {
+                if (ph.destroyed && !wreck_banner_shown_) {
+                    wreck_banner_shown_ = true;
+                    state.player_banner_text = "ENGINE BLOWN! DNF";
+                    state.player_banner_color = {244U, 72U, 58U, 255U};
+                    state.player_banner_timer = 2.4F;
+                } else if (!ph.destroyed) {
+                    wreck_banner_shown_ = false;
                 }
             }
         }
@@ -209,11 +221,19 @@ void F1Simulation::advance_tick_with_context(const wope::net::TickContext& ctx,
                 if (e == entt::null || !registry_.valid(e)) {
                     continue;
                 }
-                if (registry_.get<CarIdentityComponent>(e).is_player &&
-                    registry_.get<RacerTimingComponent>(e).finished) {
+                const auto& id = registry_.get<CarIdentityComponent>(e);
+                const auto& timing = registry_.get<RacerTimingComponent>(e);
+                const auto& ph = registry_.get<CarPhysicsComponent>(e);
+                if (id.is_player && (timing.finished || ph.destroyed)) {
                     state.phase = RacePhase::CheckeredFlag;
-                    state.checkered_timer = static_cast<wope::f32>(kSpCheckeredTicks) * kFixedDt;
-                    registry_.get<AIControllerComponent>(e).autopilot_enabled = true;
+                    state.checkered_timer =
+                        ph.destroyed ? 2.1F : static_cast<wope::f32>(kSpCheckeredTicks) * kFixedDt;
+                    registry_.get<AIControllerComponent>(e).autopilot_enabled = !ph.destroyed;
+                    if (ph.destroyed && !is_resim) {
+                        state.player_banner_text = "ENGINE BLOWN! DNF";
+                        state.player_banner_color = {244U, 72U, 58U, 255U};
+                        state.player_banner_timer = 2.4F;
+                    }
                     break;
                 }
             }
@@ -294,6 +314,11 @@ void F1Simulation::save_state(wope::net::ByteWriter& writer) const {
         writer.write_u8(static_cast<wope::u8>(phys.surface));
         writer.write_bool(phys.drifting);
         writer.write_bool(phys.wrong_way);
+        writer.write_f32(phys.hit_cooldown);
+        writer.write_f32(phys.max_health);
+        writer.write_f32(phys.health);
+        writer.write_bool(phys.destroyed);
+        writer.write_f32(phys.explosion_timer);
 
         writer.write_f32(ai.pace);
         writer.write_f32(ai.aggression);
@@ -398,6 +423,11 @@ bool F1Simulation::load_state(wope::net::ByteReader& reader) {
         phys.surface = static_cast<SurfaceType>(reader.read_u8());
         phys.drifting = reader.read_bool();
         phys.wrong_way = reader.read_bool();
+        phys.hit_cooldown = reader.read_f32();
+        phys.max_health = reader.read_f32();
+        phys.health = reader.read_f32();
+        phys.destroyed = reader.read_bool();
+        phys.explosion_timer = reader.read_f32();
 
         ai.pace = reader.read_f32();
         ai.aggression = reader.read_f32();

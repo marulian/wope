@@ -99,7 +99,8 @@ enum class SfxId : wope::u8 {
     KerbRumble = 6,
     ErsBoost = 7,
     MenuTick = 8,
-    EnginePulse = 9
+    EnginePulse = 9,
+    Explosion = 10
 };
 
 struct DriverProfile {

@@ -68,6 +68,7 @@ private:
     wope::u32 highest_tick_{0U};
     std::array<wope::u32, kCarCount> logged_laps_{};
     bool logged_final_{false};
+    bool wreck_banner_shown_{false};
     wope::f32 go_flash_timer_{0.0F};
 };
 

@@ -64,16 +64,44 @@ struct SurfaceParams {
 }
 
 void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
-              wope::u8 size) {
+              wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}) {
     if (state.skids.size() >= kMaxSkids) {
         state.skids.erase(state.skids.begin());
     }
     state.skids.push_back(SkidParticle{
         .pos = pos,
+        .vel = vel,
         .color = color,
         .life = life,
         .size = size,
     });
+}
+
+void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsComponent& phys,
+                      wope::f32 damage, bool suppress_sfx, wope::EventBus& events) {
+    if (phys.destroyed || damage <= 0.0F) {
+        return;
+    }
+    phys.health = std::max(0.0F, phys.health - damage);
+    if (phys.health <= 0.0F) {
+        phys.health = 0.0F;
+        phys.destroyed = true;
+        phys.explosion_timer = 0.85F;
+        phys.ers_active = false;
+        if (auto* timing = registry.try_get<RacerTimingComponent>(entity)) {
+            timing->dnf = true;
+            timing->finished = false;
+        }
+        if (!suppress_sfx) {
+            events.enqueue<SfxEvent>(SfxEvent{.id = SfxId::Explosion, .pitch_hint = 1.0F});
+        }
+    }
+}
+
+[[nodiscard]] inline wope::u32 anim_tile_hash(wope::u32 x, wope::u32 y) noexcept {
+    wope::u32 h = x * 374761393U + y * 668265263U;
+    h = (h ^ (h >> 13U)) * 1274126177U;
+    return h ^ (h >> 16U);
 }
 
 [[nodiscard]] bool is_side_effects_suppressed(entt::registry& registry) {
@@ -273,9 +301,10 @@ void log_final_leaderboard(const entt::registry& registry, const RaceStateCompon
         const std::string total_str =
             timing.finished ? format_lap_time(timing.finish_time) : (timing.dnf ? "DNF" : "RACING");
         const std::string gap_str =
-            (slot == 0U || !timing.finished)
-                ? std::string("LEADER")
-                : format_gap_time(std::max(0.0F, timing.finish_time - leader_time));
+            timing.finished
+                ? (slot == 0U ? std::string("LEADER")
+                              : format_gap_time(std::max(0.0F, timing.finish_time - leader_time)))
+                : (timing.dnf ? std::string("DNF") : std::string("RACING"));
         const std::string best_str = format_lap_time(timing.best_lap_time);
 
         std::string laps_str{};
@@ -324,7 +353,8 @@ void finish_remaining_ai_racers(entt::registry& registry, const TrackData& track
         bool all_done = true;
         auto view = registry.view<RacerTimingComponent>();
         for (auto entity : view) {
-            if (!view.get<RacerTimingComponent>(entity).finished) {
+            const auto& t = view.get<RacerTimingComponent>(entity);
+            if (!t.finished && !t.dnf) {
                 all_done = false;
                 break;
             }
@@ -445,6 +475,13 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& tf = registry.get<wope::components::TransformComponent>(entity);
         const auto& phys = registry.get<CarPhysicsComponent>(entity);
         auto& input = registry.get<CarInputComponent>(entity);
+        if (phys.destroyed) {
+            input.throttle = 0.0F;
+            input.brake = 0.0F;
+            input.steer = 0.0F;
+            input.ers = false;
+            continue;
+        }
 
         const wope::Vec2 pos{tf.position.x, tf.position.y};
         const TrackQueryResult q = track_->sample_at(pos);
@@ -703,6 +740,30 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         phys.hit_cooldown = std::max(0.0F, phys.hit_cooldown - dt);
         phys.kerb_sfx_cooldown = std::max(0.0F, phys.kerb_sfx_cooldown - dt);
         phys.ers_sfx_cooldown = std::max(0.0F, phys.ers_sfx_cooldown - dt);
+        phys.explosion_timer = std::max(0.0F, phys.explosion_timer - dt);
+
+        if (phys.destroyed) {
+            phys.ers_active = false;
+            phys.drifting = false;
+            phys.slipstream_factor = 0.0F;
+            const wope::f32 stop_damp = std::exp(-5.0F * dt);
+            phys.velocity = phys.velocity * stop_damp;
+            if (wope::length(phys.velocity) < 1.5F) {
+                phys.velocity = {0.0F, 0.0F};
+            }
+            const wope::Vec2 dfwd = wope::angle_to_vec2(phys.heading);
+            const wope::Vec2 dright{-dfwd.y, dfwd.x};
+            phys.forward_speed = wope::dot(phys.velocity, dfwd);
+            phys.lateral_speed = wope::dot(phys.velocity, dright);
+            wope::Vec2 next_pos = wope::Vec2{tf.position.x, tf.position.y} + phys.velocity * dt;
+            next_pos.x = std::clamp(next_pos.x, phys.collision_radius,
+                                    static_cast<wope::f32>(kTrackWidth) - phys.collision_radius);
+            next_pos.y = std::clamp(next_pos.y, phys.collision_radius,
+                                    static_cast<wope::f32>(kTrackHeight) - phys.collision_radius);
+            tf.position.x = next_pos.x;
+            tf.position.y = next_pos.y;
+            continue;
+        }
 
         const wope::Vec2 pos{tf.position.x, tf.position.y};
         const TrackQueryResult q = track_->sample_at(pos);
@@ -816,10 +877,16 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                 phys.forward_speed = wope::dot(phys.velocity, fwd);
                 phys.lateral_speed = wope::dot(phys.velocity, right);
 
-                if (!suppress_sfx && id.is_player && out_v > 20.0F && phys.hit_cooldown <= 0.0F) {
-                    phys.hit_cooldown = 0.18F;
-                    events_.enqueue<SfxEvent>(
-                        SfxEvent{.id = SfxId::Collision, .pitch_hint = 0.9F});
+                if (out_v > 24.0F && phys.hit_cooldown <= 0.0F) {
+                    phys.hit_cooldown = 0.22F;
+                    if (!suppress_sfx && id.is_player) {
+                        events_.enqueue<SfxEvent>(
+                            SfxEvent{.id = SfxId::Collision, .pitch_hint = 0.9F});
+                    }
+                    if (out_v > 36.0F) {
+                        const wope::f32 dmg = std::clamp((out_v - 30.0F) * 0.36F, 5.0F, 36.0F);
+                        apply_car_damage(registry, entity, phys, dmg, suppress_sfx, events_);
+                    }
                 }
             }
         }
@@ -872,12 +939,19 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                 pa.forward_speed = wope::dot(pa.velocity, fa);
                 pb.forward_speed = wope::dot(pb.velocity, fb);
 
-                if (!suppress_sfx && (ida.is_player || idb.is_player) && std::abs(sep_v) > 22.0F &&
-                    pa.hit_cooldown <= 0.0F && pb.hit_cooldown <= 0.0F) {
-                    pa.hit_cooldown = 0.20F;
-                    pb.hit_cooldown = 0.20F;
-                    events_.enqueue<SfxEvent>(
-                        SfxEvent{.id = SfxId::Collision, .pitch_hint = 1.15F});
+                if (std::abs(sep_v) > 24.0F && pa.hit_cooldown <= 0.0F && pb.hit_cooldown <= 0.0F) {
+                    pa.hit_cooldown = 0.22F;
+                    pb.hit_cooldown = 0.22F;
+                    if (!suppress_sfx && (ida.is_player || idb.is_player)) {
+                        events_.enqueue<SfxEvent>(
+                            SfxEvent{.id = SfxId::Collision, .pitch_hint = 1.15F});
+                    }
+                    if (std::abs(sep_v) > 32.0F) {
+                        const wope::f32 dmg =
+                            std::clamp((std::abs(sep_v) - 26.0F) * 0.32F, 4.0F, 28.0F);
+                        apply_car_damage(registry, entities.data[i], pa, dmg, suppress_sfx, events_);
+                        apply_car_damage(registry, entities.data[j], pb, dmg, suppress_sfx, events_);
+                    }
                 }
             }
         }
@@ -914,7 +988,7 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& id = registry.get<CarIdentityComponent>(entity);
         auto& timing = registry.get<RacerTimingComponent>(entity);
 
-        if (timing.finished) {
+        if (timing.finished || timing.dnf) {
             continue;
         }
 
@@ -1055,13 +1129,16 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         return;
     }
     auto& state = registry.get<RaceStateComponent>(state_entity_);
+    state.visual_clock += dt;
 
-    // Decay skid/dust particles.
+    // Decay and drift skid/dust/smoke/fire particles.
     for (auto it = state.skids.begin(); it != state.skids.end();) {
         it->life -= dt;
         if (it->life <= 0.0F) {
             it = state.skids.erase(it);
         } else {
+            it->pos += it->vel * dt;
+            it->vel = it->vel * std::exp(-2.2F * dt);
             ++it;
         }
     }
@@ -1074,6 +1151,8 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         auto& sprite = view.get<wope::components::SpriteComponent>(entity);
         const auto& id = view.get<CarIdentityComponent>(entity);
         const auto& phys = view.get<CarPhysicsComponent>(entity);
+
+        sprite.visible = !(phys.destroyed && phys.explosion_timer < 0.45F);
 
         wope::f32 norm_ang = std::fmod(phys.heading, kTwoPi);
         if (norm_ang < 0.0F) {
@@ -1095,23 +1174,87 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::Vec2 rear_l = pos - fwd * 8.0F - right * 3.5F;
         const wope::Vec2 rear_r = pos - fwd * 8.0F + right * 3.5F;
 
-        if (phys.drifting && phys.surface == SurfaceType::Asphalt) {
-            const wope::Color skid_col{24U, 26U, 30U, 255U};
-            add_skid(state, rear_l, skid_col, 2.2F, 2U);
-            add_skid(state, rear_r, skid_col, 2.2F, 2U);
-        } else if ((phys.surface == SurfaceType::Gravel || phys.surface == SurfaceType::Grass) &&
-                   std::abs(phys.forward_speed) > 28.0F) {
-            const wope::Color dust_col = phys.surface == SurfaceType::Gravel
-                                             ? wope::Color{206U, 190U, 148U, 255U}
-                                             : wope::Color{96U, 144U, 72U, 255U};
-            add_skid(state, rear_l, dust_col, 0.45F, 2U);
-            add_skid(state, rear_r, dust_col, 0.45F, 2U);
-        }
-        if (phys.ers_active) {
-            const wope::Color spark =
-                (visual_rng_.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
-                                                    : wope::Color{64U, 232U, 255U, 255U};
-            add_skid(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
+        if (!phys.destroyed) {
+            if (phys.drifting && phys.surface == SurfaceType::Asphalt) {
+                const wope::Color skid_col{24U, 26U, 30U, 255U};
+                add_skid(state, rear_l, skid_col, 2.2F, 2U);
+                add_skid(state, rear_r, skid_col, 2.2F, 2U);
+            } else if ((phys.surface == SurfaceType::Gravel || phys.surface == SurfaceType::Grass) &&
+                       std::abs(phys.forward_speed) > 28.0F) {
+                const wope::Color dust_col = phys.surface == SurfaceType::Gravel
+                                                 ? wope::Color{206U, 190U, 148U, 255U}
+                                                 : wope::Color{96U, 144U, 72U, 255U};
+                add_skid(state, rear_l, dust_col, 0.45F, 2U);
+                add_skid(state, rear_r, dust_col, 0.45F, 2U);
+            }
+            if (phys.ers_active) {
+                const wope::Color spark =
+                    (visual_rng_.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
+                                                        : wope::Color{64U, 232U, 255U, 255U};
+                add_skid(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
+            }
+
+            // Engine damage smoke when low on health (< 45% HP).
+            const wope::f32 hp_ratio =
+                phys.max_health > 0.0F ? (phys.health / phys.max_health) : 1.0F;
+            if (hp_ratio < 0.45F) {
+                const bool critical = hp_ratio < 0.25F;
+                const wope::u32 roll = visual_rng_.next_u32();
+                const bool emit = critical ? ((roll & 1U) == 0U) : ((roll & 3U) == 0U);
+                if (emit) {
+                    const wope::f32 jx = (visual_rng_.next_unit_f32() - 0.5F) * 4.0F;
+                    const wope::f32 jy = (visual_rng_.next_unit_f32() - 0.5F) * 4.0F;
+                    const wope::Vec2 spawn = pos + fwd * 2.5F + wope::Vec2{jx, jy};
+                    const wope::Vec2 drift =
+                        -fwd * (10.0F + visual_rng_.next_unit_f32() * 14.0F) +
+                        wope::Vec2{(visual_rng_.next_unit_f32() - 0.5F) * 8.0F,
+                                   -14.0F - visual_rng_.next_unit_f32() * 12.0F};
+                    wope::Color smoke_col = (roll & 4U) == 0U
+                                                ? wope::Color{116U, 120U, 128U, 255U}
+                                                : wope::Color{168U, 172U, 178U, 255U};
+                    wope::u8 sz = 2U;
+                    if (critical) {
+                        if ((roll & 12U) == 0U) {
+                            smoke_col = wope::Color{255U, 128U, 28U, 255U};
+                        } else {
+                            smoke_col = (roll & 4U) == 0U
+                                            ? wope::Color{44U, 46U, 52U, 255U}
+                                            : wope::Color{84U, 88U, 96U, 255U};
+                            sz = 3U;
+                        }
+                    }
+                    add_skid(state, spawn, smoke_col, critical ? 0.65F : 0.48F, sz, drift);
+                }
+            }
+        } else {
+            // Destroyed car: explosive radial burst then lingering wreck smoke & embers.
+            if (phys.explosion_timer > 0.0F) {
+                for (int k = 0; k < 3; ++k) {
+                    const wope::f32 ang = visual_rng_.next_unit_f32() * kTwoPi;
+                    const wope::f32 spd = 22.0F + visual_rng_.next_unit_f32() * 58.0F;
+                    const wope::Vec2 evel{std::cos(ang) * spd, std::sin(ang) * spd - 8.0F};
+                    const wope::u32 c_pick = visual_rng_.next_u32() % 4U;
+                    wope::Color ecol{255U, 224U, 72U, 255U};
+                    if (c_pick == 1U) {
+                        ecol = {255U, 122U, 24U, 255U};
+                    } else if (c_pick == 2U) {
+                        ecol = {224U, 42U, 24U, 255U};
+                    } else if (c_pick == 3U) {
+                        ecol = {46U, 46U, 52U, 255U};
+                    }
+                    add_skid(state, pos, ecol, 0.35F + visual_rng_.next_unit_f32() * 0.35F,
+                             (c_pick == 3U) ? 3U : 2U, evel);
+                }
+            } else if ((visual_rng_.next_u32() & 3U) == 0U) {
+                const wope::f32 jx = (visual_rng_.next_unit_f32() - 0.5F) * 5.0F;
+                const wope::Vec2 drift{(visual_rng_.next_unit_f32() - 0.5F) * 10.0F,
+                                       -16.0F - visual_rng_.next_unit_f32() * 14.0F};
+                const bool ember = (visual_rng_.next_u32() & 7U) == 0U;
+                const wope::Color scol = ember ? wope::Color{255U, 118U, 24U, 255U}
+                                               : wope::Color{38U, 40U, 46U, 255U};
+                add_skid(state, {pos.x + jx, pos.y - 2.0F}, scol, ember ? 0.32F : 0.85F,
+                         ember ? 2U : 3U, drift);
+            }
         }
 
         if (id.is_player && camera_entity_ != entt::null && registry.valid(camera_entity_) &&
@@ -1145,7 +1288,97 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
     const auto frame =
         wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
 
-    // Skid marks & ERS exhaust sparks.
+    // Animated world map tiles (swaying grass blades / flowers & shimmering harbor water).
+    if (!track_->samples.empty()) {
+        constexpr wope::i32 kTile = 16;
+        const wope::i32 min_tx =
+            std::max(0, static_cast<wope::i32>(std::floor((frame.world_origin.x - 16.0F) / 16.0F)));
+        const wope::i32 max_tx = std::min(
+            static_cast<wope::i32>(kTrackWidth / 16U) - 1,
+            static_cast<wope::i32>(
+                std::ceil((frame.world_origin.x + frame.canvas_src.w + 16.0F) / 16.0F)));
+        const wope::i32 min_ty =
+            std::max(0, static_cast<wope::i32>(std::floor((frame.world_origin.y - 16.0F) / 16.0F)));
+        const wope::i32 max_ty = std::min(
+            static_cast<wope::i32>(kTrackHeight / 16U) - 1,
+            static_cast<wope::i32>(
+                std::ceil((frame.world_origin.y + frame.canvas_src.h + 16.0F) / 16.0F)));
+
+        const auto& pal = track_->palette;
+        const wope::Color blade_hi{
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.r) + 28)),
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.g) + 34)),
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.b) + 18)), 255U};
+        const wope::Color blade_lo{
+            static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.r) - 18)),
+            static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.g) - 18)),
+            static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.b) - 14)), 255U};
+        const wope::Color water_glint{188U, 232U, 248U, 255U};
+
+        for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
+            for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
+                const wope::u32 h =
+                    anim_tile_hash(static_cast<wope::u32>(tx), static_cast<wope::u32>(ty));
+                const wope::f32 wx = static_cast<wope::f32>(tx * kTile) + 8.0F;
+                const wope::f32 wy = static_cast<wope::f32>(ty * kTile) + 8.0F;
+                const TrackQueryResult q = track_->sample_at({wx, wy});
+                if (q.surface != SurfaceType::Grass ||
+                    std::abs(q.signed_offset) <= track_->corridor_half_width + 9.0F) {
+                    continue;
+                }
+
+                if (pal.has_water_backdrop) {
+                    // Animated shimmering harbor waves outside the Monaco seawall.
+                    if (std::abs(q.signed_offset) > track_->corridor_half_width + 30.0F &&
+                        (h & 3U) == 0U) {
+                        const wope::f32 drift = std::fmod(
+                            state.visual_clock * 14.0F + static_cast<wope::f32>(h & 15U), 12.0F);
+                        const wope::f32 pulse = std::sin(
+                            state.visual_clock * 3.2F + static_cast<wope::f32>(tx + ty) * 0.7F);
+                        if (pulse > 0.25F) {
+                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
+                                {static_cast<wope::f32>(tx * kTile) + 2.0F + drift * 0.65F, wy},
+                                frame.world_origin);
+                            const wope::f32 len = pulse > 0.65F ? 5.0F : 3.0F;
+                            renderer_.draw_rect_filled({cp.x, cp.y, len, 1.0F}, water_glint);
+                        }
+                    }
+                    continue;
+                }
+
+                // Wind-swaying grass blade tufts & wildflowers on turf circuits.
+                if ((h % 3U) != 0U) {
+                    continue;
+                }
+                const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 9U) + 3.0F;
+                const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 7U) + 5.0F;
+                const wope::Vec2 base = wope::components::snap_to_canvas_grid(
+                    {static_cast<wope::f32>(tx * kTile) + ox,
+                     static_cast<wope::f32>(ty * kTile) + oy},
+                    frame.world_origin);
+
+                const wope::f32 wave = std::sin(state.visual_clock * 3.0F +
+                                                static_cast<wope::f32>(tx) * 0.48F +
+                                                static_cast<wope::f32>(ty) * 0.26F);
+                const wope::f32 sway = wave > 0.35F ? 1.0F : (wave < -0.35F ? -1.0F : 0.0F);
+
+                // Root shadow pixel + 2 swaying blades.
+                renderer_.draw_rect_filled({base.x - 1.0F, base.y, 4.0F, 1.0F}, blade_lo);
+                renderer_.draw_point({base.x, base.y - 1.0F}, blade_hi);
+                renderer_.draw_point({base.x + sway, base.y - 2.0F}, blade_hi);
+                renderer_.draw_point({base.x + 2.0F, base.y - 1.0F}, blade_hi);
+                renderer_.draw_point({base.x + 2.0F + sway, base.y - 2.0F}, blade_hi);
+                if ((h & 15U) == 0U) {
+                    // Occasional tiny wildflower speck bobbing with the wind.
+                    const wope::Color petal = (h & 16U) == 0U ? wope::Color{246U, 232U, 96U, 255U}
+                                                              : wope::Color{246U, 248U, 250U, 255U};
+                    renderer_.draw_point({base.x + 1.0F + sway, base.y - 3.0F}, petal);
+                }
+            }
+        }
+    }
+
+    // Skid marks, dust, smoke, and explosion sparks.
     for (const auto& s : state.skids) {
         const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
         const wope::f32 sz = static_cast<wope::f32>(s.size);
@@ -1168,7 +1401,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         renderer_.draw_rect_filled({cr.x - 2.0F, cr.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
     }
 
-    // Crisp player indicator chevron above local player and P# tag above remote humans.
+    // Crisp player indicator chevron, remote P# tag, wreck craters, and explosion fireballs.
     const auto& roster = get_driver_roster();
     auto car_view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
                                   CarPhysicsComponent>();
@@ -1179,8 +1412,41 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         const wope::Vec2 cp =
             wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
 
+        if (phys.destroyed) {
+            // Charred scorch crater & wreckage silhouette.
+            renderer_.draw_rect_filled({cp.x - 6.0F, cp.y - 4.0F, 12.0F, 8.0F},
+                                       {24U, 22U, 22U, 255U});
+            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 2.0F, 8.0F, 4.0F},
+                                       {52U, 46U, 44U, 255U});
+            if (phys.explosion_timer > 0.0F) {
+                const wope::f32 t = 1.0F - std::clamp(phys.explosion_timer / 0.85F, 0.0F, 1.0F);
+                const wope::i32 outer_r = static_cast<wope::i32>(4.0F + t * 14.0F);
+                const wope::i32 mid_r = std::max(1, outer_r - 3);
+                const wope::i32 core_r = std::max(1, outer_r - 6);
+                if (t < 0.72F) {
+                    renderer_.draw_circle_outline(cp, outer_r, {220U, 44U, 22U, 255U});
+                    renderer_.draw_rect_filled(
+                        {cp.x - static_cast<wope::f32>(mid_r),
+                         cp.y - static_cast<wope::f32>(mid_r),
+                         static_cast<wope::f32>(mid_r * 2),
+                         static_cast<wope::f32>(mid_r * 2)},
+                        {255U, 124U, 24U, 255U});
+                }
+                if (t < 0.45F) {
+                    renderer_.draw_rect_filled(
+                        {cp.x - static_cast<wope::f32>(core_r),
+                         cp.y - static_cast<wope::f32>(core_r),
+                         static_cast<wope::f32>(core_r * 2),
+                         static_cast<wope::f32>(core_r * 2)},
+                        {255U, 242U, 132U, 255U});
+                }
+            }
+        }
+
         if (id.is_player) {
-            const wope::Color marker{250U, 214U, 48U, 255U};
+            const wope::Color marker =
+                phys.destroyed ? wope::Color{240U, 64U, 52U, 255U}
+                               : wope::Color{250U, 214U, 48U, 255U};
             renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 13.0F, 3.0F, 2.0F}, marker);
             renderer_.draw_point({cp.x, cp.y - 11.0F}, marker);
             renderer_.draw_point({cp.x, cp.y - 14.0F}, {18U, 20U, 24U, 255U});
