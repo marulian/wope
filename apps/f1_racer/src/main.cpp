@@ -116,8 +116,8 @@ protected:
                             static_cast<wope::f32>(f1_racer::kPlayfieldHeight)};
 
         // Gameplay runs deterministically via F1Simulation::advance_tick() in on_fixed_update().
-        world.add_system<f1_racer::CarVisualSyncSystem>(wope::ecs::SystemPhase::Update,
-                                                        state_entity_, camera_entity_);
+        visual_system_ = &world.add_system<f1_racer::CarVisualSyncSystem>(
+            wope::ecs::SystemPhase::Update, state_entity_, camera_entity_);
         world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
 
         world.add_system<wope::systems::RenderSystem>(wope::ecs::SystemPhase::Render, renderer(),
@@ -452,10 +452,23 @@ protected:
                        static_cast<wope::f32>(f1_racer::kPlayfieldHeight)},
             cam.zoom);
 
-        // Pass 1: Render track + cars + overlays onto 1:1 native pixel world canvas.
+        // Pass 1: Draw track -> ground layer (grass, skids, props, craters, perched birds) -> cars -> overhead overlays.
         renderer().set_render_target(world_canvas_);
         renderer().clear(track_.palette.has_water_backdrop ? track_.palette.water_a
                                                            : track_.palette.turf_a);
+        if (track_tex_.valid()) {
+            const wope::Vec2 track_cp =
+                wope::components::snap_to_canvas_grid({0.0F, 0.0F}, frame.world_origin);
+            renderer().draw_texture(
+                track_tex_,
+                {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kTrackWidth),
+                 static_cast<wope::f32>(f1_racer::kTrackHeight)},
+                {track_cp.x, track_cp.y, static_cast<wope::f32>(f1_racer::kTrackWidth),
+                 static_cast<wope::f32>(f1_racer::kTrackHeight)});
+        }
+        if (overlay_system_ != nullptr) {
+            overlay_system_->render_ground(reg);
+        }
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
 
         // Pass 2: Render 320x20 F1 broadcast telemetry top bar.
@@ -771,6 +784,23 @@ private:
                                   .delay_sec = 0.18F});
                 break;
             }
+            case f1_racer::SfxId::PropBreak: {
+                wope::f32 gain = 1.0F;
+                if (event.has_pos) {
+                    const auto cam =
+                        wope::components::resolve_primary_camera(scene_.world().registry());
+                    const wope::f32 dist = wope::distance(event.world_pos, cam.position);
+                    gain = std::clamp(1.0F - dist / 280.0F, 0.0F, 1.0F);
+                }
+                if (gain > 0.08F) {
+                    audio_.play_tone({.freq_start_hz = 320.0F * event.pitch_hint,
+                                      .freq_end_hz = 95.0F,
+                                      .duration_sec = 0.085F,
+                                      .volume = 0.20F * gain,
+                                      .waveform = SynthWaveform::Noise});
+                }
+                break;
+            }
         }
     }
 
@@ -833,6 +863,11 @@ private:
         shake_timer_ = 0.0F;
         shake_intensity_ = 0.0F;
         flash_timer_ = 0.0F;
+        state.destructibles_broken.assign(track_.destructibles.size(), 0U);
+        if (visual_system_ != nullptr) {
+            visual_system_->set_track(&track_);
+            visual_system_->reset_transient();
+        }
 
         // Track background entity.
         track_entity_ = world.create_entity();
@@ -848,7 +883,7 @@ private:
                          static_cast<wope::f32>(f1_racer::kTrackHeight)},
                 .origin = {0.0F, 0.0F},
                 .sort_layer = -100,
-                .visible = true,
+                .visible = false,
             });
 
         // Spawn 6 cars on the staggered 2x3 starting grid in canonical car_index order.
@@ -873,6 +908,7 @@ private:
                          .texture = car_sheet_tex_,
                          .source_rect = {0.0F,
                                          static_cast<wope::f32>(profile.livery_index *
+                                                                f1_racer::kCarTireAnimFrames *
                                                                 f1_racer::kCarSpriteSize),
                                          static_cast<wope::f32>(f1_racer::kCarSpriteSize),
                                          static_cast<wope::f32>(f1_racer::kCarSpriteSize)},
@@ -923,6 +959,7 @@ private:
 
         // Sync sprite orientations immediately so grid looks sharp on frame 1.
         f1_racer::CarVisualSyncSystem sync_once{state_entity_, camera_entity_};
+        sync_once.set_track(&track_);
         sync_once.update(reg, 0.0F);
         f1_racer::sort_race_standings(reg, state);
 
@@ -1443,6 +1480,7 @@ private:
     std::array<entt::entity, f1_racer::kCarCount> car_entities_{
         entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
 
+    f1_racer::CarVisualSyncSystem* visual_system_{nullptr};
     f1_racer::TrackOverlayRenderSystem* overlay_system_{nullptr};
 
     wope::net::WebTransport web_transport_{1U};

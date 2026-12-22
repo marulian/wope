@@ -242,6 +242,44 @@ void build_track_props(TrackData& track) {
     }
 }
 
+void build_destructible_props(TrackData& track) {
+    track.destructibles.clear();
+    if (track.samples.empty() || track.total_length <= 100.0F) {
+        return;
+    }
+
+    wope::DeterministicRng rng{0xD357B001ULL + static_cast<wope::u64>(track.id) * 911ULL};
+    const wope::u32 num_spots = 26U;
+    for (wope::u32 i = 0U; i < num_spots; ++i) {
+        // Skip the start/finish straight grid area so spawning cars never hit props immediately.
+        const wope::f32 frac = 0.08F + (static_cast<wope::f32>(i) / static_cast<wope::f32>(num_spots)) * 0.84F;
+        const wope::f32 s = frac * track.total_length;
+        const SplineSample smp = track.sample_at_distance(s);
+        const wope::f32 side = (i % 2U == 0U) ? 1.0F : -1.0F;
+        const wope::f32 edge_band = track.road_half_width + 1.5F + rng.next_unit_f32() * 9.5F;
+        const wope::f32 max_safe = std::max(track.road_half_width + 2.0F, track.corridor_half_width - 6.0F);
+        const wope::f32 off = std::min(edge_band, max_safe) * side;
+        const wope::Vec2 pos = smp.pos + smp.normal * off;
+
+        wope::u8 kind = static_cast<wope::u8>(i % 4U);
+        if (edge_band < track.road_half_width + 4.5F) {
+            // Keep tight kerb edge to light cones and foam bollards.
+            kind = (i % 2U == 0U) ? 0U : 1U;
+        }
+        if (track.palette.has_water_backdrop && kind == 2U) {
+            kind = 1U;
+        }
+
+        const wope::f32 radius = (kind == 2U) ? 6.0F : ((kind == 3U) ? 6.5F : 4.5F);
+        track.destructibles.push_back(DestructiblePropDef{
+            .pos = pos,
+            .heading = std::atan2(smp.tangent.y, smp.tangent.x),
+            .radius = radius,
+            .kind = kind,
+        });
+    }
+}
+
 }  // namespace
 
 TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
@@ -442,6 +480,7 @@ TrackData build_track(CircuitId id) {
     build_grid_slots(track);
     bake_track_grid(track);
     build_track_props(track);
+    build_destructible_props(track);
     return track;
 }
 

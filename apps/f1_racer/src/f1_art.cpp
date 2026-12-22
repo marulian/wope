@@ -190,7 +190,7 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track) noexcept {
 }
 
 void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 row,
-                       const DriverProfile& driver) noexcept {
+                       const DriverProfile& driver, wope::u32 tire_phase) noexcept {
     const wope::f32 angle =
         (static_cast<wope::f32>(col) / static_cast<wope::f32>(kCarAngleCount)) * kTwoPi;
     const wope::f32 ca = std::cos(angle);
@@ -200,8 +200,8 @@ void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 ro
     std::array<wope::Color, kCarSpriteSize * kCarSpriteSize> cell{};
     std::array<bool, kCarSpriteSize * kCarSpriteSize> solid{};
 
-    const wope::Color tire{22U, 24U, 28U, 255U};
-    const wope::Color tire_hi{44U, 48U, 54U, 255U};
+    const wope::Color tire{20U, 22U, 26U, 255U};
+    const wope::Color tire_hi{68U, 74U, 86U, 255U};
     const wope::Color carbon{34U, 36U, 42U, 255U};
     const wope::Color cockpit{16U, 18U, 22U, 255U};
     const wope::Color outline{10U, 12U, 16U, 255U};
@@ -231,15 +231,21 @@ void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 ro
                 hit = true;
                 c = carbon;
             }
-            // Front slick tires.
+            // Front slick tires with alternating tread shimmer between frames 0 and 1.
             else if (lx >= 3.1F && lx <= 6.2F && aly >= 2.8F && aly <= 5.0F) {
                 hit = true;
-                c = (lx >= 4.2F && lx <= 5.1F && aly <= 4.4F) ? tire_hi : tire;
+                const bool tread_hi = (tire_phase == 0U)
+                                          ? ((lx >= 3.5F && lx <= 4.35F) || lx >= 5.45F)
+                                          : (lx >= 4.35F && lx <= 5.45F);
+                c = (tread_hi && aly <= 4.6F) ? tire_hi : tire;
             }
-            // Rear slick tires.
+            // Rear slick tires with alternating tread shimmer between frames 0 and 1.
             else if (lx >= -7.4F && lx <= -3.7F && aly >= 2.9F && aly <= 5.3F) {
                 hit = true;
-                c = (lx >= -6.1F && lx <= -4.9F && aly <= 4.7F) ? tire_hi : tire;
+                const bool tread_hi = (tire_phase == 0U)
+                                          ? ((lx >= -6.9F && lx <= -5.85F) || lx >= -4.75F)
+                                          : (lx >= -5.85F && lx <= -4.75F);
+                c = (tread_hi && aly <= 4.9F) ? tire_hi : tire;
             }
             // Rear wing + endplates.
             else if (lx >= -9.3F && lx <= -7.1F && aly <= 4.4F) {
@@ -424,9 +430,12 @@ std::vector<wope::u8> build_car_sheet_rgba() {
                                     static_cast<wope::usize>(kCarSheetHeight) * 4U,
                                 0U);
     const auto& roster = get_driver_roster();
-    for (wope::u32 row = 0U; row < kCarCount; ++row) {
-        for (wope::u32 col = 0U; col < kCarAngleCount; ++col) {
-            draw_f1_car_frame(sheet, col, row, roster[row]);
+    for (wope::u32 car = 0U; car < kCarCount; ++car) {
+        for (wope::u32 frame = 0U; frame < kCarTireAnimFrames; ++frame) {
+            const wope::u32 row = car * kCarTireAnimFrames + frame;
+            for (wope::u32 col = 0U; col < kCarAngleCount; ++col) {
+                draw_f1_car_frame(sheet, col, row, roster[car], frame);
+            }
         }
     }
     return wope::sanitize_texture_alpha_rgba(kCarSheetWidth, kCarSheetHeight, sheet.data(),
