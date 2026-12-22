@@ -1,12 +1,29 @@
-add_executable(wope_battle_city
-    src/main.cpp
+add_library(wope_battle_city_core STATIC
     src/bc_art.cpp
     src/bc_stages.cpp
     src/bc_systems.cpp
+    src/bc_simulation.cpp
+)
+
+target_include_directories(wope_battle_city_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(wope_battle_city_core
+    PUBLIC
+        wope::engine
+    PRIVATE
+        wope_project_options
+)
+
+add_executable(wope_battle_city
+    src/main.cpp
 )
 
 target_link_libraries(wope_battle_city
     PRIVATE
+        wope_battle_city_core
         wope::engine
         wope_project_options
 )
@@ -37,7 +54,10 @@ if(EMSCRIPTEN)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_SOURCE_DIR}/web/mobile-controls.css"
             "${CMAKE_SOURCE_DIR}/web/mobile-controls.js"
+            "${CMAKE_SOURCE_DIR}/web/net-transport.js"
+            "${CMAKE_SOURCE_DIR}/web/mp-drawer.css"
+            "${CMAKE_SOURCE_DIR}/web/mp-drawer.js"
             "${CMAKE_BINARY_DIR}/apps/"
-        COMMENT "Copying shared mobile controls assets for wope_battle_city"
+        COMMENT "Copying shared mobile controls, net transport, and MP drawer assets for wope_battle_city"
     )
 endif()

@@ -39,8 +39,8 @@ namespace {
 
 [[nodiscard]] wope::u32 tank_sprite_row(const TankComponent& tank) noexcept {
     if (tank.is_player) {
-        static constexpr std::array<wope::u32, 4> kPlayerRows = {0U, 7U, 8U, 9U};
-        return kPlayerRows[tank.player_index % 4U];
+        static constexpr std::array<wope::u32, kMaxPlayers> kPlayerRows = {0U, 7U, 8U, 9U};
+        return kPlayerRows[tank.player_index % kMaxPlayers];
     }
     if (tank.is_bonus && (static_cast<int>(tank.bonus_blink_timer * 6.0F) % 2 == 1)) {
         return 6U;
@@ -66,61 +66,35 @@ namespace {
     return 1U;
 }
 
-void update_tank_sprite_rect(const TankComponent& tank,
-                             wope::components::SpriteComponent& sprite) noexcept {
-    const wope::u32 col = static_cast<wope::u32>(tank.facing) * 2U + (tank.anim_frame % 2U);
-    const wope::u32 row = tank_sprite_row(tank);
-    sprite.source_rect = wope::RectF{
-        static_cast<wope::f32>(col * kTankSize),
-        static_cast<wope::f32>(row * kTankSize),
-        static_cast<wope::f32>(kTankSize),
-        static_cast<wope::f32>(kTankSize),
-    };
-}
-
-void spawn_explosion(entt::registry& registry, const BattleTextures& textures, wope::Vec2 center,
-                     bool large) {
-    const auto entity = registry.create();
+void spawn_explosion(entt::registry& registry, const BattleTextures& textures,
+                     BattleStateComponent& state, wope::Vec2 center, bool large) {
     const wope::f32 half = static_cast<wope::f32>(kExplosionSize) * 0.5F;
-    registry.emplace<wope::components::TransformComponent>(
-        entity, wope::components::TransformComponent{
-                    .position = {center.x - half, center.y - half, 0.0F}});
-    registry.emplace<wope::components::SpriteComponent>(
-        entity, wope::components::SpriteComponent{
-                    .texture = textures.explosions,
-                    .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(kExplosionSize),
-                                    static_cast<wope::f32>(kExplosionSize)},
-                    .size = {static_cast<wope::f32>(kExplosionSize),
-                             static_cast<wope::f32>(kExplosionSize)},
-                    .sort_layer = 40,
-                });
-    registry.emplace<ExplosionComponent>(
-        entity, ExplosionComponent{
-                    .large = large,
-                    .timer = 0.0F,
-                    .duration = large ? 0.36F : 0.20F,
-                    .frame = 0U,
-                });
+    const ExplosionComponent exp{
+        .sim_id = alloc_sim_id(state),
+        .large = large,
+        .timer = 0.0F,
+        .duration = large ? 0.36F : 0.20F,
+        .frame = 0U,
+    };
+    (void)create_explosion_entity(registry, textures, exp,
+                                  {center.x - half, center.y - half, 0.0F});
 }
 
 void spawn_shield_ring(entt::registry& registry, const BattleTextures& textures,
-                       entt::entity owner, wope::Vec3 pos) {
-    const auto ring = registry.create();
-    registry.emplace<wope::components::TransformComponent>(
-        ring, wope::components::TransformComponent{.position = pos});
-    registry.emplace<wope::components::SpriteComponent>(
-        ring, wope::components::SpriteComponent{
-                  .texture = textures.shields,
-                  .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(kTankSize),
-                                  static_cast<wope::f32>(kTankSize)},
-                  .size = {static_cast<wope::f32>(kTankSize), static_cast<wope::f32>(kTankSize)},
-                  .sort_layer = 25,
-              });
-    registry.emplace<ShieldRingComponent>(ring, ShieldRingComponent{.owner = owner});
+                       BattleStateComponent& state, const TankComponent& owner_tank,
+                       const wope::Vec3& pos) {
+    const ShieldRingComponent ring{
+        .sim_id = alloc_sim_id(state),
+        .owner_sim_id = owner_tank.sim_id,
+        .owner_player_index = owner_tank.player_index % kMaxPlayers,
+        .anim_timer = 0.0F,
+        .frame = 0U,
+    };
+    (void)create_shield_ring_entity(registry, textures, ring, pos);
 }
 
 void spawn_bullet_for_tank(entt::registry& registry, const BattleTextures& textures,
-                           entt::entity owner, const TankComponent& tank,
+                           BattleStateComponent& state, const TankComponent& tank,
                            const wope::Vec3& tank_pos) {
     wope::f32 bx = tank_pos.x + 6.0F;
     wope::f32 by = tank_pos.y + 6.0F;
@@ -152,70 +126,42 @@ void spawn_bullet_for_tank(entt::registry& registry, const BattleTextures& textu
         speed = 200.0F;
     }
 
-    const auto bullet = registry.create();
-    registry.emplace<wope::components::TransformComponent>(
-        bullet, wope::components::TransformComponent{.position = {bx, by, 0.0F}});
-    registry.emplace<wope::components::SpriteComponent>(
-        bullet, wope::components::SpriteComponent{
-                    .texture = textures.bullets,
-                    .source_rect = {static_cast<wope::f32>(static_cast<wope::u32>(tank.facing) *
-                                                           kBulletSize),
-                                    0.0F, static_cast<wope::f32>(kBulletSize),
-                                    static_cast<wope::f32>(kBulletSize)},
-                    .size = {static_cast<wope::f32>(kBulletSize),
-                             static_cast<wope::f32>(kBulletSize)},
-                    .sort_layer = 20,
-                });
-    registry.emplace<BulletComponent>(
-        bullet, BulletComponent{
-                    .dir = tank.facing,
-                    .speed = speed,
-                    .from_player = tank.is_player,
-                    .steel_piercing = piercing,
-                    .owner = owner,
-                    .alive = true,
-                });
-}
-
-[[nodiscard]] constexpr wope::Vec2 player_spawn_pos(wope::u32 player_index) noexcept {
-    constexpr std::array<wope::Vec2, 4> kPads = {{
-        {64.0F, 192.0F},
-        {128.0F, 192.0F},
-        {32.0F, 192.0F},
-        {160.0F, 192.0F},
-    }};
-    return kPads[player_index % 4U];
+    const BulletComponent bullet{
+        .sim_id = alloc_sim_id(state),
+        .dir = tank.facing,
+        .speed = speed,
+        .from_player = tank.is_player,
+        .steel_piercing = piercing,
+        .owner_sim_id = tank.sim_id,
+        .owner_player_index = tank.is_player ? (tank.player_index % kMaxPlayers) : 0U,
+        .alive = true,
+    };
+    (void)create_bullet_entity(registry, textures, bullet, {bx, by, 0.0F});
 }
 
 void queue_player_spawn(entt::registry& registry, const BattleTextures& textures,
-                        wope::u32 player_index) {
+                        BattleStateComponent& state, wope::u32 player_index) {
     const wope::Vec2 pad = player_spawn_pos(player_index);
-    const auto sp = registry.create();
-    registry.emplace<wope::components::TransformComponent>(
-        sp, wope::components::TransformComponent{.position = {pad.x, pad.y, 0.0F}});
-    registry.emplace<wope::components::SpriteComponent>(
-        sp, wope::components::SpriteComponent{
-                .texture = textures.spawn_stars,
-                .source_rect = {0.0F, 0.0F, 16.0F, 16.0F},
-                .size = {16.0F, 16.0F},
-                .sort_layer = 20,
-            });
-    registry.emplace<SpawnEffectComponent>(
-        sp, SpawnEffectComponent{
-                .kind = TankKind::Player,
-                .player_index = player_index,
-                .is_player = true,
-            });
+    const SpawnEffectComponent sp{
+        .sim_id = alloc_sim_id(state),
+        .kind = TankKind::Player,
+        .player_index = player_index % kMaxPlayers,
+        .is_player = true,
+        .is_bonus = false,
+        .timer = 0.0F,
+        .duration = 0.70F,
+        .frame = 0U,
+    };
+    (void)create_spawn_effect_entity(registry, textures, sp, {pad.x, pad.y, 0.0F});
 }
 
 void create_tank_from_spawn(entt::registry& registry, const BattleTextures& textures,
                             BattleStateComponent& state, const SpawnEffectComponent& sp,
                             const wope::Vec3& pos) {
-    const auto tank_entity = registry.create();
-
     TankComponent tc{};
+    tc.sim_id = alloc_sim_id(state);
     tc.kind = sp.kind;
-    tc.player_index = sp.player_index;
+    tc.player_index = sp.player_index % kMaxPlayers;
     tc.is_player = sp.is_player;
     tc.is_bonus = sp.is_bonus;
     tc.alive = true;
@@ -227,14 +173,9 @@ void create_tank_from_spawn(entt::registry& registry, const BattleTextures& text
         tc.hp = 1;
         tc.max_hp = 1;
         tc.shield_timer = 3.0F;
-        const wope::u32 p_idx = sp.player_index % 4U;
-        if (p_idx == 0U) {
-            state.player_entity = tank_entity;
-        }
-        state.player_entities[p_idx] = tank_entity;
-        registry.emplace<wope::components::TagComponent>(tank_entity, "PlayerTank");
-        registry.emplace<PlayerTankComponent>(tank_entity,
-                                              PlayerTankComponent{.player_index = p_idx});
+        const PlayerTankComponent pt{.player_index = tc.player_index};
+        (void)create_tank_entity(registry, textures, state, tc, pos, &pt, nullptr);
+        spawn_shield_ring(registry, textures, state, tc, pos);
     } else {
         tc.facing = Direction::Down;
         wope::u32 pts = 100U;
@@ -267,39 +208,14 @@ void create_tank_from_spawn(entt::registry& registry, const BattleTextures& text
                 break;
         }
         tc.max_hp = tc.hp;
-        registry.emplace<wope::components::TagComponent>(tank_entity, "EnemyTank");
         const wope::f32 fire_delay =
             0.55F + static_cast<wope::f32>(next_rng(state.rng_state) % 100U) * 0.01F;
-        registry.emplace<EnemyTankComponent>(
-            tank_entity, EnemyTankComponent{
-                             .ai_turn_timer = 1.2F,
-                             .ai_fire_timer = fire_delay,
-                             .points = pts,
-                         });
-    }
-
-    registry.emplace<wope::components::TransformComponent>(
-        tank_entity, wope::components::TransformComponent{.position = pos});
-    registry.emplace<wope::components::VelocityComponent>(tank_entity);
-    registry.emplace<wope::components::WallColliderComponent>(
-        tank_entity, wope::components::WallColliderComponent{
-                         .bounds = {.offset = {1.0F, 1.0F}, .size = {14.0F, 14.0F}},
-                         .corner_nudge = false,
-                         .active = true,
-                     });
-    wope::components::SpriteComponent sprite{
-        .texture = textures.tanks,
-        .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(kTankSize),
-                        static_cast<wope::f32>(kTankSize)},
-        .size = {static_cast<wope::f32>(kTankSize), static_cast<wope::f32>(kTankSize)},
-        .sort_layer = 10,
-    };
-    update_tank_sprite_rect(tc, sprite);
-    registry.emplace<wope::components::SpriteComponent>(tank_entity, sprite);
-    registry.emplace<TankComponent>(tank_entity, tc);
-
-    if (sp.is_player) {
-        spawn_shield_ring(registry, textures, tank_entity, pos);
+        const EnemyTankComponent ai{
+            .ai_turn_timer = 1.2F,
+            .ai_fire_timer = fire_delay,
+            .points = pts,
+        };
+        (void)create_tank_entity(registry, textures, state, tc, pos, nullptr, &ai);
     }
 }
 
@@ -344,18 +260,13 @@ void spawn_random_powerup(entt::registry& registry, const BattleTextures& textur
 
     const auto kind = static_cast<PowerUpKind>(next_rng(state.rng_state) %
                                                static_cast<wope::u32>(PowerUpKind::Count));
-    const auto entity = registry.create();
-    registry.emplace<wope::components::TransformComponent>(
-        entity, wope::components::TransformComponent{.position = {chosen.x, chosen.y, 0.0F}});
-    registry.emplace<wope::components::SpriteComponent>(
-        entity, wope::components::SpriteComponent{
-                    .texture = textures.powerups,
-                    .source_rect = {static_cast<wope::f32>(static_cast<wope::u32>(kind) * 16U),
-                                    0.0F, 16.0F, 16.0F},
-                    .size = {16.0F, 16.0F},
-                    .sort_layer = 35,
-                });
-    registry.emplace<PowerUpComponent>(entity, PowerUpComponent{.kind = kind});
+    const PowerUpComponent pu{
+        .sim_id = alloc_sim_id(state),
+        .kind = kind,
+        .lifetime = 12.0F,
+        .blink_timer = 0.0F,
+    };
+    (void)create_powerup_entity(registry, textures, pu, {chosen.x, chosen.y, 0.0F});
 }
 
 void trigger_game_over(BattleStateComponent& state) noexcept {
@@ -378,7 +289,311 @@ void check_stage_clear(BattleStateComponent& state) noexcept {
     }
 }
 
+struct SortedEntity {
+    wope::u32 key{0U};
+    entt::entity entity{entt::null};
+};
+
+void sort_by_key(std::vector<SortedEntity>& items) {
+    std::sort(items.begin(), items.end(), [](const SortedEntity& a, const SortedEntity& b) {
+        return a.key < b.key;
+    });
+}
+
+[[nodiscard]] bool is_safe_to_fire_from(Direction facing, const wope::Vec3& pos) noexcept {
+    if (facing == Direction::Down && pos.x >= 80.0F && pos.x <= 128.0F) {
+        return false;
+    }
+    if (facing == Direction::Right && pos.y >= 176.0F && pos.x < 96.0F) {
+        return false;
+    }
+    if (facing == Direction::Left && pos.y >= 176.0F && pos.x > 112.0F) {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] wope::PlayerInputFrame synthesize_autopilot_input(
+    BattleStateComponent& state, PlayerTankComponent& player, const TankComponent& tank,
+    const wope::Vec3& tf_pos, const std::vector<wope::Vec3>& sorted_enemies, wope::f32 dt) noexcept {
+    player.ai_turn_timer -= dt;
+    player.ai_fire_timer -= dt;
+
+    Direction chosen = tank.facing;
+    if (player.ai_turn_timer <= 0.0F) {
+        bool steered_to_enemy = false;
+        if (!sorted_enemies.empty() && (next_rng(state.rng_state) % 10U) < 7U) {
+            wope::f32 best_dist_sq = 1.0e9F;
+            wope::Vec3 target_pos{};
+            for (const auto& epos : sorted_enemies) {
+                const wope::f32 dx = epos.x - tf_pos.x;
+                const wope::f32 dy = epos.y - tf_pos.y;
+                const wope::f32 d2 = dx * dx + dy * dy;
+                if (d2 < best_dist_sq) {
+                    best_dist_sq = d2;
+                    target_pos = epos;
+                }
+            }
+            const wope::f32 dx = target_pos.x - tf_pos.x;
+            const wope::f32 dy = target_pos.y - tf_pos.y;
+            if (std::abs(dx) >= std::abs(dy)) {
+                chosen = (dx >= 0.0F) ? Direction::Right : Direction::Left;
+            } else {
+                chosen = (dy >= 0.0F) ? Direction::Down : Direction::Up;
+            }
+            steered_to_enemy = true;
+        }
+        if (!steered_to_enemy) {
+            chosen = static_cast<Direction>(next_rng(state.rng_state) % 4U);
+        }
+        player.ai_turn_timer =
+            0.55F + static_cast<wope::f32>(next_rng(state.rng_state) % 10U) * 0.08F;
+    }
+
+    wope::PlayerInputFrame frame{};
+    switch (chosen) {
+        case Direction::Up:
+            frame.move_y = -127;
+            break;
+        case Direction::Down:
+            frame.move_y = 127;
+            break;
+        case Direction::Left:
+            frame.move_x = -127;
+            break;
+        case Direction::Right:
+            frame.move_x = 127;
+            break;
+    }
+
+    if (player.ai_fire_timer <= 0.0F) {
+        if (is_safe_to_fire_from(chosen, tf_pos)) {
+            frame.buttons = static_cast<wope::u16>(frame.buttons | kInputBtnFire);
+        }
+        player.ai_fire_timer =
+            0.40F + static_cast<wope::f32>(next_rng(state.rng_state) % 8U) * 0.08F;
+    }
+    return frame;
+}
+
 }  // namespace
+
+wope::PlayerInputFrame sample_local_bc_input(const wope::Input& input, wope::u32 gamepad_slot,
+                                             bool include_keyboard) noexcept {
+    static const wope::InputActionMap kActionMap = []() {
+        wope::InputActionMap map{};
+        map.stick_deadzone = 0.25F;
+        map.bind_action(wope::ActionBinding{
+            .button_mask = kInputBtnFire,
+            .primary_key = wope::KeyCode::Space,
+            .secondary_key = wope::KeyCode::Z,
+            .primary_gamepad = wope::GamepadButton::South,
+            .secondary_gamepad = wope::GamepadButton::East,
+        });
+        return map;
+    }();
+    return kActionMap.sample(input, gamepad_slot, include_keyboard);
+}
+
+wope::u32 alloc_sim_id(BattleStateComponent& state) noexcept {
+    if (state.next_sim_id == 0U) {
+        state.next_sim_id = 1U;
+    }
+    return state.next_sim_id++;
+}
+
+void update_tank_sprite_rect(const TankComponent& tank,
+                             wope::components::SpriteComponent& sprite) noexcept {
+    const wope::u32 col = static_cast<wope::u32>(tank.facing) * 2U + (tank.anim_frame % 2U);
+    const wope::u32 row = tank_sprite_row(tank);
+    sprite.source_rect = wope::RectF{
+        static_cast<wope::f32>(col * kTankSize),
+        static_cast<wope::f32>(row * kTankSize),
+        static_cast<wope::f32>(kTankSize),
+        static_cast<wope::f32>(kTankSize),
+    };
+}
+
+void update_bullet_sprite_rect(const BulletComponent& bullet,
+                               wope::components::SpriteComponent& sprite) noexcept {
+    sprite.source_rect = wope::RectF{
+        static_cast<wope::f32>(static_cast<wope::u32>(bullet.dir) * kBulletSize),
+        0.0F,
+        static_cast<wope::f32>(kBulletSize),
+        static_cast<wope::f32>(kBulletSize),
+    };
+}
+
+void update_explosion_sprite_rect(const ExplosionComponent& exp,
+                                  wope::components::SpriteComponent& sprite) noexcept {
+    const wope::u32 total = exp.large ? 3U : 2U;
+    const wope::u32 frame = std::min(total - 1U, exp.frame);
+    sprite.source_rect = wope::RectF{
+        static_cast<wope::f32>(frame * kExplosionSize),
+        0.0F,
+        static_cast<wope::f32>(kExplosionSize),
+        static_cast<wope::f32>(kExplosionSize),
+    };
+}
+
+void update_spawn_star_sprite_rect(const SpawnEffectComponent& sp,
+                                   wope::components::SpriteComponent& sprite) noexcept {
+    const wope::u32 frame = sp.frame % kSpawnStarSheetCols;
+    sprite.source_rect = wope::RectF{
+        static_cast<wope::f32>(frame * kTankSize),
+        0.0F,
+        static_cast<wope::f32>(kTankSize),
+        static_cast<wope::f32>(kTankSize),
+    };
+}
+
+void update_shield_sprite_rect(const ShieldRingComponent& ring,
+                               wope::components::SpriteComponent& sprite) noexcept {
+    const wope::u32 frame = ring.frame % kShieldSheetCols;
+    sprite.source_rect = wope::RectF{
+        static_cast<wope::f32>(frame * kTankSize),
+        0.0F,
+        static_cast<wope::f32>(kTankSize),
+        static_cast<wope::f32>(kTankSize),
+    };
+}
+
+void update_powerup_sprite_rect(const PowerUpComponent& pu,
+                                wope::components::SpriteComponent& sprite) noexcept {
+    sprite.source_rect = wope::RectF{
+        static_cast<wope::f32>(static_cast<wope::u32>(pu.kind) * kTankSize),
+        0.0F,
+        static_cast<wope::f32>(kTankSize),
+        static_cast<wope::f32>(kTankSize),
+    };
+    sprite.visible = (static_cast<int>(pu.blink_timer * 8.0F) % 2 == 0);
+}
+
+entt::entity create_tank_entity(entt::registry& registry, const BattleTextures& textures,
+                                BattleStateComponent& state, const TankComponent& tank,
+                                const wope::Vec3& pos, const PlayerTankComponent* player_opt,
+                                const EnemyTankComponent* enemy_opt) {
+    const auto entity = registry.create();
+    TankComponent tc = tank;
+    if (tc.is_player) {
+        const wope::u32 p_idx = tc.player_index % kMaxPlayers;
+        tc.player_index = p_idx;
+        if (p_idx == 0U) {
+            state.player_entity = entity;
+        }
+        state.player_entities[p_idx] = entity;
+        registry.emplace<wope::components::TagComponent>(entity, "PlayerTank");
+        PlayerTankComponent pt =
+            player_opt != nullptr ? *player_opt : PlayerTankComponent{.player_index = p_idx};
+        pt.player_index = p_idx;
+        registry.emplace<PlayerTankComponent>(entity, pt);
+    } else {
+        registry.emplace<wope::components::TagComponent>(entity, "EnemyTank");
+        const EnemyTankComponent ai = enemy_opt != nullptr ? *enemy_opt : EnemyTankComponent{};
+        registry.emplace<EnemyTankComponent>(entity, ai);
+    }
+
+    registry.emplace<wope::components::TransformComponent>(
+        entity, wope::components::TransformComponent{.position = pos});
+    registry.emplace<wope::components::VelocityComponent>(entity);
+    registry.emplace<wope::components::WallColliderComponent>(
+        entity, wope::components::WallColliderComponent{
+                    .bounds = {.offset = {1.0F, 1.0F}, .size = {14.0F, 14.0F}},
+                    .corner_nudge = false,
+                    .active = true,
+                });
+    wope::components::SpriteComponent sprite{
+        .texture = textures.tanks,
+        .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(kTankSize),
+                        static_cast<wope::f32>(kTankSize)},
+        .size = {static_cast<wope::f32>(kTankSize), static_cast<wope::f32>(kTankSize)},
+        .sort_layer = 10,
+    };
+    update_tank_sprite_rect(tc, sprite);
+    registry.emplace<wope::components::SpriteComponent>(entity, sprite);
+    registry.emplace<TankComponent>(entity, tc);
+    return entity;
+}
+
+entt::entity create_bullet_entity(entt::registry& registry, const BattleTextures& textures,
+                                  const BulletComponent& bullet, const wope::Vec3& pos) {
+    const auto entity = registry.create();
+    registry.emplace<wope::components::TransformComponent>(
+        entity, wope::components::TransformComponent{.position = pos});
+    wope::components::SpriteComponent sprite{
+        .texture = textures.bullets,
+        .size = {static_cast<wope::f32>(kBulletSize), static_cast<wope::f32>(kBulletSize)},
+        .sort_layer = 20,
+    };
+    update_bullet_sprite_rect(bullet, sprite);
+    registry.emplace<wope::components::SpriteComponent>(entity, sprite);
+    registry.emplace<BulletComponent>(entity, bullet);
+    return entity;
+}
+
+entt::entity create_spawn_effect_entity(entt::registry& registry, const BattleTextures& textures,
+                                        const SpawnEffectComponent& sp, const wope::Vec3& pos) {
+    const auto entity = registry.create();
+    registry.emplace<wope::components::TransformComponent>(
+        entity, wope::components::TransformComponent{.position = pos});
+    wope::components::SpriteComponent sprite{
+        .texture = textures.spawn_stars,
+        .size = {static_cast<wope::f32>(kTankSize), static_cast<wope::f32>(kTankSize)},
+        .sort_layer = 20,
+    };
+    update_spawn_star_sprite_rect(sp, sprite);
+    registry.emplace<wope::components::SpriteComponent>(entity, sprite);
+    registry.emplace<SpawnEffectComponent>(entity, sp);
+    return entity;
+}
+
+entt::entity create_powerup_entity(entt::registry& registry, const BattleTextures& textures,
+                                   const PowerUpComponent& pu, const wope::Vec3& pos) {
+    const auto entity = registry.create();
+    registry.emplace<wope::components::TransformComponent>(
+        entity, wope::components::TransformComponent{.position = pos});
+    wope::components::SpriteComponent sprite{
+        .texture = textures.powerups,
+        .size = {static_cast<wope::f32>(kTankSize), static_cast<wope::f32>(kTankSize)},
+        .sort_layer = 35,
+    };
+    update_powerup_sprite_rect(pu, sprite);
+    registry.emplace<wope::components::SpriteComponent>(entity, sprite);
+    registry.emplace<PowerUpComponent>(entity, pu);
+    return entity;
+}
+
+entt::entity create_explosion_entity(entt::registry& registry, const BattleTextures& textures,
+                                     const ExplosionComponent& exp, const wope::Vec3& pos) {
+    const auto entity = registry.create();
+    registry.emplace<wope::components::TransformComponent>(
+        entity, wope::components::TransformComponent{.position = pos});
+    wope::components::SpriteComponent sprite{
+        .texture = textures.explosions,
+        .size = {static_cast<wope::f32>(kExplosionSize), static_cast<wope::f32>(kExplosionSize)},
+        .sort_layer = 40,
+    };
+    update_explosion_sprite_rect(exp, sprite);
+    registry.emplace<wope::components::SpriteComponent>(entity, sprite);
+    registry.emplace<ExplosionComponent>(entity, exp);
+    return entity;
+}
+
+entt::entity create_shield_ring_entity(entt::registry& registry, const BattleTextures& textures,
+                                       const ShieldRingComponent& ring, const wope::Vec3& pos) {
+    const auto entity = registry.create();
+    registry.emplace<wope::components::TransformComponent>(
+        entity, wope::components::TransformComponent{.position = pos});
+    wope::components::SpriteComponent sprite{
+        .texture = textures.shields,
+        .size = {static_cast<wope::f32>(kTankSize), static_cast<wope::f32>(kTankSize)},
+        .sort_layer = 25,
+    };
+    update_shield_sprite_rect(ring, sprite);
+    registry.emplace<wope::components::SpriteComponent>(entity, sprite);
+    registry.emplace<ShieldRingComponent>(entity, ring);
+    return entity;
+}
 
 SpawnAndEffectsSystem::SpawnAndEffectsSystem(const BattleTextures& textures,
                                              const std::vector<TankKind>& wave_queue)
@@ -391,21 +606,31 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // Explosions animate during Playing, StageClear, GameOver, and Victory.
-    if (state->phase != GamePhase::Paused) {
-        std::vector<entt::entity> finished_explosions{};
+    if (state->phase != GamePhase::Paused && state->phase != GamePhase::MultiplayerLobby) {
+        std::vector<SortedEntity> exp_entities{};
         auto exp_view = registry.view<ExplosionComponent, wope::components::SpriteComponent>();
         for (auto entity : exp_view) {
-            auto& exp = exp_view.get<ExplosionComponent>(entity);
-            auto& sprite = exp_view.get<wope::components::SpriteComponent>(entity);
+            exp_entities.push_back(SortedEntity{
+                .key = exp_view.get<ExplosionComponent>(entity).sim_id,
+                .entity = entity,
+            });
+        }
+        sort_by_key(exp_entities);
+
+        std::vector<entt::entity> finished_explosions{};
+        for (const auto& item : exp_entities) {
+            auto& exp = registry.get<ExplosionComponent>(item.entity);
+            auto& sprite = registry.get<wope::components::SpriteComponent>(item.entity);
             exp.timer += dt;
             if (exp.timer >= exp.duration) {
-                finished_explosions.push_back(entity);
+                finished_explosions.push_back(item.entity);
                 continue;
             }
             const wope::u32 total = exp.large ? 3U : 2U;
-            const wope::u32 frame = std::min(
-                total - 1U, static_cast<wope::u32>((exp.timer / exp.duration) * total));
-            sprite.source_rect.x = static_cast<wope::f32>(frame * kExplosionSize);
+            exp.frame = std::min(
+                total - 1U,
+                static_cast<wope::u32>((exp.timer / exp.duration) * static_cast<wope::f32>(total)));
+            update_explosion_sprite_rect(exp, sprite);
         }
         for (auto entity : finished_explosions) {
             if (registry.valid(entity)) {
@@ -414,31 +639,44 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
-    // Shield rings follow their owner.
-    if (state->phase != GamePhase::Paused) {
-        std::vector<entt::entity> expired_rings{};
+    // Shield rings follow their owner (looked up deterministically via player slot + sim_id).
+    if (state->phase != GamePhase::Paused && state->phase != GamePhase::MultiplayerLobby) {
+        std::vector<SortedEntity> ring_entities{};
         auto ring_view = registry.view<ShieldRingComponent, wope::components::TransformComponent,
                                        wope::components::SpriteComponent>();
         for (auto entity : ring_view) {
-            auto& ring = ring_view.get<ShieldRingComponent>(entity);
-            if (!registry.valid(ring.owner) || !registry.all_of<TankComponent>(ring.owner)) {
-                expired_rings.push_back(entity);
+            ring_entities.push_back(SortedEntity{
+                .key = ring_view.get<ShieldRingComponent>(entity).sim_id,
+                .entity = entity,
+            });
+        }
+        sort_by_key(ring_entities);
+
+        std::vector<entt::entity> expired_rings{};
+        for (const auto& item : ring_entities) {
+            auto& ring = registry.get<ShieldRingComponent>(item.entity);
+            const entt::entity owner_entity =
+                state->player_entities[ring.owner_player_index % kMaxPlayers];
+            if (owner_entity == entt::null || !registry.valid(owner_entity) ||
+                !registry.all_of<TankComponent>(owner_entity)) {
+                expired_rings.push_back(item.entity);
                 continue;
             }
-            const auto& owner_tank = registry.get<TankComponent>(ring.owner);
-            if (!owner_tank.alive || owner_tank.shield_timer <= 0.0F) {
-                expired_rings.push_back(entity);
+            const auto& owner_tank = registry.get<TankComponent>(owner_entity);
+            if (owner_tank.sim_id != ring.owner_sim_id || !owner_tank.alive ||
+                owner_tank.shield_timer <= 0.0F) {
+                expired_rings.push_back(item.entity);
                 continue;
             }
-            const auto& owner_tf = registry.get<wope::components::TransformComponent>(ring.owner);
-            auto& ring_tf = ring_view.get<wope::components::TransformComponent>(entity);
-            auto& sprite = ring_view.get<wope::components::SpriteComponent>(entity);
+            const auto& owner_tf = registry.get<wope::components::TransformComponent>(owner_entity);
+            auto& ring_tf = registry.get<wope::components::TransformComponent>(item.entity);
+            auto& sprite = registry.get<wope::components::SpriteComponent>(item.entity);
             ring_tf.position = owner_tf.position;
             ring.anim_timer += dt;
             if (ring.anim_timer >= 0.06F) {
                 ring.anim_timer = 0.0F;
                 ring.frame = (ring.frame + 1U) % kShieldSheetCols;
-                sprite.source_rect.x = static_cast<wope::f32>(ring.frame * kTankSize);
+                update_shield_sprite_rect(ring, sprite);
             }
         }
         for (auto entity : expired_rings) {
@@ -488,19 +726,28 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
-    // Advance active spawn star animations and materialize tanks when ready.
-    std::vector<entt::entity> finished_spawns{};
+    // Advance active spawn star animations in canonical sim_id order.
+    std::vector<SortedEntity> spawn_entities{};
     auto spawn_view = registry.view<SpawnEffectComponent, wope::components::TransformComponent,
                                     wope::components::SpriteComponent>();
     for (auto entity : spawn_view) {
-        auto& sp = spawn_view.get<SpawnEffectComponent>(entity);
-        auto& sprite = spawn_view.get<wope::components::SpriteComponent>(entity);
+        spawn_entities.push_back(SortedEntity{
+            .key = spawn_view.get<SpawnEffectComponent>(entity).sim_id,
+            .entity = entity,
+        });
+    }
+    sort_by_key(spawn_entities);
+
+    std::vector<entt::entity> finished_spawns{};
+    for (const auto& item : spawn_entities) {
+        auto& sp = registry.get<SpawnEffectComponent>(item.entity);
+        auto& sprite = registry.get<wope::components::SpriteComponent>(item.entity);
         sp.timer += dt;
         if (sp.timer >= sp.duration) {
-            finished_spawns.push_back(entity);
+            finished_spawns.push_back(item.entity);
         } else {
-            const wope::u32 frame = static_cast<wope::u32>(sp.timer / 0.08F) % kSpawnStarSheetCols;
-            sprite.source_rect.x = static_cast<wope::f32>(frame * kTankSize);
+            sp.frame = static_cast<wope::u32>(sp.timer / 0.08F) % kSpawnStarSheetCols;
+            update_spawn_star_sprite_rect(sp, sprite);
         }
     }
     for (auto entity : finished_spawns) {
@@ -531,25 +778,17 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
                     (wave_idx < wave_queue_.size()) ? wave_queue_[wave_idx] : TankKind::Basic;
                 const bool is_bonus = ((state->enemies_spawned_count + 1U) % 4U == 0U);
 
-                const auto sp_entity = registry.create();
-                registry.emplace<wope::components::TransformComponent>(
-                    sp_entity,
-                    wope::components::TransformComponent{.position = {pad.x, pad.y, 0.0F}});
-                registry.emplace<wope::components::SpriteComponent>(
-                    sp_entity, wope::components::SpriteComponent{
-                                   .texture = textures_.spawn_stars,
-                                   .source_rect = {0.0F, 0.0F, 16.0F, 16.0F},
-                                   .size = {16.0F, 16.0F},
-                                   .sort_layer = 20,
-                               });
-                registry.emplace<SpawnEffectComponent>(
-                    sp_entity, SpawnEffectComponent{
-                                   .kind = kind,
-                                   .is_player = false,
-                                   .is_bonus = is_bonus,
-                                   .timer = 0.0F,
-                                   .duration = 0.70F,
-                               });
+                const SpawnEffectComponent sp{
+                    .sim_id = alloc_sim_id(*state),
+                    .kind = kind,
+                    .player_index = 0U,
+                    .is_player = false,
+                    .is_bonus = is_bonus,
+                    .timer = 0.0F,
+                    .duration = 0.70F,
+                    .frame = 0U,
+                };
+                (void)create_spawn_effect_entity(registry, textures_, sp, {pad.x, pad.y, 0.0F});
 
                 ++state->enemies_spawned_count;
                 --state->enemies_remaining_to_spawn;
@@ -562,22 +801,16 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 }
 
-PlayerTankSystem::PlayerTankSystem(const wope::Input& input, const BattleTextures& textures)
-    : input_(input), textures_(textures) {
-    constexpr wope::u16 kFireButtonMask = 1U << 0U;
-    action_map_.stick_deadzone = 0.25F;
-    action_map_.bind_action(wope::ActionBinding{
-        .button_mask = kFireButtonMask,
-        .primary_key = wope::KeyCode::Space,
-        .secondary_key = wope::KeyCode::Z,
-        .primary_gamepad = wope::GamepadButton::South,
-        .secondary_gamepad = wope::GamepadButton::East,
-    });
+PlayerTankSystem::PlayerTankSystem(const BattleTextures& textures) : textures_(textures) {}
+
+void PlayerTankSystem::set_inputs(std::span<const wope::PlayerInputFrame> inputs) noexcept {
+    inputs_ = inputs;
 }
 
 void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
-    const auto* state = find_battle_state(registry);
+    auto* state = find_battle_state(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
+        inputs_ = {};
         return;
     }
 
@@ -586,18 +819,47 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
             ? registry.try_get<wope::components::TilemapComponent>(state->tilemap_entity)
             : nullptr;
 
-    constexpr wope::u16 kFireButtonMask = 1U << 0U;
+    // Collect enemy positions sorted by sim_id for deterministic autopilot targeting.
+    std::vector<SortedEntity> enemy_items{};
+    auto enemy_view = registry.view<EnemyTankComponent, TankComponent,
+                                    wope::components::TransformComponent>();
+    for (auto e : enemy_view) {
+        if (enemy_view.get<TankComponent>(e).alive) {
+            enemy_items.push_back(SortedEntity{
+                .key = enemy_view.get<TankComponent>(e).sim_id,
+                .entity = e,
+            });
+        }
+    }
+    sort_by_key(enemy_items);
+    std::vector<wope::Vec3> sorted_enemies{};
+    sorted_enemies.reserve(enemy_items.size());
+    for (const auto& item : enemy_items) {
+        sorted_enemies.push_back(
+            registry.get<wope::components::TransformComponent>(item.entity).position);
+    }
 
+    // Iterate player tanks sorted strictly ascending by player_index.
+    std::vector<SortedEntity> player_items{};
     auto view = registry.view<PlayerTankComponent, TankComponent,
                               wope::components::TransformComponent,
                               wope::components::VelocityComponent,
                               wope::components::SpriteComponent>();
     for (auto entity : view) {
-        auto& player = view.get<PlayerTankComponent>(entity);
-        auto& tank = view.get<TankComponent>(entity);
-        auto& tf = view.get<wope::components::TransformComponent>(entity);
-        auto& vel = view.get<wope::components::VelocityComponent>(entity);
-        auto& sprite = view.get<wope::components::SpriteComponent>(entity);
+        player_items.push_back(SortedEntity{
+            .key = view.get<PlayerTankComponent>(entity).player_index,
+            .entity = entity,
+        });
+    }
+    sort_by_key(player_items);
+
+    for (const auto& item : player_items) {
+        const auto entity = item.entity;
+        auto& player = registry.get<PlayerTankComponent>(entity);
+        auto& tank = registry.get<TankComponent>(entity);
+        auto& tf = registry.get<wope::components::TransformComponent>(entity);
+        auto& vel = registry.get<wope::components::VelocityComponent>(entity);
+        auto& sprite = registry.get<wope::components::SpriteComponent>(entity);
 
         if (tank.fire_timer > 0.0F) {
             tank.fire_timer = std::max(0.0F, tank.fire_timer - dt);
@@ -606,8 +868,15 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
             tank.shield_timer = std::max(0.0F, tank.shield_timer - dt);
         }
 
-        const wope::PlayerInputFrame frame =
-            action_map_.sample(input_, player.player_index, player.player_index == 0U);
+        const wope::u32 p_idx = player.player_index % kMaxPlayers;
+        wope::PlayerInputFrame frame{};
+        if (state->player_autopilot[p_idx]) {
+            frame = synthesize_autopilot_input(*state, player, tank, tf.position, sorted_enemies,
+                                               dt);
+        } else if (p_idx < inputs_.size()) {
+            frame = inputs_[p_idx];
+        }
+
         const wope::Vec2 move_vec = frame.move_vec();
         const bool stick_vert = std::abs(move_vec.y) >= std::abs(move_vec.x);
         const bool up = stick_vert && move_vec.y < -0.05F;
@@ -676,13 +945,15 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
 
         update_tank_sprite_rect(tank, sprite);
 
-        if (frame.has_button(kFireButtonMask) && tank.fire_timer <= 0.0F &&
+        if (frame.has_button(kInputBtnFire) && tank.fire_timer <= 0.0F &&
             player.active_bullets < player.max_bullets) {
-            spawn_bullet_for_tank(registry, textures_, entity, tank, tf.position);
+            spawn_bullet_for_tank(registry, textures_, *state, tank, tf.position);
             ++player.active_bullets;
             tank.fire_timer = tank.fire_cooldown;
         }
     }
+
+    inputs_ = {};
 }
 
 EnemyTankAISystem::EnemyTankAISystem(entt::registry& registry, wope::EventBus& events,
@@ -696,12 +967,14 @@ EnemyTankAISystem::~EnemyTankAISystem() {
 }
 
 void EnemyTankAISystem::on_wall_hit(const wope::WallHitEvent& event) {
-    if (!registry_.valid(event.entity) ||
-        !registry_.all_of<EnemyTankComponent, TankComponent>(event.entity)) {
+    if (!registry_.valid(event.entity) || !registry_.all_of<TankComponent>(event.entity)) {
         return;
     }
-    auto& ai = registry_.get<EnemyTankComponent>(event.entity);
-    ai.ai_turn_timer = 0.0F;
+    if (auto* ai = registry_.try_get<EnemyTankComponent>(event.entity)) {
+        ai->ai_turn_timer = 0.0F;
+    } else if (auto* player = registry_.try_get<PlayerTankComponent>(event.entity)) {
+        player->ai_turn_timer = 0.0F;
+    }
 }
 
 void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
@@ -711,16 +984,26 @@ void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     const bool frozen = state->freeze_timer > 0.0F;
+    std::vector<SortedEntity> enemy_items{};
     auto view = registry.view<EnemyTankComponent, TankComponent,
                               wope::components::TransformComponent,
                               wope::components::VelocityComponent,
                               wope::components::SpriteComponent>();
     for (auto entity : view) {
-        auto& ai = view.get<EnemyTankComponent>(entity);
-        auto& tank = view.get<TankComponent>(entity);
-        const auto& tf = view.get<wope::components::TransformComponent>(entity);
-        auto& vel = view.get<wope::components::VelocityComponent>(entity);
-        auto& sprite = view.get<wope::components::SpriteComponent>(entity);
+        enemy_items.push_back(SortedEntity{
+            .key = view.get<TankComponent>(entity).sim_id,
+            .entity = entity,
+        });
+    }
+    sort_by_key(enemy_items);
+
+    for (const auto& item : enemy_items) {
+        const auto entity = item.entity;
+        auto& ai = registry.get<EnemyTankComponent>(entity);
+        auto& tank = registry.get<TankComponent>(entity);
+        const auto& tf = registry.get<wope::components::TransformComponent>(entity);
+        auto& vel = registry.get<wope::components::VelocityComponent>(entity);
+        auto& sprite = registry.get<wope::components::SpriteComponent>(entity);
 
         if (tank.is_bonus) {
             tank.bonus_blink_timer += dt;
@@ -748,7 +1031,8 @@ void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
             } else {
                 tank.facing = (roll == 8U) ? Direction::Up : opposite_direction(tank.facing);
             }
-            ai.ai_turn_timer = 0.8F + static_cast<wope::f32>(next_rng(state->rng_state) % 14U) * 0.12F;
+            ai.ai_turn_timer =
+                0.8F + static_cast<wope::f32>(next_rng(state->rng_state) % 14U) * 0.12F;
         }
 
         const wope::Vec2 dir = direction_to_vec(tank.facing);
@@ -763,7 +1047,7 @@ void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
 
         ai.ai_fire_timer -= dt;
         if (ai.ai_fire_timer <= 0.0F && tank.fire_timer <= 0.0F) {
-            spawn_bullet_for_tank(registry, textures_, entity, tank, tf.position);
+            spawn_bullet_for_tank(registry, textures_, *state, tank, tf.position);
             tank.fire_timer = tank.fire_cooldown;
             ai.ai_fire_timer =
                 0.7F + static_cast<wope::f32>(next_rng(state->rng_state) % 12U) * 0.12F;
@@ -778,27 +1062,34 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     struct TankBox {
+        wope::u32 sim_id;
         entt::entity entity;
         wope::RectF current;
     };
     std::vector<TankBox> boxes{};
     auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
     for (auto entity : tank_view) {
+        const auto& tc = tank_view.get<TankComponent>(entity);
         const auto& tf = tank_view.get<wope::components::TransformComponent>(entity);
         boxes.push_back(TankBox{
+            .sim_id = tc.sim_id,
             .entity = entity,
             .current = wope::RectF{tf.position.x + 1.0F, tf.position.y + 1.0F, 14.0F, 14.0F},
         });
     }
+    std::sort(boxes.begin(), boxes.end(), [](const TankBox& a, const TankBox& b) {
+        return a.sim_id < b.sim_id;
+    });
 
-    auto move_view = registry.view<TankComponent, wope::components::TransformComponent,
-                                   wope::components::VelocityComponent>();
-    for (auto entity : move_view) {
-        auto& vel = move_view.get<wope::components::VelocityComponent>(entity);
+    for (const auto& mover : boxes) {
+        if (!registry.all_of<wope::components::VelocityComponent>(mover.entity)) {
+            continue;
+        }
+        auto& vel = registry.get<wope::components::VelocityComponent>(mover.entity);
         if (vel.velocity.x == 0.0F && vel.velocity.y == 0.0F) {
             continue;
         }
-        const auto& tf = move_view.get<wope::components::TransformComponent>(entity);
+        const auto& tf = registry.get<wope::components::TransformComponent>(mover.entity);
         const wope::RectF candidate{
             tf.position.x + vel.velocity.x * dt + 1.0F,
             tf.position.y + vel.velocity.y * dt + 1.0F,
@@ -806,10 +1097,13 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
             14.0F,
         };
         for (const auto& other : boxes) {
-            if (other.entity != entity && wope::components::rects_overlap(candidate, other.current)) {
+            if (other.entity != mover.entity &&
+                wope::components::rects_overlap(candidate, other.current)) {
                 vel.velocity = wope::Vec2{0.0F, 0.0F};
-                if (auto* enemy = registry.try_get<EnemyTankComponent>(entity)) {
+                if (auto* enemy = registry.try_get<EnemyTankComponent>(mover.entity)) {
                     enemy->ai_turn_timer = 0.0F;
+                } else if (auto* player = registry.try_get<PlayerTankComponent>(mover.entity)) {
+                    player->ai_turn_timer = 0.0F;
                 }
                 break;
             }
@@ -830,15 +1124,35 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
             ? registry.try_get<wope::components::TilemapComponent>(state->tilemap_entity)
             : nullptr;
 
+    // Collect bullets and tanks in canonical sim_id order for 100% determinism across peers.
+    std::vector<SortedEntity> bullet_items{};
     auto bullet_view = registry.view<BulletComponent, wope::components::TransformComponent>();
+    for (auto entity : bullet_view) {
+        bullet_items.push_back(SortedEntity{
+            .key = bullet_view.get<BulletComponent>(entity).sim_id,
+            .entity = entity,
+        });
+    }
+    sort_by_key(bullet_items);
+
+    std::vector<SortedEntity> tank_items{};
+    auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
+    for (auto entity : tank_view) {
+        tank_items.push_back(SortedEntity{
+            .key = tank_view.get<TankComponent>(entity).sim_id,
+            .entity = entity,
+        });
+    }
+    sort_by_key(tank_items);
 
     // 1. Move bullets and resolve bounds / tilemap / Eagle collisions.
-    for (auto entity : bullet_view) {
-        auto& b = bullet_view.get<BulletComponent>(entity);
+    for (const auto& item : bullet_items) {
+        const auto entity = item.entity;
+        auto& b = registry.get<BulletComponent>(entity);
         if (!b.alive) {
             continue;
         }
-        auto& tf = bullet_view.get<wope::components::TransformComponent>(entity);
+        auto& tf = registry.get<wope::components::TransformComponent>(entity);
         const wope::Vec2 dvec = direction_to_vec(b.dir);
         tf.position.x += dvec.x * b.speed * dt;
         tf.position.y += dvec.y * b.speed * dt;
@@ -848,7 +1162,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
         if (cx < 0.0F || cy < 0.0F || cx >= static_cast<wope::f32>(kPlayfieldSize) ||
             cy >= static_cast<wope::f32>(kPlayfieldSize)) {
             b.alive = false;
-            spawn_explosion(registry, textures_,
+            spawn_explosion(registry, textures_, *state,
                             {std::clamp(cx, 0.0F, static_cast<wope::f32>(kPlayfieldSize)),
                              std::clamp(cy, 0.0F, static_cast<wope::f32>(kPlayfieldSize))},
                             false);
@@ -917,7 +1231,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
                     auto& esprite =
                         registry.get<wope::components::SpriteComponent>(state->eagle_entity);
                     esprite.source_rect.x = static_cast<wope::f32>(kTankSize);
-                    spawn_explosion(registry, textures_, {104.0F, 200.0F}, true);
+                    spawn_explosion(registry, textures_, *state, {104.0F, 200.0F}, true);
                     trigger_game_over(*state);
                 }
                 b.alive = false;
@@ -925,60 +1239,55 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
             }
             if (hit_tile) {
                 b.alive = false;
-                spawn_explosion(registry, textures_, {cx, cy}, false);
+                spawn_explosion(registry, textures_, *state, {cx, cy}, false);
                 continue;
             }
         }
     }
 
     // 2. Bullet vs. opposing bullet cancellation.
-    std::vector<entt::entity> bullets_list{};
-    for (auto entity : bullet_view) {
-        if (bullet_view.get<BulletComponent>(entity).alive) {
-            bullets_list.push_back(entity);
-        }
-    }
-    for (wope::usize i = 0U; i < bullets_list.size(); ++i) {
-        auto& bi = registry.get<BulletComponent>(bullets_list[i]);
+    for (wope::usize i = 0U; i < bullet_items.size(); ++i) {
+        auto& bi = registry.get<BulletComponent>(bullet_items[i].entity);
         if (!bi.alive) {
             continue;
         }
-        const auto& tfi = registry.get<wope::components::TransformComponent>(bullets_list[i]);
+        const auto& tfi =
+            registry.get<wope::components::TransformComponent>(bullet_items[i].entity);
         const wope::RectF ri{tfi.position.x, tfi.position.y, 4.0F, 4.0F};
 
-        for (wope::usize j = i + 1U; j < bullets_list.size(); ++j) {
-            auto& bj = registry.get<BulletComponent>(bullets_list[j]);
+        for (wope::usize j = i + 1U; j < bullet_items.size(); ++j) {
+            auto& bj = registry.get<BulletComponent>(bullet_items[j].entity);
             if (!bj.alive || bi.from_player == bj.from_player) {
                 continue;
             }
-            const auto& tfj = registry.get<wope::components::TransformComponent>(bullets_list[j]);
+            const auto& tfj =
+                registry.get<wope::components::TransformComponent>(bullet_items[j].entity);
             const wope::RectF rj{tfj.position.x, tfj.position.y, 4.0F, 4.0F};
             if (wope::components::rects_overlap(ri, rj)) {
                 bi.alive = false;
                 bj.alive = false;
-                spawn_explosion(registry, textures_, {tfi.position.x + 2.0F, tfi.position.y + 2.0F},
-                                false);
+                spawn_explosion(registry, textures_, *state,
+                                {tfi.position.x + 2.0F, tfi.position.y + 2.0F}, false);
                 break;
             }
         }
     }
 
     // 3. Bullet vs. opposing tank hits.
-    auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
-    for (auto be : bullets_list) {
-        auto& b = registry.get<BulletComponent>(be);
+    for (const auto& bitem : bullet_items) {
+        auto& b = registry.get<BulletComponent>(bitem.entity);
         if (!b.alive) {
             continue;
         }
-        const auto& btf = registry.get<wope::components::TransformComponent>(be);
+        const auto& btf = registry.get<wope::components::TransformComponent>(bitem.entity);
         const wope::RectF brect{btf.position.x, btf.position.y, 4.0F, 4.0F};
 
-        for (auto te : tank_view) {
-            auto& tank = tank_view.get<TankComponent>(te);
+        for (const auto& titem : tank_items) {
+            auto& tank = registry.get<TankComponent>(titem.entity);
             if (!tank.alive || tank.is_player == b.from_player) {
                 continue;
             }
-            const auto& ttf = tank_view.get<wope::components::TransformComponent>(te);
+            const auto& ttf = registry.get<wope::components::TransformComponent>(titem.entity);
             const wope::RectF trect{ttf.position.x + 1.0F, ttf.position.y + 1.0F, 14.0F, 14.0F};
             if (!wope::components::rects_overlap(brect, trect)) {
                 continue;
@@ -986,8 +1295,8 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
 
             b.alive = false;
             if (tank.shield_timer > 0.0F) {
-                spawn_explosion(registry, textures_, {btf.position.x + 2.0F, btf.position.y + 2.0F},
-                                false);
+                spawn_explosion(registry, textures_, *state,
+                                {btf.position.x + 2.0F, btf.position.y + 2.0F}, false);
                 break;
             }
 
@@ -999,26 +1308,31 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
             --tank.hp;
             if (tank.hp <= 0) {
                 tank.alive = false;
-                spawn_explosion(registry, textures_, {ttf.position.x + 8.0F, ttf.position.y + 8.0F},
-                                true);
+                spawn_explosion(registry, textures_, *state,
+                                {ttf.position.x + 8.0F, ttf.position.y + 8.0F}, true);
                 if (tank.is_player) {
-                    const wope::u32 p_idx = tank.player_index % 4U;
+                    const wope::u32 p_idx = tank.player_index % kMaxPlayers;
                     --state->player_lives[p_idx];
                     wope::i32 total_lives = 0;
-                    for (wope::u32 i = 0U; i < 4U; ++i) {
+                    for (wope::u32 i = 0U; i < kMaxPlayers; ++i) {
                         if (state->player_joined[i]) {
                             total_lives += std::max(0, state->player_lives[i]);
                         }
                     }
                     state->lives = total_lives;
                     if (state->player_lives[p_idx] > 0) {
-                        queue_player_spawn(registry, textures_, p_idx);
+                        queue_player_spawn(registry, textures_, *state, p_idx);
                     } else if (total_lives <= 0) {
                         trigger_game_over(*state);
                     }
                 } else {
-                    if (const auto* enemy = registry.try_get<EnemyTankComponent>(te)) {
+                    if (const auto* enemy = registry.try_get<EnemyTankComponent>(titem.entity)) {
                         state->score += enemy->points;
+                        if (b.from_player) {
+                            const wope::u32 killer = b.owner_player_index % kMaxPlayers;
+                            state->player_scores[killer] += enemy->points;
+                            ++state->player_kills[killer];
+                        }
                     }
                     ++state->stage_kills;
                     if (state->enemies_alive > 0U) {
@@ -1027,48 +1341,47 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
                     check_stage_clear(*state);
                 }
             } else {
-                spawn_explosion(registry, textures_, {btf.position.x + 2.0F, btf.position.y + 2.0F},
-                                false);
+                spawn_explosion(registry, textures_, *state,
+                                {btf.position.x + 2.0F, btf.position.y + 2.0F}, false);
             }
             break;
         }
     }
 
     // 4. Destroy dead bullets and tanks after all iteration completes.
-    std::vector<entt::entity> dead_bullets{};
-    for (auto entity : bullet_view) {
-        if (!bullet_view.get<BulletComponent>(entity).alive) {
-            dead_bullets.push_back(entity);
+    for (const auto& bitem : bullet_items) {
+        const auto& b = registry.get<BulletComponent>(bitem.entity);
+        if (b.alive) {
+            continue;
         }
-    }
-    for (auto entity : dead_bullets) {
-        const auto& b = registry.get<BulletComponent>(entity);
-        if (b.from_player && registry.valid(b.owner) &&
-            registry.all_of<PlayerTankComponent>(b.owner)) {
-            auto& pt = registry.get<PlayerTankComponent>(b.owner);
-            if (pt.active_bullets > 0U) {
-                --pt.active_bullets;
+        if (b.from_player) {
+            const entt::entity owner_entity =
+                state->player_entities[b.owner_player_index % kMaxPlayers];
+            if (owner_entity != entt::null && registry.valid(owner_entity) &&
+                registry.all_of<TankComponent, PlayerTankComponent>(owner_entity) &&
+                registry.get<TankComponent>(owner_entity).sim_id == b.owner_sim_id) {
+                auto& pt = registry.get<PlayerTankComponent>(owner_entity);
+                if (pt.active_bullets > 0U) {
+                    --pt.active_bullets;
+                }
             }
         }
-        registry.destroy(entity);
+        registry.destroy(bitem.entity);
     }
 
-    std::vector<entt::entity> dead_tanks{};
-    for (auto entity : tank_view) {
-        if (!tank_view.get<TankComponent>(entity).alive) {
-            dead_tanks.push_back(entity);
+    for (const auto& titem : tank_items) {
+        if (registry.get<TankComponent>(titem.entity).alive) {
+            continue;
         }
-    }
-    for (auto entity : dead_tanks) {
-        if (entity == state->player_entity) {
+        if (titem.entity == state->player_entity) {
             state->player_entity = entt::null;
         }
         for (auto& pe : state->player_entities) {
-            if (pe == entity) {
+            if (pe == titem.entity) {
                 pe = entt::null;
             }
         }
-        registry.destroy(entity);
+        registry.destroy(titem.entity);
     }
 }
 
@@ -1080,16 +1393,34 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
         return;
     }
 
-    std::vector<entt::entity> to_destroy{};
+    std::vector<SortedEntity> pu_items{};
     auto pu_view = registry.view<PowerUpComponent, wope::components::TransformComponent,
                                  wope::components::SpriteComponent>();
+    for (auto entity : pu_view) {
+        pu_items.push_back(SortedEntity{
+            .key = pu_view.get<PowerUpComponent>(entity).sim_id,
+            .entity = entity,
+        });
+    }
+    sort_by_key(pu_items);
+
+    std::vector<SortedEntity> player_items{};
     auto player_view = registry.view<PlayerTankComponent, TankComponent,
                                      wope::components::TransformComponent>();
+    for (auto pe : player_view) {
+        player_items.push_back(SortedEntity{
+            .key = player_view.get<PlayerTankComponent>(pe).player_index,
+            .entity = pe,
+        });
+    }
+    sort_by_key(player_items);
 
-    for (auto entity : pu_view) {
-        auto& pu = pu_view.get<PowerUpComponent>(entity);
-        const auto& ptf = pu_view.get<wope::components::TransformComponent>(entity);
-        auto& sprite = pu_view.get<wope::components::SpriteComponent>(entity);
+    std::vector<entt::entity> to_destroy{};
+    for (const auto& item : pu_items) {
+        const auto entity = item.entity;
+        auto& pu = registry.get<PowerUpComponent>(entity);
+        const auto& ptf = registry.get<wope::components::TransformComponent>(entity);
+        auto& sprite = registry.get<wope::components::SpriteComponent>(entity);
 
         pu.lifetime -= dt;
         pu.blink_timer += dt;
@@ -1102,11 +1433,12 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
         entt::entity picker = entt::null;
         wope::Vec3 picker_pos{};
         const wope::RectF pu_rect{ptf.position.x, ptf.position.y, 16.0F, 16.0F};
-        for (auto pe : player_view) {
-            const auto& player_tf = player_view.get<wope::components::TransformComponent>(pe);
+        for (const auto& pitem : player_items) {
+            const auto& player_tf =
+                registry.get<wope::components::TransformComponent>(pitem.entity);
             const wope::RectF pl_rect{player_tf.position.x, player_tf.position.y, 16.0F, 16.0F};
             if (wope::components::rects_overlap(pu_rect, pl_rect)) {
-                picker = pe;
+                picker = pitem.entity;
                 picker_pos = player_tf.position;
                 break;
             }
@@ -1115,7 +1447,10 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
             continue;
         }
 
+        const wope::u32 p_idx =
+            registry.get<PlayerTankComponent>(picker).player_index % kMaxPlayers;
         state->score += 500U;
+        state->player_scores[p_idx] += 500U;
         to_destroy.push_back(entity);
 
         switch (pu.kind) {
@@ -1135,7 +1470,7 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
                 const bool needed_ring = tank.shield_timer <= 0.0F;
                 tank.shield_timer = 8.0F;
                 if (needed_ring) {
-                    spawn_shield_ring(registry, textures_, picker, picker_pos);
+                    spawn_shield_ring(registry, textures_, *state, tank, picker_pos);
                 }
                 break;
             }
@@ -1151,31 +1486,37 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
                 state->freeze_timer = 8.0F;
                 break;
             case PowerUpKind::Grenade: {
-                std::vector<entt::entity> enemies{};
+                std::vector<SortedEntity> enemies{};
                 auto eview = registry.view<EnemyTankComponent, TankComponent,
                                            wope::components::TransformComponent>();
                 for (auto ee : eview) {
                     if (eview.get<TankComponent>(ee).alive) {
-                        enemies.push_back(ee);
+                        enemies.push_back(SortedEntity{
+                            .key = eview.get<TankComponent>(ee).sim_id,
+                            .entity = ee,
+                        });
                     }
                 }
-                for (auto ee : enemies) {
+                sort_by_key(enemies);
+                for (const auto& eitem : enemies) {
+                    const auto ee = eitem.entity;
                     const auto& etf = registry.get<wope::components::TransformComponent>(ee);
                     const auto& enemy = registry.get<EnemyTankComponent>(ee);
                     state->score += enemy.points;
+                    state->player_scores[p_idx] += enemy.points;
                     ++state->stage_kills;
+                    ++state->player_kills[p_idx];
                     if (state->enemies_alive > 0U) {
                         --state->enemies_alive;
                     }
-                    spawn_explosion(registry, textures_, {etf.position.x + 8.0F, etf.position.y + 8.0F},
-                                    true);
+                    spawn_explosion(registry, textures_, *state,
+                                    {etf.position.x + 8.0F, etf.position.y + 8.0F}, true);
                     registry.destroy(ee);
                 }
                 check_stage_clear(*state);
                 break;
             }
             case PowerUpKind::ExtraLife: {
-                const wope::u32 p_idx = registry.get<PlayerTankComponent>(picker).player_index % 4U;
                 ++state->player_lives[p_idx];
                 ++state->lives;
                 break;

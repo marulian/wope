@@ -59,6 +59,22 @@ inline constexpr wope::Color kNesCyan{60, 188, 252, 255};
 inline constexpr wope::Color kNesCyanDark{0, 112, 236, 255};
 inline constexpr wope::Color kNesGreen{88, 216, 84, 255};
 inline constexpr wope::Color kNesGreenDark{0, 148, 0, 255};
+inline constexpr wope::Color kNesCoral{216, 72, 168, 255};
+
+[[nodiscard]] constexpr wope::Color player_accent_color(wope::u32 player_index) noexcept {
+    switch (player_index % kMaxPlayers) {
+        case 0U:
+            return kNesGold;
+        case 1U:
+            return kNesGreen;
+        case 2U:
+            return kNesCyan;
+        case 3U:
+            return kNesCoral;
+        default:
+            return kNesGold;
+    }
+}
 
 [[nodiscard]] std::vector<wope::u8> build_tileset_rgba();
 [[nodiscard]] std::vector<wope::u8> build_forest_tile_rgba();

@@ -363,6 +363,123 @@ async function verifyF1MultiplayerTabs(browser, baseUrl) {
   }
 }
 
+async function verifyBattleCityMultiplayerTabs(browser, baseUrl) {
+  const targetUrl = new URL('battle_city/', baseUrl).toString();
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page1 = await context.newPage();
+  const page2 = await context.newPage();
+  const errors = [];
+  for (const [label, p] of [['bc-tab1', page1], ['bc-tab2', page2]]) {
+    p.on('pageerror', (err) => errors.push(`${label} pageerror: ${err.message}`));
+    p.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        errors.push(`${label} console.error: ${msg.text()}`);
+      }
+    });
+  }
+
+  try {
+    await Promise.all([
+      page1.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }),
+      page2.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }),
+    ]);
+    await Promise.all([
+      page1.waitForSelector('#status.hidden', { state: 'attached', timeout: 25000 }),
+      page2.waitForSelector('#status.hidden', { state: 'attached', timeout: 25000 }),
+    ]);
+
+    await page1.click('#mp-toggle');
+    await page1.click('#mp-tab-btn-tab');
+    await page1.fill('#mp-tab-room', 'TEST');
+    await page1.click('#mp-tab-host');
+
+    await page2.click('#mp-toggle');
+    await page2.click('#mp-tab-btn-tab');
+    await page2.fill('#mp-tab-room', 'TEST');
+    await page2.click('#mp-tab-join');
+
+    const lobbyPred = () =>
+      window.WopeNet &&
+      window.WopeNet.lastStatus &&
+      window.WopeNet.lastStatus.sessionState === 3 &&
+      window.WopeNet.lastStatus.occupiedCount === 2;
+    await Promise.all([
+      page1.waitForFunction(lobbyPred, { timeout: 20000 }),
+      page2.waitForFunction(lobbyPred, { timeout: 20000 }),
+    ]);
+
+    // Verify live lobby stage sync from host -> guest.
+    await page1.selectOption('#mp-circuit', '1');
+    await page2.waitForFunction(
+      () => window.WopeNet && window.WopeNet.lastStatus && window.WopeNet.lastStatus.stageId === 1,
+      { timeout: 10000 },
+    );
+
+    await page1.click('#mp-ready-btn');
+    await page2.click('#mp-ready-btn');
+    await page1.waitForFunction(
+      () => window.WopeNet && window.WopeNet.lastStatus && window.WopeNet.lastStatus.allReady === true,
+      { timeout: 10000 },
+    );
+
+    await page1.click('#mp-start-btn');
+
+    await Promise.all([page1.click('#mp-close'), page2.click('#mp-close')]);
+    await Promise.all([page1.click('#canvas'), page2.click('#canvas')]);
+
+    await page1.keyboard.down('ArrowUp');
+    await page1.keyboard.down('Space');
+    await page2.keyboard.down('KeyW');
+    await page2.keyboard.down('KeyZ');
+
+    const playPred = () =>
+      window.WopeNet &&
+      window.WopeNet.lastStatus &&
+      window.WopeNet.lastStatus.sessionState === 4 &&
+      window.WopeNet.lastStatus.currentTick >= 35;
+    await Promise.all([
+      page1.waitForFunction(playPred, { timeout: 25000 }),
+      page2.waitForFunction(playPred, { timeout: 25000 }),
+    ]);
+
+    await page1.keyboard.up('ArrowUp');
+    await page1.keyboard.up('Space');
+    await page2.keyboard.up('KeyW');
+    await page2.keyboard.up('KeyZ');
+
+    const [st1, st2] = await Promise.all([
+      page1.evaluate(() => window.WopeNet.lastStatus),
+      page2.evaluate(() => window.WopeNet.lastStatus),
+    ]);
+    for (const [label, st] of [['bc-tab1', st1], ['bc-tab2', st2]]) {
+      if (!st || st.occupiedCount !== 2 || st.currentTick < 35 || st.desyncCount !== 0) {
+        throw new Error(`Battle City MP ${label} bad status: ${JSON.stringify(st)}`);
+      }
+    }
+
+    // Verify host Rematch returns both peers cleanly to Lobby.
+    await page1.click('#mp-toggle');
+    await page1.click('#mp-rematch-btn');
+    const rematchPred = () =>
+      window.WopeNet &&
+      window.WopeNet.lastStatus &&
+      window.WopeNet.lastStatus.sessionState === 3;
+    await Promise.all([
+      page1.waitForFunction(rematchPred, { timeout: 15000 }),
+      page2.waitForFunction(rematchPred, { timeout: 15000 }),
+    ]);
+
+    if (errors.length > 0) {
+      throw new Error(errors.join('\n'));
+    }
+    console.log(
+      `[PASS] Battle City Rollback Multiplayer 2-Tab (ticks=${st1.currentTick}/${st2.currentTick}, rb=${st1.rollbackCount}/${st2.rollbackCount}, stageSync+rematch ok)`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const browser = await chromium.launch({
@@ -385,6 +502,7 @@ async function main() {
         await verifyWasmApp(browser, opts.url, 'battle_city/', ['ArrowUp', 'Space']);
         await verifyWasmApp(browser, opts.url, 'metal_gear_gb/', ['ArrowRight', 'KeyC', 'Space']);
         await verifyWasmApp(browser, opts.url, 'f1_racer/', ['Space', 'ArrowRight', 'KeyM']);
+        await verifyBattleCityMultiplayerTabs(browser, opts.url);
         await verifyF1MultiplayerTabs(browser, opts.url);
         await verifyMobileLauncher(browser, opts.url);
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 390, height: 844 }, 'portrait');
