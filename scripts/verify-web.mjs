@@ -436,10 +436,11 @@ async function verifyBattleCityMultiplayerTabs(browser, baseUrl) {
       window.WopeNet &&
       window.WopeNet.lastStatus &&
       window.WopeNet.lastStatus.sessionState === 4 &&
-      window.WopeNet.lastStatus.currentTick >= 35;
+      window.WopeNet.lastStatus.phase === 1 &&
+      window.WopeNet.lastStatus.currentTick >= 150;
     await Promise.all([
-      page1.waitForFunction(playPred, { timeout: 25000 }),
-      page2.waitForFunction(playPred, { timeout: 25000 }),
+      page1.waitForFunction(playPred, { timeout: 35000 }),
+      page2.waitForFunction(playPred, { timeout: 35000 }),
     ]);
 
     await page1.keyboard.up('ArrowUp');
@@ -452,7 +453,8 @@ async function verifyBattleCityMultiplayerTabs(browser, baseUrl) {
       page2.evaluate(() => window.WopeNet.lastStatus),
     ]);
     for (const [label, st] of [['bc-tab1', st1], ['bc-tab2', st2]]) {
-      if (!st || st.occupiedCount !== 2 || st.currentTick < 35 || st.desyncCount !== 0) {
+      if (!st || st.phase !== 1 || st.occupiedCount !== 2 || st.currentTick < 150 ||
+          st.desyncCount !== 0) {
         throw new Error(`Battle City MP ${label} bad status: ${JSON.stringify(st)}`);
       }
     }

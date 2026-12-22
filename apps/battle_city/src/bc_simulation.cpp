@@ -582,56 +582,41 @@ bool BattleCitySimulation::load_state(wope::net::ByteReader& reader) {
 
     auto& state = registry_.get<BattleStateComponent>(state_entity_);
     const wope::u32 prev_stage_index = state.stage_index;
-    const wope::u32 kept_local = state.local_player_index;
-    const bool kept_suppress = state.suppress_side_effects;
-    const std::string kept_banner_text = state.banner_text;
-    const wope::f32 kept_banner_timer = state.banner_timer;
-    const wope::Color kept_banner_color = state.banner_color;
-    const entt::entity kept_tilemap = state.tilemap_entity;
-    const entt::entity kept_eagle = state.eagle_entity;
+    BattleStateComponent loaded_state = state;
 
-    state.phase = static_cast<GamePhase>(reader.read_u8());
+    loaded_state.phase = static_cast<GamePhase>(reader.read_u8());
     const wope::u32 loaded_stage_index = reader.read_u32();
     if (!reader.ok() || loaded_stage_index >= kStageCount) {
         return false;
     }
-    state.stage_index = loaded_stage_index;
-    state.lives = reader.read_i32();
-    state.active_player_count = reader.read_u32();
+    loaded_state.stage_index = loaded_stage_index;
+    loaded_state.lives = reader.read_i32();
+    loaded_state.active_player_count = reader.read_u32();
     for (wope::u32 i = 0U; i < kMaxPlayers; ++i) {
-        state.player_joined[i] = reader.read_bool();
-        state.player_lives[i] = reader.read_i32();
-        state.player_scores[i] = reader.read_u32();
-        state.player_kills[i] = reader.read_u32();
-        state.player_autopilot[i] = reader.read_bool();
+        loaded_state.player_joined[i] = reader.read_bool();
+        loaded_state.player_lives[i] = reader.read_i32();
+        loaded_state.player_scores[i] = reader.read_u32();
+        loaded_state.player_kills[i] = reader.read_u32();
+        loaded_state.player_autopilot[i] = reader.read_bool();
     }
-    state.score = reader.read_u32();
-    state.enemies_remaining_to_spawn = reader.read_u32();
-    state.enemies_alive = reader.read_u32();
-    state.enemies_spawned_count = reader.read_u32();
-    state.stage_kills = reader.read_u32();
-    state.spawn_timer = reader.read_f32();
-    state.next_spawn_slot = reader.read_u32();
-    state.freeze_timer = reader.read_f32();
-    state.shovel_timer = reader.read_f32();
-    state.phase_timer = reader.read_f32();
-    state.game_over_y = reader.read_f32();
-    state.rng_state = reader.read_u32();
-    state.next_sim_id = reader.read_u32();
-    state.is_multiplayer = reader.read_bool();
-    state.human_count = reader.read_u32();
-    state.request_next_stage = reader.read_bool();
-    state.request_restart_stage = reader.read_bool();
-    state.request_restart_game = reader.read_bool();
-
-    // Restore local non-serialized fields.
-    state.local_player_index = kept_local;
-    state.suppress_side_effects = kept_suppress;
-    state.banner_text = kept_banner_text;
-    state.banner_timer = kept_banner_timer;
-    state.banner_color = kept_banner_color;
-    state.tilemap_entity = kept_tilemap;
-    state.eagle_entity = kept_eagle;
+    loaded_state.score = reader.read_u32();
+    loaded_state.enemies_remaining_to_spawn = reader.read_u32();
+    loaded_state.enemies_alive = reader.read_u32();
+    loaded_state.enemies_spawned_count = reader.read_u32();
+    loaded_state.stage_kills = reader.read_u32();
+    loaded_state.spawn_timer = reader.read_f32();
+    loaded_state.next_spawn_slot = reader.read_u32();
+    loaded_state.freeze_timer = reader.read_f32();
+    loaded_state.shovel_timer = reader.read_f32();
+    loaded_state.phase_timer = reader.read_f32();
+    loaded_state.game_over_y = reader.read_f32();
+    loaded_state.rng_state = reader.read_u32();
+    loaded_state.next_sim_id = reader.read_u32();
+    loaded_state.is_multiplayer = reader.read_bool();
+    loaded_state.human_count = reader.read_u32();
+    loaded_state.request_next_stage = reader.read_bool();
+    loaded_state.request_restart_stage = reader.read_bool();
+    loaded_state.request_restart_game = reader.read_bool();
 
     const bool eagle_destroyed = reader.read_bool();
     const wope::u32 tile_count = reader.read_u32();
@@ -797,6 +782,8 @@ bool BattleCitySimulation::load_state(wope::net::ByteReader& reader) {
     if (!reader.ok()) {
         return false;
     }
+
+    state = std::move(loaded_state);
 
     // Handle rollback across stage boundaries by reloading stage wave queue & forests.
     if (loaded_stage_index != prev_stage_index) {

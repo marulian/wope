@@ -147,6 +147,14 @@ void encode_return_to_lobby(const ReturnToLobbyPacket& pkt, std::vector<u8>& out
     writer.write_u32(pkt.mode_flags);
 }
 
+void encode_peer_disconnect(const PeerDisconnectPacket& pkt, std::vector<u8>& out) {
+    out.clear();
+    ByteWriter writer(out);
+    write_header(writer, PacketType::PeerDisconnect);
+    writer.write_u8(static_cast<u8>(pkt.player_slot));
+    writer.write_u32(pkt.disconnect_tick);
+}
+
 PacketType peek_packet_type(std::span<const u8> payload) noexcept {
     if (payload.size() < 2U || payload[0] != kProtocolVersion) {
         return PacketType::Invalid;
@@ -174,6 +182,8 @@ PacketType peek_packet_type(std::span<const u8> payload) noexcept {
             return PacketType::LeaveRoom;
         case static_cast<u8>(PacketType::ReturnToLobby):
             return PacketType::ReturnToLobby;
+        case static_cast<u8>(PacketType::PeerDisconnect):
+            return PacketType::PeerDisconnect;
         default:
             return PacketType::Invalid;
     }
@@ -344,6 +354,18 @@ bool decode_return_to_lobby(std::span<const u8> payload, ReturnToLobbyPacket& ou
     out.stage_id = reader.read_u32();
     out.mode_flags = reader.read_u32();
     return reader.ok() && reader.remaining() == 0U;
+}
+
+bool decode_peer_disconnect(std::span<const u8> payload, PeerDisconnectPacket& out) noexcept {
+    if (peek_packet_type(payload) != PacketType::PeerDisconnect) {
+        return false;
+    }
+    ByteReader reader(payload);
+    (void)reader.read_u8();
+    (void)reader.read_u8();
+    out.player_slot = reader.read_u8();
+    out.disconnect_tick = reader.read_u32();
+    return reader.ok() && reader.remaining() == 0U && out.player_slot < kMaxSupportedPlayers;
 }
 
 }  // namespace wope::net
