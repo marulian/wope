@@ -54,6 +54,7 @@ public:
     void draw_point(Vec2 point, Color color);
     void draw_line(Vec2 a, Vec2 b, Color color);
     void draw_circle_outline(Vec2 center, i32 radius, Color color);
+    void draw_circle_filled(Vec2 center, i32 radius, Color color);
     void draw_dithered_triangle(Vec2 p0, Vec2 p1, Vec2 p2, Color color, u8 dither_step = 2U);
 
 private:

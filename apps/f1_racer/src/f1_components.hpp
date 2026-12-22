@@ -8,9 +8,13 @@
 #include "wope/core/rng.hpp"
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
+#include "wope/renderer/effects.hpp"
 #include "wope/renderer/render_types.hpp"
 
 namespace f1_racer {
+
+inline constexpr wope::usize kMaxSkids = 4096U;
+inline constexpr wope::usize kMaxFxParticles = 320U;
 
 struct CarIdentityComponent {
     wope::u32 car_index{0U};
@@ -76,14 +80,6 @@ struct RacerTimingComponent {
     std::vector<wope::f32> lap_times{};
 };
 
-struct SkidParticle {
-    wope::Vec2 pos{0.0F, 0.0F};
-    wope::Vec2 vel{0.0F, 0.0F};
-    wope::Color color{};
-    wope::f32 life{0.0F};
-    wope::u8 size{1U};
-};
-
 struct FireHazard {
     wope::Vec2 pos{0.0F, 0.0F};
     wope::f32 radius{15.0F};
@@ -137,8 +133,8 @@ struct RaceStateComponent {
     bool results_logged{false};
     std::array<wope::u32, kCarCount> standings{{0U, 1U, 2U, 3U, 4U, 5U}};
     std::vector<LapLogEntry> lap_log{};
-    std::vector<SkidParticle> skids{};
-    std::vector<SkidParticle> fx_particles{};
+    wope::fx::ParticleBuffer skids{kMaxSkids};
+    wope::fx::ParticleBuffer fx_particles{kMaxFxParticles};
     std::vector<FireHazard> fires{};
     std::vector<wope::u8> destructibles_broken{};
     std::vector<AmbientBird> birds{};
