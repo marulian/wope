@@ -1108,7 +1108,15 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             }
         }
 
-        const wope::usize fire_count = state.fires.size();
+        struct FireSnap {
+            wope::Vec2 pos{};
+            wope::f32 radius{0.0F};
+        };
+        std::array<FireSnap, kMaxFires> fire_snaps{};
+        const wope::usize fire_count = std::min(state.fires.size(), kMaxFires);
+        for (wope::usize fi = 0U; fi < fire_count; ++fi) {
+            fire_snaps[fi] = FireSnap{.pos = state.fires[fi].pos, .radius = state.fires[fi].radius};
+        }
         if (fire_count > 0U) {
             for (auto e : entities) {
                 auto& phys = registry.get<CarPhysicsComponent>(e);
@@ -1119,9 +1127,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                 const wope::Vec2 cpos{tf.position.x, tf.position.y};
                 bool burning = false;
                 for (wope::usize fi = 0U; fi < fire_count; ++fi) {
-                    const auto& fire = state.fires[fi];
-                    const wope::f32 hit_r = fire.radius + phys.collision_radius;
-                    if (wope::distance_sq(cpos, fire.pos) <= hit_r * hit_r) {
+                    const wope::f32 hit_r = fire_snaps[fi].radius + phys.collision_radius;
+                    if (wope::distance_sq(cpos, fire_snaps[fi].pos) <= hit_r * hit_r) {
                         burning = true;
                         break;
                     }
@@ -1651,7 +1658,7 @@ TrackOverlayRenderSystem::TrackOverlayRenderSystem(wope::Renderer& renderer,
       track_(track),
       state_entity_(state_entity) {}
 
-void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]] wope::f32 dt) {
+void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
     if (track_ == nullptr || state_entity_ == entt::null || !registry.valid(state_entity_)) {
         return;
     }
@@ -1751,25 +1758,25 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     }
 
-    // Skid marks on the road surface, destructible props, then lingering fires & transient FX.
-    auto draw_particles = [&](const std::vector<SkidParticle>& buf) {
-        for (const auto& s : buf) {
-            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
-            const wope::f32 sz = static_cast<wope::f32>(s.size);
-            renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
+    // Permanent tire marks culled strictly to the visible world canvas.
+    constexpr wope::f32 kCw = static_cast<wope::f32>(kWorldCanvasWidth);
+    constexpr wope::f32 kCh = static_cast<wope::f32>(kWorldCanvasHeight);
+    for (const auto& s : state.skids) {
+        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
+        const wope::f32 sz = static_cast<wope::f32>(s.size);
+        if (cp.x + sz < 0.0F || cp.y + sz < 0.0F || cp.x > kCw || cp.y > kCh) {
+            continue;
         }
-    };
-    draw_particles(state.skids);
+        renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
+    }
 
-    // Destructible trackside props (intact sprites or scattered broken rubble).
+    // Destructible trackside props (intact sprites or scattered broken rubble) beneath cars.
     for (wope::usize pi = 0U; pi < track_->destructibles.size(); ++pi) {
         const auto& prop = track_->destructibles[pi];
         const bool broken = (pi < state.destructibles_broken.size() &&
                              state.destructibles_broken[pi] != 0U);
         const wope::Vec2 cp = wope::components::snap_to_canvas_grid(prop.pos, frame.world_origin);
-        if (cp.x < -16.0F || cp.y < -16.0F ||
-            cp.x > static_cast<wope::f32>(kWorldCanvasWidth) + 16.0F ||
-            cp.y > static_cast<wope::f32>(kWorldCanvasHeight) + 16.0F) {
+        if (cp.x < -16.0F || cp.y < -16.0F || cp.x > kCw + 16.0F || cp.y > kCh + 16.0F) {
             continue;
         }
         if (broken) {
@@ -1792,26 +1799,21 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             }
             continue;
         }
-        // Intact destructible props.
         if (prop.kind == 0U) {
-            // Orange-white safety traffic cone.
             renderer_.draw_rect_filled({cp.x - 2.0F, cp.y - 1.0F, 5.0F, 4.0F}, {30U, 30U, 34U, 255U});
             renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 2.0F, 3.0F, 4.0F}, {255U, 122U, 22U, 255U});
             renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F, 3.0F, 1.0F}, {246U, 248U, 250U, 255U});
             renderer_.draw_point({cp.x, cp.y - 3.0F}, {255U, 138U, 28U, 255U});
         } else if (prop.kind == 1U) {
-            // Red-white chicane foam bollard.
             renderer_.draw_rect_filled({cp.x - 2.0F, cp.y - 3.0F, 5.0F, 6.0F}, {24U, 26U, 30U, 255U});
             renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 3.0F, 3.0F, 5.0F}, {226U, 42U, 34U, 255U});
             renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F, 3.0F, 2.0F}, {246U, 248U, 250U, 255U});
         } else if (prop.kind == 2U) {
-            // Wooden paddock crate with cross-brace.
             renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 3.0F, 9.0F, 8.0F}, {36U, 26U, 18U, 255U});
             renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 2.0F, 7.0F, 6.0F}, {168U, 118U, 64U, 255U});
             renderer_.draw_line({cp.x - 3.0F, cp.y - 2.0F}, {cp.x + 3.0F, cp.y + 3.0F}, {112U, 74U, 36U, 255U});
             renderer_.draw_line({cp.x - 3.0F, cp.y + 3.0F}, {cp.x + 3.0F, cp.y - 2.0F}, {112U, 74U, 36U, 255U});
         } else {
-            // Lush flower patch that scatters petals on impact.
             renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 3.0F, 8.0F, 6.0F}, {52U, 128U, 48U, 255U});
             renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F}, {246U, 224U, 68U, 255U});
             renderer_.draw_point({cp.x + 1.0F, cp.y - 2.0F}, {236U, 98U, 146U, 255U});
@@ -1820,10 +1822,73 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     }
 
+    // Perched ground birds on grass/runoff beneath cars.
+    for (const auto& bird : state.birds) {
+        if (bird.state != BirdState::Perched) {
+            continue;
+        }
+        const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
+        if (ground.x < -12.0F || ground.y < -12.0F || ground.x > kCw + 12.0F || ground.y > kCh + 12.0F) {
+            continue;
+        }
+        wope::Color body{236U, 240U, 244U, 255U};
+        if (bird.tint == 1U) {
+            body = {38U, 42U, 50U, 255U};
+        } else if (bird.tint == 2U) {
+            body = {152U, 108U, 72U, 255U};
+        }
+        const bool peck = std::fmod(bird.peck_timer, 3.0F) < 0.22F;
+        renderer_.draw_rect_filled({ground.x - 1.0F, ground.y + 1.0F, 3.0F, 1.0F},
+                                   {24U, 28U, 24U, 255U});
+        renderer_.draw_rect_filled({ground.x - 1.0F, ground.y - 1.0F, 2.0F, 2.0F}, body);
+        renderer_.draw_point({ground.x + 1.0F, peck ? ground.y : ground.y - 1.0F},
+                             {242U, 192U, 52U, 255U});
+    }
+
+    // Wide charred scorch craters for destroyed cars (beneath active cars & fireballs).
+    auto crater_view = registry.view<wope::components::TransformComponent, CarPhysicsComponent>();
+    for (auto entity : crater_view) {
+        const auto& phys = crater_view.get<CarPhysicsComponent>(entity);
+        if (!phys.destroyed) {
+            continue;
+        }
+        const auto& tf = crater_view.get<wope::components::TransformComponent>(entity);
+        const wope::Vec2 cp =
+            wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
+        draw_filled_circle(renderer_, cp, 15, {38U, 34U, 32U, 255U});
+        draw_filled_circle(renderer_, cp, 10, {20U, 18U, 18U, 255U});
+        renderer_.draw_rect_filled({cp.x - 7.0F, cp.y - 3.0F, 14.0F, 6.0F}, {54U, 48U, 46U, 255U});
+        renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 5.0F, 3.0F, 2.0F}, {28U, 26U, 28U, 255U});
+        renderer_.draw_rect_filled({cp.x + 3.0F, cp.y + 3.0F, 4.0F, 2.0F}, {32U, 28U, 28U, 255U});
+        const bool ember_blink = (static_cast<wope::i32>(state.visual_clock * 10.0F) & 1) == 0;
+        renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F},
+                             ember_blink ? wope::Color{255U, 146U, 28U, 255U}
+                                         : wope::Color{216U, 56U, 22U, 255U});
+        renderer_.draw_point({cp.x + 2.0F, cp.y + 1.0F},
+                             ember_blink ? wope::Color{216U, 56U, 22U, 255U}
+                                         : wope::Color{255U, 186U, 44U, 255U});
+    }
+}
+
+void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]] wope::f32 dt) {
+    if (track_ == nullptr || state_entity_ == entt::null || !registry.valid(state_entity_)) {
+        return;
+    }
+
+    const auto& state = registry.get<RaceStateComponent>(state_entity_);
+    const auto cam = wope::components::resolve_primary_camera(registry);
+    const auto frame =
+        wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
+    constexpr wope::f32 kCw = static_cast<wope::f32>(kWorldCanvasWidth);
+    constexpr wope::f32 kCh = static_cast<wope::f32>(kWorldCanvasHeight);
+
     // Lingering burning fire hazards left behind by explosions.
     for (wope::usize fi = 0U; fi < state.fires.size(); ++fi) {
         const auto& fire = state.fires[fi];
         const wope::Vec2 cp = wope::components::snap_to_canvas_grid(fire.pos, frame.world_origin);
+        if (cp.x < -24.0F || cp.y < -24.0F || cp.x > kCw + 24.0F || cp.y > kCh + 24.0F) {
+            continue;
+        }
         const wope::f32 fade = std::clamp(fire.life / 2.2F, 0.25F, 1.0F);
         const wope::i32 base_r = std::max(3, static_cast<wope::i32>(fire.radius * fade));
         const wope::f32 flick = std::sin(state.visual_clock * 16.0F + static_cast<wope::f32>(fi) * 2.1F);
@@ -1842,7 +1907,15 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     }
 
-    draw_particles(state.fx_particles);
+    // Transient dust, sparks, smoke, and explosion debris (viewport-culled).
+    for (const auto& s : state.fx_particles) {
+        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
+        const wope::f32 sz = static_cast<wope::f32>(s.size);
+        if (cp.x + sz < 0.0F || cp.y + sz < 0.0F || cp.x > kCw || cp.y > kCh) {
+            continue;
+        }
+        renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
+    }
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
     if (!track_->samples.empty()) {
@@ -1860,7 +1933,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         renderer_.draw_rect_filled({cr.x - 2.0F, cr.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
     }
 
-    // Crisp player indicator chevron, remote P# tag, wreck craters, and explosion fireballs.
+    // Crisp player indicator chevron, remote P# tag, and expanding explosion fireballs.
     const auto& roster = get_driver_roster();
     auto car_view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
                                   CarPhysicsComponent>();
@@ -1872,23 +1945,6 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
 
         if (phys.destroyed) {
-            // Wide charred scorch crater, ash halo, wreckage chunks, and glowing embers.
-            draw_filled_circle(renderer_, cp, 15, {38U, 34U, 32U, 255U});
-            draw_filled_circle(renderer_, cp, 10, {20U, 18U, 18U, 255U});
-            renderer_.draw_rect_filled({cp.x - 7.0F, cp.y - 3.0F, 14.0F, 6.0F},
-                                       {54U, 48U, 46U, 255U});
-            renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 5.0F, 3.0F, 2.0F},
-                                       {28U, 26U, 28U, 255U});
-            renderer_.draw_rect_filled({cp.x + 3.0F, cp.y + 3.0F, 4.0F, 2.0F},
-                                       {32U, 28U, 28U, 255U});
-            const bool ember_blink = (static_cast<wope::i32>(state.visual_clock * 10.0F) & 1) == 0;
-            renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F},
-                                 ember_blink ? wope::Color{255U, 146U, 28U, 255U}
-                                             : wope::Color{216U, 56U, 22U, 255U});
-            renderer_.draw_point({cp.x + 2.0F, cp.y + 1.0F},
-                                 ember_blink ? wope::Color{216U, 56U, 22U, 255U}
-                                             : wope::Color{255U, 186U, 44U, 255U});
-
             if (phys.explosion_timer > 0.0F) {
                 const wope::f32 t =
                     1.0F - std::clamp(phys.explosion_timer / kExplosionDuration, 0.0F, 1.0F);
@@ -2062,12 +2118,15 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     }
 
-    // Small ambient birds: perched birds on grass/runoff and winged birds soaring overhead.
+    // Small ambient birds: winged birds soaring overhead (perched birds draw in render_ground).
     for (const auto& bird : state.birds) {
+        if (bird.state != BirdState::Flying) {
+            continue;
+        }
         const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
-        if (ground.x < -20.0F || ground.y < -20.0F ||
-            ground.x > static_cast<wope::f32>(kWorldCanvasWidth) + 20.0F ||
-            ground.y > static_cast<wope::f32>(kWorldCanvasHeight) + 20.0F) {
+        if (ground.x < -24.0F || ground.y < -24.0F ||
+            ground.x > static_cast<wope::f32>(kWorldCanvasWidth) + 24.0F ||
+            ground.y > static_cast<wope::f32>(kWorldCanvasHeight) + 24.0F) {
             continue;
         }
         wope::Color body{236U, 240U, 244U, 255U};
@@ -2080,29 +2139,20 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             wing = {112U, 76U, 48U, 255U};
         }
 
-        if (bird.state == BirdState::Perched) {
-            const bool peck = std::fmod(bird.peck_timer, 3.0F) < 0.22F;
-            renderer_.draw_rect_filled({ground.x - 1.0F, ground.y + 1.0F, 3.0F, 1.0F},
-                                       {24U, 28U, 24U, 255U});
-            renderer_.draw_rect_filled({ground.x - 1.0F, ground.y - 1.0F, 2.0F, 2.0F}, body);
-            renderer_.draw_point({ground.x + 1.0F, peck ? ground.y : ground.y - 1.0F},
-                                 {242U, 192U, 52U, 255U});
-        } else {
-            const wope::Vec2 bp = wope::components::snap_to_canvas_grid(
-                {bird.pos.x, bird.pos.y - bird.altitude}, frame.world_origin);
-            const wope::Vec2 sh = wope::components::snap_to_canvas_grid(
-                {bird.pos.x + bird.altitude * 0.45F, bird.pos.y + bird.altitude * 0.40F},
-                frame.world_origin);
-            renderer_.draw_rect_filled({sh.x - 1.0F, sh.y, 2.0F, 1.0F}, {20U, 24U, 22U, 255U});
+        const wope::Vec2 bp = wope::components::snap_to_canvas_grid(
+            {bird.pos.x, bird.pos.y - bird.altitude}, frame.world_origin);
+        const wope::Vec2 sh = wope::components::snap_to_canvas_grid(
+            {bird.pos.x + bird.altitude * 0.45F, bird.pos.y + bird.altitude * 0.40F},
+            frame.world_origin);
+        renderer_.draw_rect_filled({sh.x - 1.0F, sh.y, 2.0F, 1.0F}, {20U, 24U, 22U, 255U});
 
-            const wope::f32 wsin = std::sin(bird.flap_phase);
-            const wope::f32 wy = (wsin > 0.35F) ? -1.0F : ((wsin < -0.35F) ? 1.0F : 0.0F);
-            renderer_.draw_point(bp, body);
-            renderer_.draw_point({bp.x - 1.0F, bp.y + wy}, wing);
-            renderer_.draw_point({bp.x - 2.0F, bp.y + wy}, wing);
-            renderer_.draw_point({bp.x + 1.0F, bp.y + wy}, wing);
-            renderer_.draw_point({bp.x + 2.0F, bp.y + wy}, wing);
-        }
+        const wope::f32 wsin = std::sin(bird.flap_phase);
+        const wope::f32 wy = (wsin > 0.35F) ? -1.0F : ((wsin < -0.35F) ? 1.0F : 0.0F);
+        renderer_.draw_point(bp, body);
+        renderer_.draw_point({bp.x - 1.0F, bp.y + wy}, wing);
+        renderer_.draw_point({bp.x - 2.0F, bp.y + wy}, wing);
+        renderer_.draw_point({bp.x + 1.0F, bp.y + wy}, wing);
+        renderer_.draw_point({bp.x + 2.0F, bp.y + wy}, wing);
     }
 
     if (state.show_debug) {

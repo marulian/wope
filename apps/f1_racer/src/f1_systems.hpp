@@ -99,6 +99,7 @@ public:
                              const TrackData* track, entt::entity state_entity);
 
     void set_track(const TrackData* track) noexcept { track_ = track; }
+    void render_ground(entt::registry& registry);
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:

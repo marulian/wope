@@ -452,10 +452,23 @@ protected:
                        static_cast<wope::f32>(f1_racer::kPlayfieldHeight)},
             cam.zoom);
 
-        // Pass 1: Render track + cars + overlays onto 1:1 native pixel world canvas.
+        // Pass 1: Draw track -> ground layer (grass, skids, props, craters, perched birds) -> cars -> overhead overlays.
         renderer().set_render_target(world_canvas_);
         renderer().clear(track_.palette.has_water_backdrop ? track_.palette.water_a
                                                            : track_.palette.turf_a);
+        if (track_tex_.valid()) {
+            const wope::Vec2 track_cp =
+                wope::components::snap_to_canvas_grid({0.0F, 0.0F}, frame.world_origin);
+            renderer().draw_texture(
+                track_tex_,
+                {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kTrackWidth),
+                 static_cast<wope::f32>(f1_racer::kTrackHeight)},
+                {track_cp.x, track_cp.y, static_cast<wope::f32>(f1_racer::kTrackWidth),
+                 static_cast<wope::f32>(f1_racer::kTrackHeight)});
+        }
+        if (overlay_system_ != nullptr) {
+            overlay_system_->render_ground(reg);
+        }
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
 
         // Pass 2: Render 320x20 F1 broadcast telemetry top bar.
@@ -870,7 +883,7 @@ private:
                          static_cast<wope::f32>(f1_racer::kTrackHeight)},
                 .origin = {0.0F, 0.0F},
                 .sort_layer = -100,
-                .visible = true,
+                .visible = false,
             });
 
         // Spawn 6 cars on the staggered 2x3 starting grid in canonical car_index order.
