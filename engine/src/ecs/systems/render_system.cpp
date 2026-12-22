@@ -29,6 +29,12 @@ struct SpriteDrawItem {
 RenderSystem::RenderSystem(Renderer& renderer, Vec2 viewport_size)
     : renderer_(renderer), viewport_size_(viewport_size) {}
 
+void RenderSystem::set_overlay_after_layer(i32 max_background_layer,
+                                           LayerOverlayCallback callback) {
+    overlay_after_layer_ = max_background_layer;
+    overlay_callback_ = std::move(callback);
+}
+
 void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
     const auto cam = components::resolve_primary_camera(registry);
     const auto frame = components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
@@ -154,17 +160,31 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         return a.sort_y < b.sort_y;
     });
 
+    bool overlay_drawn = !static_cast<bool>(overlay_callback_);
+    auto maybe_flush_overlay = [&](i32 next_layer) {
+        if (!overlay_drawn && next_layer > overlay_after_layer_) {
+            overlay_drawn = true;
+            overlay_callback_(registry, frame);
+        }
+    };
+
     usize map_idx = 0U;
     for (const auto& item : items) {
         while (map_idx < tilemaps.size() && tilemaps[map_idx].sort_layer <= item.sort_layer) {
+            maybe_flush_overlay(tilemaps[map_idx].sort_layer);
             draw_tilemap(tilemaps[map_idx].entity);
             ++map_idx;
         }
+        maybe_flush_overlay(item.sort_layer);
         renderer_.draw_texture(item.texture, item.src, item.dst, item.flip);
     }
     while (map_idx < tilemaps.size()) {
+        maybe_flush_overlay(tilemaps[map_idx].sort_layer);
         draw_tilemap(tilemaps[map_idx].entity);
         ++map_idx;
+    }
+    if (!overlay_drawn) {
+        overlay_callback_(registry, frame);
     }
 }
 

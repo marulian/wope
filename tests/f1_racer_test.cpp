@@ -1038,7 +1038,7 @@ int test_damage_smoke_and_explosion() {
     // Dramatic explosion burst emits into fx_particles without evicting persistent skid marks.
     auto& st = reg.get<f1_racer::RaceStateComponent>(state_e);
     st.skids.clear();
-    st.skids.push_back(f1_racer::SkidParticle{.pos = {10.0F, 10.0F}, .life = 2.0F, .size = 2U});
+    st.skids.emit(wope::fx::Particle{.pos = {10.0F, 10.0F}, .life = 2.0F, .size = 2U});
     st.fx_particles.clear();
     visual_sys.update(reg, 1.0F / 60.0F);
     if (st.fx_particles.size() < 8U || st.skids.size() != 1U) {
@@ -1187,7 +1187,7 @@ int test_world_effects() {
 
     const auto state_e = world.create_entity();
     auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
-    state.skids.push_back(f1_racer::SkidParticle{.pos = {20.0F, 20.0F}, .life = 0.01F, .size = 2U});
+    state.skids.emit(wope::fx::Particle{.pos = {20.0F, 20.0F}, .life = 0.01F, .size = 2U});
     state.fires.push_back(
         f1_racer::FireHazard{.pos = track.destructibles[0].pos, .radius = 14.0F, .life = 8.0F, .max_life = 8.0F});
     state.destructibles_broken.assign(track.destructibles.size(), 0U);

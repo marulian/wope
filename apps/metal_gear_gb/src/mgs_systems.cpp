@@ -119,12 +119,7 @@ void set_camera_look(entt::registry& registry, wope::Vec2 offset) {
 }
 
 void trigger_camera_shake(entt::registry& registry, wope::f32 duration, wope::f32 intensity) {
-    auto cam_view = registry.view<wope::components::CameraFollow2DComponent>();
-    for (auto e : cam_view) {
-        auto& follow = cam_view.get<wope::components::CameraFollow2DComponent>(e);
-        follow.shake_timer = std::max(follow.shake_timer, duration);
-        follow.shake_intensity = std::max(follow.shake_intensity, intensity);
-    }
+    wope::components::trigger_camera_shake(registry, duration, intensity);
 }
 
 void compute_bfs_path(const wope::components::TilemapComponent& map, wope::Vec2 from_world,

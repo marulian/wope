@@ -1650,5 +1650,104 @@ int main() {
         }
     }
 
+    // Spatial hash, vector helpers, distance attenuation, camera shake decay, and canvas culling.
+    {
+        if (wope::hash_2d(4U, 9U) != wope::hash_2d(4U, 9U) ||
+            wope::hash_2d(4U, 9U, 0U) == wope::hash_2d(4U, 9U, 1U) ||
+            wope::hash_2d(4U, 9U) == wope::hash_2d(9U, 4U)) {
+            return 78;
+        }
+
+        wope::Vec2 v{2.0F, 0.0F};
+        v *= 3.0F;
+        v /= 2.0F;
+        const wope::Vec2 rot = wope::rotate_vec2(v, wope::kPi * 0.5F);
+        if (std::abs(v.x - 3.0F) > 1.0e-4F || std::abs(rot.x) > 1.0e-4F ||
+            std::abs(rot.y - 3.0F) > 1.0e-4F) {
+            return 79;
+        }
+
+        const wope::f32 near_g = wope::compute_distance_attenuation({10.0F, 0.0F}, {0.0F, 0.0F},
+                                                                   20.0F, 100.0F, 0.1F);
+        const wope::f32 mid_g = wope::compute_distance_attenuation({60.0F, 0.0F}, {0.0F, 0.0F},
+                                                                  20.0F, 100.0F, 0.0F);
+        const wope::f32 far_g = wope::compute_distance_attenuation({200.0F, 0.0F}, {0.0F, 0.0F},
+                                                                  20.0F, 100.0F, 0.15F);
+        if (std::abs(near_g - 1.0F) > 1.0e-4F || std::abs(mid_g - 0.5F) > 1.0e-4F ||
+            std::abs(far_g - 0.15F) > 1.0e-4F) {
+            return 80;
+        }
+
+        if (!wope::components::is_visible_on_canvas({-2.0F, 10.0F}, {4.0F, 4.0F}, {100.0F, 80.0F}) ||
+            wope::components::is_visible_on_canvas({-10.0F, 10.0F}, {4.0F, 4.0F}, {100.0F, 80.0F}) ||
+            !wope::components::is_visible_on_canvas({-10.0F, 10.0F}, {4.0F, 4.0F}, {100.0F, 80.0F},
+                                                    8.0F)) {
+            return 81;
+        }
+
+        wope::ecs::World cam_world{};
+        auto cam_e = cam_world.create_entity();
+        cam_world.registry().emplace<wope::components::TransformComponent>(cam_e);
+        auto& follow = cam_world.registry().emplace<wope::components::CameraFollow2DComponent>(
+            cam_e, wope::components::CameraFollow2DComponent{
+                       .viewport_size = {160.0F, 120.0F},
+                       .clamp_to_bounds = false,
+                       .snap_next_frame = true,
+                       .active = true,
+                   });
+        wope::components::trigger_camera_shake(cam_world.registry(), 0.5F, 4.0F);
+        if (std::abs(follow.shake_timer - 0.5F) > 1.0e-4F ||
+            std::abs(follow.shake_max_duration - 0.5F) > 1.0e-4F ||
+            std::abs(follow.shake_intensity - 4.0F) > 1.0e-4F) {
+            return 82;
+        }
+        wope::systems::Camera2DSystem cam_sys{};
+        cam_sys.update(cam_world.registry(), 0.25F);
+        // Current decayed amplitude is 2.0; a weaker 1.0 shake must not inflate it or reset max duration.
+        wope::components::trigger_camera_shake(cam_world.registry(), 0.4F, 1.0F);
+        if (std::abs(follow.shake_timer - 0.25F) > 1.0e-4F ||
+            std::abs(follow.shake_intensity - 4.0F) > 1.0e-4F) {
+            return 83;
+        }
+        // A stronger 3.0 shake overrides amplitude cleanly.
+        wope::components::trigger_camera_shake(cam_world.registry(), 0.35F, 3.0F);
+        if (std::abs(follow.shake_timer - 0.35F) > 1.0e-4F ||
+            std::abs(follow.shake_max_duration - 0.35F) > 1.0e-4F ||
+            std::abs(follow.shake_intensity - 3.0F) > 1.0e-4F) {
+            return 83;
+        }
+        cam_sys.update(cam_world.registry(), 0.35F);
+        if (follow.shake_timer != 0.0F || follow.shake_max_duration != 0.0F ||
+            follow.shake_intensity != 0.0F) {
+            return 83;
+        }
+    }
+
+    // wope::fx::ParticleBuffer O(1) ring eviction, oldest-to-newest ordering, and drag update.
+    {
+        wope::fx::ParticleBuffer buf{3U};
+        buf.emit(wope::fx::Particle{.pos = {1.0F, 0.0F}, .vel = {10.0F, 0.0F}, .life = 1.0F});
+        buf.emit(wope::fx::Particle{.pos = {2.0F, 0.0F}, .vel = {0.0F, 0.0F}, .life = 0.05F});
+        buf.emit(wope::fx::Particle{.pos = {3.0F, 0.0F}, .vel = {0.0F, 0.0F}, .life = 2.0F});
+        buf.emit(wope::fx::Particle{.pos = {4.0F, 0.0F}, .vel = {20.0F, 0.0F}, .life = 2.0F});
+        if (buf.size() != 3U || std::abs(buf.at_oldest(0U).pos.x - 2.0F) > 1.0e-4F ||
+            std::abs(buf.at_oldest(2U).pos.x - 4.0F) > 1.0e-4F) {
+            return 84;
+        }
+        buf.update(0.1F, 2.0F);
+        if (buf.size() != 2U || std::abs(buf.at_oldest(0U).pos.x - 3.0F) > 1.0e-4F ||
+            buf.at_oldest(1U).pos.x <= 4.0F || buf.at_oldest(1U).vel.x >= 20.0F) {
+            return 85;
+        }
+        buf.set_capacity(1U);
+        if (buf.size() != 1U || buf.at_oldest(0U).pos.x <= 4.0F) {
+            return 86;
+        }
+        buf.clear();
+        if (!buf.empty()) {
+            return 87;
+        }
+    }
+
     return 0;
 }

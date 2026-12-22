@@ -42,4 +42,15 @@ void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 roll
     draw_pixel_text(renderer, {pos.x + 4.0F, pos.y + 3.0F}, net_buf, accent, 1);
 }
 
+void draw_border_flash(Renderer& renderer, const RectF& rect, f32 thickness, Color color) {
+    if (thickness <= 0.0F || rect.w <= 0.0F || rect.h <= 0.0F) {
+        return;
+    }
+    const f32 t = std::min({thickness, rect.w * 0.5F, rect.h * 0.5F});
+    renderer.draw_rect_filled({rect.x, rect.y, rect.w, t}, color);
+    renderer.draw_rect_filled({rect.x, rect.y + rect.h - t, rect.w, t}, color);
+    renderer.draw_rect_filled({rect.x, rect.y, t, rect.h}, color);
+    renderer.draw_rect_filled({rect.x + rect.w - t, rect.y, t, rect.h}, color);
+}
+
 }  // namespace wope::ui

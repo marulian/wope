@@ -93,8 +93,16 @@ void Camera2DSystem::update(entt::registry& registry, f32 dt) {
         if (follow.shake_timer > 0.0F) {
             follow.shake_timer = std::max(0.0F, follow.shake_timer - dt);
             if (follow.shake_timer > 0.0F && follow.shake_intensity > 0.0F) {
-                shake_offset.x = std::sin(shake_phase_ * 1.7F) * follow.shake_intensity;
-                shake_offset.y = std::cos(shake_phase_ * 2.3F) * follow.shake_intensity;
+                const f32 decay = follow.shake_max_duration > 0.0F
+                                      ? std::clamp(follow.shake_timer / follow.shake_max_duration,
+                                                   0.0F, 1.0F)
+                                      : 1.0F;
+                const f32 amp = follow.shake_intensity * decay;
+                shake_offset.x = std::sin(shake_phase_ * 1.7F) * amp;
+                shake_offset.y = std::cos(shake_phase_ * 2.3F) * amp;
+            } else {
+                follow.shake_max_duration = 0.0F;
+                follow.shake_intensity = 0.0F;
             }
         }
 

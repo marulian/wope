@@ -16,14 +16,13 @@
 #include "wope/ecs/components/transform.hpp"
 #include "wope/platform/input.hpp"
 #include "wope/renderer/bitmap_font.hpp"
+#include "wope/renderer/effects.hpp"
 #include "wope/renderer/renderer.hpp"
 
 namespace f1_racer {
 
 namespace {
 
-constexpr wope::usize kMaxSkids = 4096U;
-constexpr wope::usize kMaxFxParticles = 320U;
 constexpr wope::usize kMaxFires = 12U;
 
 struct SurfaceParams {
@@ -66,29 +65,15 @@ struct SurfaceParams {
     return entt::null;
 }
 
-void push_particle(std::vector<SkidParticle>& buf, wope::usize cap, wope::Vec2 pos,
-                   wope::Color color, wope::f32 life, wope::u8 size,
-                   wope::Vec2 vel = {0.0F, 0.0F}) {
-    if (buf.size() >= cap) {
-        buf.erase(buf.begin());
-    }
-    buf.push_back(SkidParticle{
-        .pos = pos,
-        .vel = vel,
-        .color = color,
-        .life = life,
-        .size = size,
-    });
-}
-
 void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
               wope::u8 size) {
-    push_particle(state.skids, kMaxSkids, pos, color, life, size);
+    state.skids.emit(wope::fx::Particle{.pos = pos, .color = color, .life = life, .size = size});
 }
 
 void add_fx(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
             wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}) {
-    push_particle(state.fx_particles, kMaxFxParticles, pos, color, life, size, vel);
+    state.fx_particles.emit(
+        wope::fx::Particle{.pos = pos, .vel = vel, .color = color, .life = life, .size = size});
 }
 
 void spawn_fire_hazard(RaceStateComponent& state, wope::Vec2 pos, wope::f32 radius,
@@ -211,34 +196,6 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
             events.enqueue<SfxEvent>(ev);
         }
     }
-}
-
-void draw_filled_circle(wope::Renderer& renderer, wope::Vec2 center, wope::i32 radius,
-                        wope::Color color) {
-    if (radius <= 0) {
-        renderer.draw_point(center, color);
-        return;
-    }
-    const wope::i32 r2 = radius * radius;
-    const wope::f32 cx = std::round(center.x);
-    const wope::f32 cy = std::round(center.y);
-    for (wope::i32 dy = -radius; dy <= radius; ++dy) {
-        const wope::i32 rem = r2 - dy * dy;
-        if (rem < 0) {
-            continue;
-        }
-        const wope::i32 dx = static_cast<wope::i32>(std::sqrt(static_cast<double>(rem)));
-        renderer.draw_rect_filled(
-            {cx - static_cast<wope::f32>(dx), cy + static_cast<wope::f32>(dy),
-             static_cast<wope::f32>(dx * 2 + 1), 1.0F},
-            color);
-    }
-}
-
-[[nodiscard]] inline wope::u32 anim_tile_hash(wope::u32 x, wope::u32 y) noexcept {
-    wope::u32 h = x * 374761393U + y * 668265263U;
-    h = (h ^ (h >> 13U)) * 1274126177U;
-    return h ^ (h >> 16U);
 }
 
 [[nodiscard]] bool is_side_effects_suppressed(entt::registry& registry) {
@@ -1352,16 +1309,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
     state.visual_clock += dt;
 
     // Permanent tire marks remain on the road for the entire race; only transient FX decay.
-    for (auto it = state.fx_particles.begin(); it != state.fx_particles.end();) {
-        it->life -= dt;
-        if (it->life <= 0.0F) {
-            it = state.fx_particles.erase(it);
-        } else {
-            it->pos += it->vel * dt;
-            it->vel = it->vel * std::exp(-2.2F * dt);
-            ++it;
-        }
-    }
+    state.fx_particles.update(dt, 2.2F);
 
     auto view = registry.view<wope::components::TransformComponent,
                               wope::components::SpriteComponent, CarIdentityComponent,
@@ -1588,9 +1536,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                     const wope::f32 len = std::sqrt(std::max(d2, 0.01F));
                     const wope::Vec2 dir = away / len;
                     const wope::f32 spread = (visual_rng_.next_unit_f32() - 0.5F) * 0.9F;
-                    const wope::f32 ca = std::cos(spread);
-                    const wope::f32 sa = std::sin(spread);
-                    const wope::Vec2 launch_dir{dir.x * ca - dir.y * sa, dir.x * sa + dir.y * ca};
+                    const wope::Vec2 launch_dir = wope::rotate_vec2(dir, spread);
                     const wope::f32 spd = 62.0F + visual_rng_.next_unit_f32() * 30.0F;
                     bird.state = BirdState::Flying;
                     bird.vel = launch_dir * spd;
@@ -1658,15 +1604,13 @@ TrackOverlayRenderSystem::TrackOverlayRenderSystem(wope::Renderer& renderer,
       track_(track),
       state_entity_(state_entity) {}
 
-void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
+void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
+                                             const wope::components::WorldCanvasFrame& frame) {
     if (track_ == nullptr || state_entity_ == entt::null || !registry.valid(state_entity_)) {
         return;
     }
 
     const auto& state = registry.get<RaceStateComponent>(state_entity_);
-    const auto cam = wope::components::resolve_primary_camera(registry);
-    const auto frame =
-        wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
 
     // Animated world map tiles (swaying grass blades / flowers & shimmering harbor water).
     if (!track_->samples.empty()) {
@@ -1698,7 +1642,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
         for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
             for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
                 const wope::u32 h =
-                    anim_tile_hash(static_cast<wope::u32>(tx), static_cast<wope::u32>(ty));
+                    wope::hash_2d(static_cast<wope::u32>(tx), static_cast<wope::u32>(ty));
                 const wope::f32 wx = static_cast<wope::f32>(tx * kTile) + 8.0F;
                 const wope::f32 wy = static_cast<wope::f32>(ty * kTile) + 8.0F;
                 const TrackQueryResult q = track_->sample_at({wx, wy});
@@ -1759,16 +1703,9 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
     }
 
     // Permanent tire marks culled strictly to the visible world canvas.
-    constexpr wope::f32 kCw = static_cast<wope::f32>(kWorldCanvasWidth);
-    constexpr wope::f32 kCh = static_cast<wope::f32>(kWorldCanvasHeight);
-    for (const auto& s : state.skids) {
-        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
-        const wope::f32 sz = static_cast<wope::f32>(s.size);
-        if (cp.x + sz < 0.0F || cp.y + sz < 0.0F || cp.x > kCw || cp.y > kCh) {
-            continue;
-        }
-        renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
-    }
+    constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
+                                     static_cast<wope::f32>(kWorldCanvasHeight)};
+    state.skids.render(renderer_, frame.world_origin, kCanvasSize);
 
     // Destructible trackside props (intact sprites or scattered broken rubble) beneath cars.
     for (wope::usize pi = 0U; pi < track_->destructibles.size(); ++pi) {
@@ -1776,7 +1713,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
         const bool broken = (pi < state.destructibles_broken.size() &&
                              state.destructibles_broken[pi] != 0U);
         const wope::Vec2 cp = wope::components::snap_to_canvas_grid(prop.pos, frame.world_origin);
-        if (cp.x < -16.0F || cp.y < -16.0F || cp.x > kCw + 16.0F || cp.y > kCh + 16.0F) {
+        if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 16.0F)) {
             continue;
         }
         if (broken) {
@@ -1828,7 +1765,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
             continue;
         }
         const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
-        if (ground.x < -12.0F || ground.y < -12.0F || ground.x > kCw + 12.0F || ground.y > kCh + 12.0F) {
+        if (!wope::components::is_visible_on_canvas(ground, {0.0F, 0.0F}, kCanvasSize, 12.0F)) {
             continue;
         }
         wope::Color body{236U, 240U, 244U, 255U};
@@ -1855,8 +1792,8 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry) {
         const auto& tf = crater_view.get<wope::components::TransformComponent>(entity);
         const wope::Vec2 cp =
             wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
-        draw_filled_circle(renderer_, cp, 15, {38U, 34U, 32U, 255U});
-        draw_filled_circle(renderer_, cp, 10, {20U, 18U, 18U, 255U});
+        renderer_.draw_circle_filled(cp, 15, {38U, 34U, 32U, 255U});
+        renderer_.draw_circle_filled(cp, 10, {20U, 18U, 18U, 255U});
         renderer_.draw_rect_filled({cp.x - 7.0F, cp.y - 3.0F, 14.0F, 6.0F}, {54U, 48U, 46U, 255U});
         renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 5.0F, 3.0F, 2.0F}, {28U, 26U, 28U, 255U});
         renderer_.draw_rect_filled({cp.x + 3.0F, cp.y + 3.0F, 4.0F, 2.0F}, {32U, 28U, 28U, 255U});
@@ -1879,14 +1816,14 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
     const auto cam = wope::components::resolve_primary_camera(registry);
     const auto frame =
         wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
-    constexpr wope::f32 kCw = static_cast<wope::f32>(kWorldCanvasWidth);
-    constexpr wope::f32 kCh = static_cast<wope::f32>(kWorldCanvasHeight);
+    constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
+                                     static_cast<wope::f32>(kWorldCanvasHeight)};
 
     // Lingering burning fire hazards left behind by explosions.
     for (wope::usize fi = 0U; fi < state.fires.size(); ++fi) {
         const auto& fire = state.fires[fi];
         const wope::Vec2 cp = wope::components::snap_to_canvas_grid(fire.pos, frame.world_origin);
-        if (cp.x < -24.0F || cp.y < -24.0F || cp.x > kCw + 24.0F || cp.y > kCh + 24.0F) {
+        if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 24.0F)) {
             continue;
         }
         const wope::f32 fade = std::clamp(fire.life / 2.2F, 0.25F, 1.0F);
@@ -1894,28 +1831,21 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         const wope::f32 flick = std::sin(state.visual_clock * 16.0F + static_cast<wope::f32>(fi) * 2.1F);
         const wope::f32 flick2 = std::cos(state.visual_clock * 21.0F + static_cast<wope::f32>(fi) * 3.3F);
 
-        draw_filled_circle(renderer_, cp, base_r, {34U, 26U, 24U, 255U});
-        draw_filled_circle(renderer_, {cp.x, cp.y - 1.0F}, std::max(2, base_r - 2),
-                           {218U, 42U, 20U, 255U});
-        draw_filled_circle(renderer_, {cp.x + std::round(flick), cp.y - 2.0F},
-                           std::max(1, static_cast<wope::i32>(base_r * 0.65F)),
-                           {255U, 128U, 22U, 255U});
+        renderer_.draw_circle_filled(cp, base_r, {34U, 26U, 24U, 255U});
+        renderer_.draw_circle_filled({cp.x, cp.y - 1.0F}, std::max(2, base_r - 2),
+                                     {218U, 42U, 20U, 255U});
+        renderer_.draw_circle_filled({cp.x + std::round(flick), cp.y - 2.0F},
+                                     std::max(1, static_cast<wope::i32>(base_r * 0.65F)),
+                                     {255U, 128U, 22U, 255U});
         if (fade > 0.35F) {
-            draw_filled_circle(renderer_, {cp.x + std::round(flick2), cp.y - 3.0F},
-                               std::max(1, static_cast<wope::i32>(base_r * 0.38F)),
-                               {255U, 232U, 88U, 255U});
+            renderer_.draw_circle_filled({cp.x + std::round(flick2), cp.y - 3.0F},
+                                         std::max(1, static_cast<wope::i32>(base_r * 0.38F)),
+                                         {255U, 232U, 88U, 255U});
         }
     }
 
     // Transient dust, sparks, smoke, and explosion debris (viewport-culled).
-    for (const auto& s : state.fx_particles) {
-        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
-        const wope::f32 sz = static_cast<wope::f32>(s.size);
-        if (cp.x + sz < 0.0F || cp.y + sz < 0.0F || cp.x > kCw || cp.y > kCh) {
-            continue;
-        }
-        renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
-    }
+    state.fx_particles.render(renderer_, frame.world_origin, kCanvasSize);
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
     if (!track_->samples.empty()) {
@@ -1974,12 +1904,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                     const wope::Color ray_col =
                         rt < 0.5F ? wope::Color{255U, 252U, 216U, 255U}
                                   : wope::Color{255U, 196U, 64U, 255U};
-                    for (int ri = 0; ri < 12; ++ri) {
-                        const wope::f32 ang =
-                            static_cast<wope::f32>(ri) * (kTwoPi / 12.0F) + 0.17F;
-                        const wope::Vec2 dir{std::cos(ang), std::sin(ang)};
-                        renderer_.draw_line(cp + dir * r_in, cp + dir * r_out, ray_col);
-                    }
+                    wope::fx::draw_radial_burst(renderer_, cp, r_in, r_out, 12U, 0.17F, ray_col);
                 }
 
                 // 3) Massive multi-lobe billowing fireball.
@@ -1990,65 +1915,15 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                                    : std::max(0.0F, 1.0F - ((ft - 0.35F) / 0.65F) * 0.72F);
                     const wope::i32 main_r = std::max(2, static_cast<wope::i32>(26.0F * swell));
                     const wope::f32 lobe_spread = 7.0F + ease_out * 14.0F;
-                    const wope::f32 spin = t * 1.4F;
-                    const std::array<wope::f32, 6> lobe_angles = {
-                        0.0F, 1.05F, 2.09F, 3.14F, 4.19F, 5.24F};
-                    const std::array<wope::f32, 6> lobe_scales = {
-                        0.68F, 0.58F, 0.72F, 0.62F, 0.70F, 0.56F};
-
-                    // Dark smoke outer rim on late fireball.
-                    if (ft > 0.38F) {
-                        draw_filled_circle(renderer_, cp, main_r + 4, {46U, 42U, 44U, 255U});
-                        for (wope::usize li = 0U; li < lobe_angles.size(); ++li) {
-                            const wope::Vec2 off{
-                                std::cos(lobe_angles[li] + spin) * lobe_spread,
-                                std::sin(lobe_angles[li] + spin) * lobe_spread * 0.88F};
-                            const wope::i32 lr = std::max(
-                                2, static_cast<wope::i32>(static_cast<wope::f32>(main_r) *
-                                                          lobe_scales[li]) + 3);
-                            draw_filled_circle(renderer_, cp + off, lr, {46U, 42U, 44U, 255U});
-                        }
-                    }
-
-                    // Deep crimson outer blast lobes.
-                    draw_filled_circle(renderer_, cp, main_r, {212U, 38U, 20U, 255U});
-                    for (wope::usize li = 0U; li < lobe_angles.size(); ++li) {
-                        const wope::Vec2 off{
-                            std::cos(lobe_angles[li] + spin) * lobe_spread,
-                            std::sin(lobe_angles[li] + spin) * lobe_spread * 0.88F};
-                        const wope::i32 lr = std::max(
-                            2, static_cast<wope::i32>(static_cast<wope::f32>(main_r) *
-                                                      lobe_scales[li]));
-                        draw_filled_circle(renderer_, cp + off, lr, {212U, 38U, 20U, 255U});
-                    }
-
-                    // Blazing orange mid body.
-                    const wope::i32 orange_r = std::max(2, static_cast<wope::i32>(main_r * 0.78F));
-                    draw_filled_circle(renderer_, cp, orange_r, {255U, 122U, 22U, 255U});
-                    for (wope::usize li = 0U; li < lobe_angles.size(); ++li) {
-                        const wope::Vec2 off{
-                            std::cos(lobe_angles[li] + spin) * (lobe_spread * 0.82F),
-                            std::sin(lobe_angles[li] + spin) * (lobe_spread * 0.74F)};
-                        const wope::i32 lr = std::max(
-                            1, static_cast<wope::i32>(static_cast<wope::f32>(orange_r) *
-                                                      lobe_scales[li]));
-                        draw_filled_circle(renderer_, cp + off, lr, {255U, 122U, 22U, 255U});
-                    }
-
-                    // Hot yellow inner flame.
-                    if (ft < 0.78F) {
-                        const wope::i32 yellow_r =
-                            std::max(1, static_cast<wope::i32>(main_r * 0.56F));
-                        draw_filled_circle(renderer_, cp, yellow_r, {255U, 224U, 64U, 255U});
-                    }
-
-                    // Blinding white-hot flash core during initial detonation.
-                    if (t < 0.28F) {
-                        const wope::f32 wt = 1.0F - (t / 0.28F);
-                        const wope::i32 white_r =
-                            std::max(3, static_cast<wope::i32>(16.0F * wt + 4.0F));
-                        draw_filled_circle(renderer_, cp, white_r, {255U, 252U, 214U, 255U});
-                    }
+                    const wope::fx::FireballColors colors{
+                        .smoke_rim = {46U, 42U, 44U, 255U},
+                        .outer = {212U, 38U, 20U, 255U},
+                        .mid = {255U, 122U, 22U, 255U},
+                        .inner = {255U, 224U, 64U, 255U},
+                        .core = {255U, 252U, 214U, 255U},
+                    };
+                    wope::fx::draw_multi_lobe_fireball(renderer_, cp, main_r, lobe_spread,
+                                                       t * 1.4F, ft, colors);
                 }
 
                 // 4) Staggered secondary popping fuel-tank blasts around the wreck.
@@ -2071,12 +1946,12 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                     const wope::f32 env = std::sin(st * kPi);
                     const wope::Vec2 sc = cp + sb.offset;
                     const wope::i32 sr = std::max(2, static_cast<wope::i32>(sb.max_r * env));
-                    draw_filled_circle(renderer_, sc, sr, {226U, 46U, 20U, 255U});
-                    draw_filled_circle(renderer_, sc, std::max(1, sr - 2),
-                                       {255U, 138U, 24U, 255U});
+                    renderer_.draw_circle_filled(sc, sr, {226U, 46U, 20U, 255U});
+                    renderer_.draw_circle_filled(sc, std::max(1, sr - 2),
+                                                 {255U, 138U, 24U, 255U});
                     if (st < 0.55F) {
-                        draw_filled_circle(renderer_, sc, std::max(1, sr - 4),
-                                           {255U, 246U, 152U, 255U});
+                        renderer_.draw_circle_filled(sc, std::max(1, sr - 4),
+                                                     {255U, 246U, 152U, 255U});
                     }
                     renderer_.draw_circle_outline(
                         sc, static_cast<wope::i32>(sr + 3 + st * 8.0F),
@@ -2124,9 +1999,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             continue;
         }
         const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
-        if (ground.x < -24.0F || ground.y < -24.0F ||
-            ground.x > static_cast<wope::f32>(kWorldCanvasWidth) + 24.0F ||
-            ground.y > static_cast<wope::f32>(kWorldCanvasHeight) + 24.0F) {
+        if (!wope::components::is_visible_on_canvas(ground, {0.0F, 0.0F}, kCanvasSize, 24.0F)) {
             continue;
         }
         wope::Color body{236U, 240U, 244U, 255U};

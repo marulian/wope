@@ -214,14 +214,12 @@ protected:
 
         // Brief border flash when transitioning into ALERT!
         if (state.alert_flash_timer > 0.0F) {
-            renderer().draw_rect_outline(
-                wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
-                            static_cast<wope::f32>(metal_gear::kPlayfieldHeight)},
-                pal.alert_red);
-            renderer().draw_rect_outline(
-                wope::RectF{1.0F, 1.0F, static_cast<wope::f32>(metal_gear::kScreenWidth) - 2.0F,
-                            static_cast<wope::f32>(metal_gear::kPlayfieldHeight) - 2.0F},
-                pal.white);
+            const wope::f32 sw = static_cast<wope::f32>(metal_gear::kScreenWidth);
+            const wope::f32 ph = static_cast<wope::f32>(metal_gear::kPlayfieldHeight);
+            wope::ui::draw_border_flash(renderer(), wope::RectF{0.0F, 0.0F, sw, ph}, 1.0F,
+                                        pal.alert_red);
+            wope::ui::draw_border_flash(renderer(), wope::RectF{1.0F, 1.0F, sw - 2.0F, ph - 2.0F},
+                                        1.0F, pal.white);
         }
 
         if (state.status != metal_gear::StageStatus::Playing) {

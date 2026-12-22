@@ -44,6 +44,7 @@ struct CameraFollow2DComponent {
     f32 follow_smoothing{10.0F};
     f32 look_smoothing{8.0F};
     f32 shake_timer{0.0F};
+    f32 shake_max_duration{0.0F};
     f32 shake_intensity{0.0F};
     bool clamp_to_bounds{true};
     bool snap_next_frame{true};
@@ -65,6 +66,29 @@ struct WorldCanvasFrame {
     const f32 min_z = std::max(0.05F, cam.min_zoom);
     const f32 max_z = std::max(min_z, cam.max_zoom);
     return std::clamp(cam.zoom, min_z, max_z);
+}
+
+template <typename Registry>
+inline void trigger_camera_shake(Registry& registry, f32 duration, f32 intensity) {
+    if (duration <= 0.0F || intensity <= 0.0F) {
+        return;
+    }
+    auto view = registry.template view<CameraFollow2DComponent>();
+    for (auto entity : view) {
+        auto& follow = view.template get<CameraFollow2DComponent>(entity);
+        const f32 current_amp =
+            (follow.shake_timer > 0.0F && follow.shake_intensity > 0.0F)
+                ? follow.shake_intensity *
+                      (follow.shake_max_duration > 0.0F
+                           ? std::clamp(follow.shake_timer / follow.shake_max_duration, 0.0F, 1.0F)
+                           : 1.0F)
+                : 0.0F;
+        if (intensity >= current_amp) {
+            follow.shake_intensity = intensity;
+            follow.shake_timer = std::max(follow.shake_timer, duration);
+            follow.shake_max_duration = follow.shake_timer;
+        }
+    }
 }
 
 template <typename Registry>
@@ -119,6 +143,14 @@ template <typename Registry>
         std::round(world_pos.x) - world_origin.x,
         std::round(world_pos.y) - world_origin.y,
     };
+}
+
+/// Checks whether a canvas-space box intersects [0, canvas_size] expanded by margin.
+[[nodiscard]] constexpr bool is_visible_on_canvas(const Vec2& canvas_pos, const Vec2& size,
+                                                  const Vec2& canvas_size,
+                                                  f32 margin = 0.0F) noexcept {
+    return (canvas_pos.x + size.x >= -margin) && (canvas_pos.y + size.y >= -margin) &&
+           (canvas_pos.x <= canvas_size.x + margin) && (canvas_pos.y <= canvas_size.y + margin);
 }
 
 }  // namespace wope::components

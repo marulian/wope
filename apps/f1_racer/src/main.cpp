@@ -120,10 +120,16 @@ protected:
             wope::ecs::SystemPhase::Update, state_entity_, camera_entity_);
         world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
 
-        world.add_system<wope::systems::RenderSystem>(wope::ecs::SystemPhase::Render, renderer(),
-                                                      vp);
+        auto& render_sys = world.add_system<wope::systems::RenderSystem>(
+            wope::ecs::SystemPhase::Render, renderer(), vp);
         overlay_system_ = &world.add_system<f1_racer::TrackOverlayRenderSystem>(
             wope::ecs::SystemPhase::Render, renderer(), vp, &track_, state_entity_);
+        render_sys.set_overlay_after_layer(
+            -1, [this](entt::registry& reg, const wope::components::WorldCanvasFrame& frame) {
+                if (overlay_system_ != nullptr) {
+                    overlay_system_->render_ground(reg, frame);
+                }
+            });
 
         online_.set_callbacks(wope::net::OnlineCallbacks{
             .on_enter_lobby = [this](wope::u32 stage_id, wope::u32, bool is_rematch) {
@@ -204,9 +210,6 @@ protected:
     }
 
     void on_update(wope::f32 dt) override {
-        if (shake_timer_ > 0.0F) {
-            shake_timer_ = std::max(0.0F, shake_timer_ - dt);
-        }
         if (flash_timer_ > 0.0F) {
             flash_timer_ = std::max(0.0F, flash_timer_ - dt);
         }
@@ -452,23 +455,10 @@ protected:
                        static_cast<wope::f32>(f1_racer::kPlayfieldHeight)},
             cam.zoom);
 
-        // Pass 1: Draw track -> ground layer (grass, skids, props, craters, perched birds) -> cars -> overhead overlays.
+        // Pass 1: Render track (-100) -> ground overlay hook -> cars (0) -> overhead overlays.
         renderer().set_render_target(world_canvas_);
         renderer().clear(track_.palette.has_water_backdrop ? track_.palette.water_a
                                                            : track_.palette.turf_a);
-        if (track_tex_.valid()) {
-            const wope::Vec2 track_cp =
-                wope::components::snap_to_canvas_grid({0.0F, 0.0F}, frame.world_origin);
-            renderer().draw_texture(
-                track_tex_,
-                {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kTrackWidth),
-                 static_cast<wope::f32>(f1_racer::kTrackHeight)},
-                {track_cp.x, track_cp.y, static_cast<wope::f32>(f1_racer::kTrackWidth),
-                 static_cast<wope::f32>(f1_racer::kTrackHeight)});
-        }
-        if (overlay_system_ != nullptr) {
-            overlay_system_->render_ground(reg);
-        }
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
 
         // Pass 2: Render 320x20 F1 broadcast telemetry top bar.
@@ -484,44 +474,24 @@ protected:
              static_cast<wope::f32>(f1_racer::kHudHeight)},
             {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
              static_cast<wope::f32>(f1_racer::kHudHeight)});
-        wope::RectF world_src = frame.canvas_src;
-        if (shake_timer_ > 0.0F) {
-            const wope::f32 decay = std::clamp(shake_timer_ / 0.72F, 0.0F, 1.0F);
-            const wope::f32 amp = shake_intensity_ * decay;
-            const wope::f32 sx = std::round((shake_rng_.next_unit_f32() * 2.0F - 1.0F) * amp);
-            const wope::f32 sy = std::round((shake_rng_.next_unit_f32() * 2.0F - 1.0F) * amp);
-            const wope::f32 max_x = std::max(
-                0.0F, static_cast<wope::f32>(f1_racer::kWorldCanvasWidth) - world_src.w);
-            const wope::f32 max_y = std::max(
-                0.0F, static_cast<wope::f32>(f1_racer::kWorldCanvasHeight) - world_src.h);
-            world_src.x = std::clamp(world_src.x + sx, 0.0F, max_x);
-            world_src.y = std::clamp(world_src.y + sy, 0.0F, max_y);
-        }
         renderer().draw_texture(
-            world_canvas_, world_src,
+            world_canvas_, frame.canvas_src,
             {0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
              static_cast<wope::f32>(f1_racer::kScreenWidth),
              static_cast<wope::f32>(f1_racer::kPlayfieldHeight)});
 
         // Cutout-safe impact flash (brief warm-white pop + amber/red screen-edge blast border).
+        const wope::RectF playfield_rect{0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
+                                         static_cast<wope::f32>(f1_racer::kScreenWidth),
+                                         static_cast<wope::f32>(f1_racer::kPlayfieldHeight)};
         if (flash_timer_ > 0.095F) {
-            renderer().draw_rect_filled(
-                {0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
-                 static_cast<wope::f32>(f1_racer::kScreenWidth),
-                 static_cast<wope::f32>(f1_racer::kPlayfieldHeight)},
-                {255U, 248U, 212U, 255U});
+            renderer().draw_rect_filled(playfield_rect, {255U, 248U, 212U, 255U});
         } else if (flash_timer_ > 0.0F) {
             const wope::Color border_col = flash_timer_ > 0.05F
                                                ? wope::Color{255U, 152U, 36U, 255U}
                                                : wope::Color{220U, 42U, 22U, 255U};
             const wope::f32 thick = flash_timer_ > 0.05F ? 4.0F : 2.0F;
-            const wope::f32 py = static_cast<wope::f32>(f1_racer::kHudHeight);
-            const wope::f32 pw = static_cast<wope::f32>(f1_racer::kScreenWidth);
-            const wope::f32 ph = static_cast<wope::f32>(f1_racer::kPlayfieldHeight);
-            renderer().draw_rect_filled({0.0F, py, pw, thick}, border_col);
-            renderer().draw_rect_filled({0.0F, py + ph - thick, pw, thick}, border_col);
-            renderer().draw_rect_filled({0.0F, py, thick, ph}, border_col);
-            renderer().draw_rect_filled({pw - thick, py, thick, ph}, border_col);
+            wope::ui::draw_border_flash(renderer(), playfield_rect, thick, border_col);
         }
 
         // Live overlays during active race phases.
@@ -740,16 +710,19 @@ private:
                 if (event.has_pos) {
                     const auto cam =
                         wope::components::resolve_primary_camera(scene_.world().registry());
-                    const wope::f32 dist = wope::distance(event.world_pos, cam.position);
-                    atten = (dist <= 56.0F)
-                                ? 1.0F
-                                : std::clamp(1.0F - (dist - 56.0F) / 224.0F, 0.0F, 1.0F);
-                    audio_gain = std::clamp(1.0F - dist / 460.0F, 0.15F, 1.0F);
+                    const wope::Vec2 cam_center =
+                        cam.position +
+                        wope::Vec2{static_cast<wope::f32>(f1_racer::kScreenWidth) * 0.5F,
+                                   static_cast<wope::f32>(f1_racer::kPlayfieldHeight) * 0.5F};
+                    atten = wope::compute_distance_attenuation(event.world_pos, cam_center,
+                                                               56.0F, 280.0F, 0.0F);
+                    audio_gain = wope::compute_distance_attenuation(event.world_pos, cam_center,
+                                                                    0.0F, 460.0F, 0.15F);
                 }
 
                 if (atten > 0.05F) {
-                    shake_timer_ = std::max(shake_timer_, 0.72F * atten);
-                    shake_intensity_ = std::max(shake_intensity_, 6.5F * atten);
+                    wope::components::trigger_camera_shake(scene_.world().registry(),
+                                                           0.72F * atten, 6.5F * atten);
                 }
                 if (atten >= 0.75F) {
                     flash_timer_ = std::max(flash_timer_, 0.135F);
@@ -789,8 +762,12 @@ private:
                 if (event.has_pos) {
                     const auto cam =
                         wope::components::resolve_primary_camera(scene_.world().registry());
-                    const wope::f32 dist = wope::distance(event.world_pos, cam.position);
-                    gain = std::clamp(1.0F - dist / 280.0F, 0.0F, 1.0F);
+                    const wope::Vec2 cam_center =
+                        cam.position +
+                        wope::Vec2{static_cast<wope::f32>(f1_racer::kScreenWidth) * 0.5F,
+                                   static_cast<wope::f32>(f1_racer::kPlayfieldHeight) * 0.5F};
+                    gain = wope::compute_distance_attenuation(event.world_pos, cam_center,
+                                                              0.0F, 280.0F, 0.0F);
                 }
                 if (gain > 0.08F) {
                     audio_.play_tone({.freq_start_hz = 320.0F * event.pitch_hint,
@@ -860,8 +837,6 @@ private:
         state.show_debug = prev_state.show_debug;
         state.muted = prev_state.muted;
         engine_sfx_timer_ = 0.0F;
-        shake_timer_ = 0.0F;
-        shake_intensity_ = 0.0F;
         flash_timer_ = 0.0F;
         state.destructibles_broken.assign(track_.destructibles.size(), 0U);
         if (visual_system_ != nullptr) {
@@ -883,7 +858,7 @@ private:
                          static_cast<wope::f32>(f1_racer::kTrackHeight)},
                 .origin = {0.0F, 0.0F},
                 .sort_layer = -100,
-                .visible = false,
+                .visible = true,
             });
 
         // Spawn 6 cars on the staggered 2x3 starting grid in canonical car_index order.
@@ -968,6 +943,9 @@ private:
             follow.target = player_entity_;
             follow.snap_next_frame = true;
             follow.target_look_offset = {0.0F, 0.0F};
+            follow.shake_timer = 0.0F;
+            follow.shake_max_duration = 0.0F;
+            follow.shake_intensity = 0.0F;
             wope::systems::Camera2DSystem cam_once{};
             cam_once.update(reg, 0.0F);
         }
@@ -1488,10 +1466,7 @@ private:
     wope::net::OnlineController online_;
     wope::u32 sp_tick_{0U};
     wope::f32 engine_sfx_timer_{0.0F};
-    wope::f32 shake_timer_{0.0F};
-    wope::f32 shake_intensity_{0.0F};
     wope::f32 flash_timer_{0.0F};
-    wope::DeterministicRng shake_rng_{0xB1A57E01ULL};
 };
 
 int main() {
