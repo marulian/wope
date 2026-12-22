@@ -115,6 +115,7 @@ struct RaceStateComponent {
     std::array<wope::u32, kCarCount> standings{{0U, 1U, 2U, 3U, 4U, 5U}};
     std::vector<LapLogEntry> lap_log{};
     std::vector<SkidParticle> skids{};
+    std::vector<SkidParticle> fx_particles{};
     wope::DeterministicRng rng{0xF1C4002026ULL};
 };
 
@@ -132,6 +133,8 @@ struct RaceFinishedEvent {
 struct SfxEvent {
     SfxId id{SfxId::MenuTick};
     wope::f32 pitch_hint{1.0F};
+    bool has_pos{false};
+    wope::Vec2 world_pos{0.0F, 0.0F};
 };
 
 }  // namespace f1_racer

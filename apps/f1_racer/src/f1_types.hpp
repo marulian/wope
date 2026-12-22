@@ -40,6 +40,7 @@ inline constexpr wope::u32 kPlayerStartSlot = 3U;
 
 inline constexpr wope::f32 kPi = 3.14159265F;
 inline constexpr wope::f32 kTwoPi = 6.28318530F;
+inline constexpr wope::f32 kExplosionDuration = 1.45F;
 
 enum class CircuitId : wope::u8 {
     Monza = 0,
