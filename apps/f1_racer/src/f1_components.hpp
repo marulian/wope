@@ -41,6 +41,10 @@ struct CarPhysicsComponent {
     wope::f32 hit_cooldown{0.0F};
     wope::f32 kerb_sfx_cooldown{0.0F};
     wope::f32 ers_sfx_cooldown{0.0F};
+    wope::f32 max_health{100.0F};
+    wope::f32 health{100.0F};
+    bool destroyed{false};
+    wope::f32 explosion_timer{0.0F};
 };
 
 struct AIControllerComponent {
@@ -74,6 +78,7 @@ struct RacerTimingComponent {
 
 struct SkidParticle {
     wope::Vec2 pos{0.0F, 0.0F};
+    wope::Vec2 vel{0.0F, 0.0F};
     wope::Color color{};
     wope::f32 life{0.0F};
     wope::u8 size{1U};
@@ -85,6 +90,7 @@ struct RaceStateComponent {
     ResultsTab results_tab{ResultsTab::Leaderboard};
     wope::u32 total_laps{kTotalLaps};
     wope::f32 race_clock{0.0F};
+    wope::f32 visual_clock{0.0F};
     wope::f32 countdown_timer{0.0F};
     wope::u32 lights_lit{0U};
     wope::f32 checkered_timer{0.0F};
