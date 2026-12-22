@@ -227,12 +227,12 @@ void F1Simulation::advance_tick_with_context(const wope::net::TickContext& ctx,
                 if (id.is_player && (timing.finished || ph.destroyed)) {
                     state.phase = RacePhase::CheckeredFlag;
                     state.checkered_timer =
-                        ph.destroyed ? 2.1F : static_cast<wope::f32>(kSpCheckeredTicks) * kFixedDt;
+                        ph.destroyed ? 2.8F : static_cast<wope::f32>(kSpCheckeredTicks) * kFixedDt;
                     registry_.get<AIControllerComponent>(e).autopilot_enabled = !ph.destroyed;
                     if (ph.destroyed && !is_resim) {
                         state.player_banner_text = "ENGINE BLOWN! DNF";
                         state.player_banner_color = {244U, 72U, 58U, 255U};
-                        state.player_banner_timer = 2.4F;
+                        state.player_banner_timer = 2.8F;
                     }
                     break;
                 }
