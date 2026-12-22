@@ -1027,7 +1027,7 @@ int test_damage_smoke_and_explosion() {
         return 112;
     }
     const auto& timing = reg.get<f1_racer::RacerTimingComponent>(car);
-    if (!timing.dnf || !timing.finished) {
+    if (!timing.dnf || timing.finished) {
         return 113;
     }
 
@@ -1036,6 +1036,96 @@ int test_damage_smoke_and_explosion() {
     visual_sys.update(reg, 1.0F / 60.0F);
     if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.empty()) {
         return 114;
+    }
+
+    // Verify DNF car sorts behind both finished and still-racing cars (never P1).
+    const auto active_car = world.create_entity();
+    reg.emplace<f1_racer::CarIdentityComponent>(
+        active_car, f1_racer::CarIdentityComponent{.car_index = 1U, .livery_index = 1U});
+    reg.emplace<f1_racer::RacerTimingComponent>(
+        active_car, f1_racer::RacerTimingComponent{.race_progress = 10.0F});
+    const auto fin_car = world.create_entity();
+    reg.emplace<f1_racer::CarIdentityComponent>(
+        fin_car, f1_racer::CarIdentityComponent{.car_index = 2U, .livery_index = 2U});
+    reg.emplace<f1_racer::RacerTimingComponent>(
+        fin_car, f1_racer::RacerTimingComponent{.finish_time = 40.0F, .finished = true});
+
+    auto& race_state = reg.get<f1_racer::RaceStateComponent>(state_e);
+    f1_racer::sort_race_standings(reg, race_state);
+    if (race_state.standings[0] != 2U || race_state.standings[1] != 1U ||
+        race_state.standings[2] != 0U || timing.position != 3U) {
+        return 115;
+    }
+
+    // RaceTimingSystem must not advance lap/total race time on a DNF car.
+    const wope::f32 dnf_lap_time = timing.current_lap_time;
+    const wope::f32 dnf_total_time = timing.total_race_time;
+    f1_racer::RaceTimingSystem timing_sys{&track, events, state_e};
+    timing_sys.update(reg, 0.5F);
+    if (timing.current_lap_time != dnf_lap_time || timing.total_race_time != dnf_total_time) {
+        return 116;
+    }
+
+    // Verify save_state / load_state roundtrips damage/wreck fields and MP sets wreck banner.
+    wope::ecs::World mp_world{};
+    wope::EventBus mp_events{};
+    auto& mp_reg = mp_world.registry();
+    const auto mp_state_e = mp_world.create_entity();
+    auto& mp_state = mp_reg.emplace<f1_racer::RaceStateComponent>(mp_state_e);
+    mp_state.circuit_id = f1_racer::CircuitId::Monza;
+    mp_state.phase = f1_racer::RacePhase::Racing;
+    mp_state.is_multiplayer = true;
+    mp_state.human_count = 2U;
+    mp_state.local_car_index = 0U;
+    std::array<entt::entity, f1_racer::kCarCount> mp_cars{};
+    spawn_mp_cars(mp_world, track, mp_state, 2U, 0U, mp_cars);
+
+    f1_racer::F1Simulation sim{mp_reg, mp_events};
+    sim.reset(
+        f1_racer::F1SimConfig{
+            .circuit_id = f1_racer::CircuitId::Monza,
+            .match_seed = 0xCAFEBABE00ULL,
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .total_laps = f1_racer::kTotalLaps,
+        },
+        &track, mp_state_e, mp_cars);
+
+    auto& p0 = mp_reg.get<f1_racer::CarPhysicsComponent>(mp_cars[0]);
+    p0.health = 18.5F;
+    p0.hit_cooldown = 0.17F;
+    p0.destroyed = true;
+    p0.explosion_timer = 0.62F;
+    mp_reg.get<f1_racer::RacerTimingComponent>(mp_cars[0]).dnf = true;
+
+    std::vector<wope::u8> snap{};
+    wope::net::ByteWriter writer{snap};
+    sim.save_state(writer);
+    const wope::u64 expected_hash = wope::net::compute_simulation_hash(sim);
+
+    p0.health = 100.0F;
+    p0.hit_cooldown = 0.0F;
+    p0.destroyed = false;
+    p0.explosion_timer = 0.0F;
+    mp_reg.get<f1_racer::RacerTimingComponent>(mp_cars[0]).dnf = false;
+
+    wope::net::ByteReader reader{snap};
+    if (!sim.load_state(reader)) {
+        return 117;
+    }
+    if (p0.health != 18.5F || p0.hit_cooldown != 0.17F || !p0.destroyed ||
+        p0.explosion_timer != 0.62F ||
+        !mp_reg.get<f1_racer::RacerTimingComponent>(mp_cars[0]).dnf ||
+        mp_reg.get<f1_racer::RacerTimingComponent>(mp_cars[0]).finished ||
+        wope::net::compute_simulation_hash(sim) != expected_hash) {
+        return 118;
+    }
+
+    const std::array<wope::PlayerInputFrame, 2> empty_inputs{};
+    sim.advance_tick_with_context(wope::net::TickContext{.tick = 0U}, empty_inputs);
+    if (mp_state.player_banner_text != "ENGINE BLOWN! DNF" || mp_state.player_banner_timer <= 0.0F) {
+        return 119;
     }
     return 0;
 }

@@ -34,6 +34,7 @@ void F1Simulation::reset(const F1SimConfig& cfg, const TrackData* track, entt::e
     highest_tick_ = 0U;
     logged_laps_.fill(0U);
     logged_final_ = false;
+    wreck_banner_shown_ = false;
     go_flash_timer_ = 0.0F;
 }
 
@@ -178,6 +179,16 @@ void F1Simulation::advance_tick_with_context(const wope::net::TickContext& ctx,
                 ++humans_total;
                 if (t.finished || ph.destroyed) {
                     ++humans_done;
+                }
+            }
+            if (i == state.local_car_index && !is_resim) {
+                if (ph.destroyed && !wreck_banner_shown_) {
+                    wreck_banner_shown_ = true;
+                    state.player_banner_text = "ENGINE BLOWN! DNF";
+                    state.player_banner_color = {244U, 72U, 58U, 255U};
+                    state.player_banner_timer = 2.4F;
+                } else if (!ph.destroyed) {
+                    wreck_banner_shown_ = false;
                 }
             }
         }

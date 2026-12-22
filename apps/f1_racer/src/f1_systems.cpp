@@ -90,7 +90,7 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
         phys.ers_active = false;
         if (auto* timing = registry.try_get<RacerTimingComponent>(entity)) {
             timing->dnf = true;
-            timing->finished = true;
+            timing->finished = false;
         }
         if (!suppress_sfx) {
             events.enqueue<SfxEvent>(SfxEvent{.id = SfxId::Explosion, .pitch_hint = 1.0F});
@@ -301,9 +301,10 @@ void log_final_leaderboard(const entt::registry& registry, const RaceStateCompon
         const std::string total_str =
             timing.finished ? format_lap_time(timing.finish_time) : (timing.dnf ? "DNF" : "RACING");
         const std::string gap_str =
-            (slot == 0U || !timing.finished)
-                ? std::string("LEADER")
-                : format_gap_time(std::max(0.0F, timing.finish_time - leader_time));
+            timing.finished
+                ? (slot == 0U ? std::string("LEADER")
+                              : format_gap_time(std::max(0.0F, timing.finish_time - leader_time)))
+                : (timing.dnf ? std::string("DNF") : std::string("RACING"));
         const std::string best_str = format_lap_time(timing.best_lap_time);
 
         std::string laps_str{};
@@ -352,7 +353,8 @@ void finish_remaining_ai_racers(entt::registry& registry, const TrackData& track
         bool all_done = true;
         auto view = registry.view<RacerTimingComponent>();
         for (auto entity : view) {
-            if (!view.get<RacerTimingComponent>(entity).finished) {
+            const auto& t = view.get<RacerTimingComponent>(entity);
+            if (!t.finished && !t.dnf) {
                 all_done = false;
                 break;
             }
@@ -986,7 +988,7 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& id = registry.get<CarIdentityComponent>(entity);
         auto& timing = registry.get<RacerTimingComponent>(entity);
 
-        if (timing.finished) {
+        if (timing.finished || timing.dnf) {
             continue;
         }
 
