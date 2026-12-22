@@ -13,6 +13,7 @@ add_library(wope_engine STATIC
     src/platform/window.cpp
     src/platform/input.cpp
     src/renderer/bitmap_font.cpp
+    src/renderer/effects.cpp
     src/renderer/renderer.cpp
     src/renderer/ui.cpp
     src/audio/audio_device.cpp

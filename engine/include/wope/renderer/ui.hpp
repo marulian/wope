@@ -28,4 +28,6 @@ void draw_progress_bar(Renderer& renderer, const RectF& rect, f32 ratio, Color f
 void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 rollbacks, u32 desyncs,
                               Color ok_color, Color warn_color, Color bg_color);
 
+void draw_border_flash(Renderer& renderer, const RectF& rect, f32 thickness, Color color);
+
 }  // namespace wope::ui

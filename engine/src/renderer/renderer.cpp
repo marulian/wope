@@ -369,6 +369,46 @@ void Renderer::draw_circle_outline(Vec2 center, i32 radius, Color color) {
     SDL_RenderPoints(impl_->renderer, pts.data(), static_cast<int>(pts.size()));
 }
 
+void Renderer::draw_circle_filled(Vec2 center, i32 radius, Color color) {
+    if (impl_ == nullptr || impl_->renderer == nullptr || radius < 0) {
+        return;
+    }
+
+    const i32 cx = static_cast<i32>(std::lround(center.x));
+    const i32 cy = static_cast<i32>(std::lround(center.y));
+
+    if (radius == 0) {
+        draw_point(Vec2{static_cast<f32>(cx), static_cast<f32>(cy)}, color);
+        return;
+    }
+
+    const i32 r2 = radius * radius;
+    std::vector<SDL_FRect> spans{};
+    spans.reserve(static_cast<usize>(radius * 2 + 1));
+
+    for (i32 dy = -radius; dy <= radius; ++dy) {
+        const i32 rem = r2 - dy * dy;
+        if (rem < 0) {
+            continue;
+        }
+        const i32 dx = static_cast<i32>(std::sqrt(static_cast<double>(rem)));
+        spans.push_back(SDL_FRect{
+            static_cast<f32>(cx - dx),
+            static_cast<f32>(cy + dy),
+            static_cast<f32>(dx * 2 + 1),
+            1.0F,
+        });
+    }
+
+    if (spans.empty()) {
+        return;
+    }
+
+    SDL_SetRenderDrawBlendMode(impl_->renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(impl_->renderer, color.r, color.g, color.b, color.a);
+    SDL_RenderFillRects(impl_->renderer, spans.data(), static_cast<int>(spans.size()));
+}
+
 void Renderer::draw_dithered_triangle(Vec2 p0, Vec2 p1, Vec2 p2, Color color, u8 dither_step) {
     if (impl_ == nullptr || impl_->renderer == nullptr) {
         return;

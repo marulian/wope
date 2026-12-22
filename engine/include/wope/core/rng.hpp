@@ -59,4 +59,11 @@ private:
     u64 inc_{1ULL};
 };
 
+/// Deterministic 2D integer hash suitable for procedural tile variation and animation phasing.
+[[nodiscard]] constexpr u32 hash_2d(u32 x, u32 y, u32 seed = 0U) noexcept {
+    u32 h = x * 374761393U + y * 668265263U + seed * 1442695041U;
+    h = (h ^ (h >> 13U)) * 1274126177U;
+    return h ^ (h >> 16U);
+}
+
 }  // namespace wope

@@ -4,6 +4,7 @@
 
 #include "f1_components.hpp"
 #include "f1_tracks.hpp"
+#include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/system.hpp"
 #include "wope/platform/input_frame.hpp"
 
@@ -99,7 +100,7 @@ public:
                              const TrackData* track, entt::entity state_entity);
 
     void set_track(const TrackData* track) noexcept { track_ = track; }
-    void render_ground(entt::registry& registry);
+    void render_ground(entt::registry& registry, const wope::components::WorldCanvasFrame& frame);
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:

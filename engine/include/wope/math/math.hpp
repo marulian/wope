@@ -84,6 +84,18 @@ constexpr Vec2& operator-=(Vec2& a, Vec2 b) noexcept {
     return a;
 }
 
+constexpr Vec2& operator*=(Vec2& v, f32 s) noexcept {
+    v.x *= s;
+    v.y *= s;
+    return v;
+}
+
+constexpr Vec2& operator/=(Vec2& v, f32 s) noexcept {
+    v.x /= s;
+    v.y /= s;
+    return v;
+}
+
 [[nodiscard]] constexpr bool operator==(Vec2 a, Vec2 b) noexcept {
     return a.x == b.x && a.y == b.y;
 }
@@ -123,6 +135,32 @@ constexpr Vec2& operator-=(Vec2& a, Vec2 b) noexcept {
 
 [[nodiscard]] inline Vec2 angle_to_vec2(f32 radians) noexcept {
     return Vec2{std::cos(radians), std::sin(radians)};
+}
+
+[[nodiscard]] inline Vec2 rotate_vec2(Vec2 v, f32 radians) noexcept {
+    const f32 c = std::cos(radians);
+    const f32 s = std::sin(radians);
+    return Vec2{v.x * c - v.y * s, v.x * s + v.y * c};
+}
+
+/// Linear distance attenuation returning 1.0 within inner_radius and fading to min_gain at outer_radius.
+[[nodiscard]] inline f32 compute_distance_attenuation(Vec2 world_pos, Vec2 listener_pos,
+                                                      f32 inner_radius, f32 outer_radius,
+                                                      f32 min_gain = 0.0F) noexcept {
+    const f32 safe_inner = inner_radius > 0.0F ? inner_radius : 0.0F;
+    const f32 span = outer_radius - safe_inner;
+    const f32 dist = distance(world_pos, listener_pos);
+    if (dist <= safe_inner) {
+        return 1.0F;
+    }
+    if (span <= 1.0e-5F) {
+        return min_gain;
+    }
+    const f32 t = 1.0F - (dist - safe_inner) / span;
+    if (t <= min_gain) {
+        return min_gain;
+    }
+    return t >= 1.0F ? 1.0F : t;
 }
 
 inline constexpr f32 kPi = 3.14159265F;
