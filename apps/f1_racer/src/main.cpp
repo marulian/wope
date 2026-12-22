@@ -265,6 +265,8 @@ protected:
                         online_.select_stage(static_cast<wope::u32>(f1_racer::CircuitId::Monaco));
                     } else if (input().is_key_pressed(wope::KeyCode::Num3)) {
                         online_.select_stage(static_cast<wope::u32>(f1_racer::CircuitId::Suzuka));
+                    } else if (input().is_key_pressed(wope::KeyCode::Num4)) {
+                        online_.select_stage(static_cast<wope::u32>(f1_racer::CircuitId::Arctic));
                     } else if (input().is_key_pressed(wope::KeyCode::Left) ||
                                input().is_key_pressed(wope::KeyCode::A)) {
                         const wope::u32 next_id =
@@ -295,7 +297,7 @@ protected:
             return;
         }
 
-        // Quick circuit selection keys 1/2/3 (single-player only).
+        // Quick circuit selection keys 1/2/3/4 (single-player only).
         if (!state.is_multiplayer) {
             if (input().is_key_pressed(wope::KeyCode::Num1)) {
                 load_circuit(f1_racer::CircuitId::Monza,
@@ -317,6 +319,15 @@ protected:
             }
             if (input().is_key_pressed(wope::KeyCode::Num3)) {
                 load_circuit(f1_racer::CircuitId::Suzuka,
+                             state.phase == f1_racer::RacePhase::CircuitSelect
+                                 ? f1_racer::RacePhase::CircuitSelect
+                                 : f1_racer::RacePhase::GridCountdown);
+                events().enqueue<f1_racer::SfxEvent>(
+                    f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+                return;
+            }
+            if (input().is_key_pressed(wope::KeyCode::Num4)) {
+                load_circuit(f1_racer::CircuitId::Arctic,
                              state.phase == f1_racer::RacePhase::CircuitSelect
                                  ? f1_racer::RacePhase::CircuitSelect
                                  : f1_racer::RacePhase::GridCountdown);
@@ -1142,15 +1153,19 @@ private:
         renderer().draw_rect_filled({35.0F, 49.0F, 250.0F, 20.0F}, kF1Red);
         draw_centered_text(renderer(), 160.0F, 54.0F, "WOPE F1 GRAND PRIX", kTextWhite, 2);
 
-        const std::array<const char*, 3> names = {"MONZA", "MONACO", "SUZUKA"};
-        for (wope::u32 i = 0U; i < 3U; ++i) {
+        const std::array<const char*, 4> names = {"MONZA", "MONACO", "SUZUKA", "ARCTIC"};
+        const std::array<const char*, 4> tags = {"FAST", "STREET", "TECH", "ICE"};
+        for (wope::u32 i = 0U; i < 4U; ++i) {
             const bool sel = (static_cast<wope::u32>(state.circuit_id) == i);
-            const wope::f32 cx = 48.0F + static_cast<wope::f32>(i) * 76.0F;
-            draw_panel(renderer(), {cx, 80.0F, 68.0F, 24.0F}, sel ? kPanelAlt : kBgDark,
+            const wope::f32 cx = 43.0F + static_cast<wope::f32>(i) * 60.0F;
+            draw_panel(renderer(), {cx, 80.0F, 54.0F, 24.0F}, sel ? kPanelAlt : kBgDark,
                        sel ? kGold : kPanelBorder);
             char label[16]{};
             std::snprintf(label, sizeof(label), "%u %s", i + 1U, names[i]);
-            draw_centered_text(renderer(), cx + 34.0F, 89.0F, label, sel ? kGold : kTextMuted, 1);
+            draw_centered_text(renderer(), cx + 27.0F, 85.0F, label, sel ? kGold : kTextMuted, 1);
+            const wope::Color tag_col = (i == 3U) ? wope::Color{118U, 224U, 255U, 255U}
+                                                  : (sel ? kCyan : kTextMuted);
+            draw_centered_text(renderer(), cx + 27.0F, 94.0F, tags[i], tag_col, 1);
         }
 
         draw_centered_text(renderer(), 160.0F, 114.0F, track_.name, kTextWhite, 1);
@@ -1166,7 +1181,7 @@ private:
         draw_panel(renderer(), {96.0F, 88.0F, 128.0F, 60.0F}, kPanelBg, kGold);
         draw_centered_text(renderer(), 160.0F, 98.0F, "PAUSED", kGold, 2);
         draw_centered_text(renderer(), 160.0F, 118.0F, "P / ENTER: RESUME", kTextWhite, 1);
-        draw_centered_text(renderer(), 160.0F, 130.0F, "R: RESTART   1-3: TRACK", kTextMuted, 1);
+        draw_centered_text(renderer(), 160.0F, 130.0F, "R: RESTART   1-4: TRACK", kTextMuted, 1);
     }
 
     void render_net_telemetry(const f1_racer::RaceStateComponent& state) {
@@ -1262,7 +1277,7 @@ private:
             wope::draw_pixel_text(renderer(), {242.0F, ry + 4.0F}, ready_lbl, ready_col, 1);
         }
 
-        const char* hint = is_host ? "1-3: TRACK   SPACE: READY   ENTER: START"
+        const char* hint = is_host ? "1-4: TRACK   SPACE: READY   ENTER: START"
                                    : "SPACE: READY   ESC: LEAVE";
         draw_centered_text(renderer(), 160.0F, 190.0F, hint, kGold, 1);
         (void)state;
@@ -1437,7 +1452,7 @@ private:
                                  ? (online_.is_host()
                                         ? "TAB: LAP LOG   ENTER: REMATCH   R: LEAVE"
                                         : "TAB: LAP LOG   ENTER/R: LEAVE ROOM")
-                                 : "TAB: LAP LOG   ENTER: NEXT GP   R: RETRY   1-3: TRACK";
+                                 : "TAB: LAP LOG   ENTER: NEXT GP   R: RETRY   1-4: TRACK";
         draw_centered_text(renderer(), 160.0F, 210.0F, footer, kGold, 1);
     }
 

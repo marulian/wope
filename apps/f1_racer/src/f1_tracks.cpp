@@ -143,7 +143,7 @@ void bake_track_grid(TrackData& track) {
         const bool outside_turn = (signed_off * smp.curvature) < 0.0F;
 
         if (abs_off <= track.road_half_width) {
-            cell.surface = SurfaceType::Asphalt;
+            cell.surface = track.palette.is_ice_track ? SurfaceType::Ice : SurfaceType::Asphalt;
         } else if (abs_off <= track.road_half_width + track.kerb_width && abs_curv > 0.0045F) {
             cell.surface = SurfaceType::Kerb;
         } else if (abs_off < track.corridor_half_width) {
@@ -277,6 +277,100 @@ void build_destructible_props(TrackData& track) {
             .radius = radius,
             .kind = kind,
         });
+    }
+}
+
+void build_goal_spectators(TrackData& track) {
+    track.goal_spectators.clear();
+    track.goal_fences.clear();
+    if (track.samples.empty() || track.total_length <= 160.0F) {
+        return;
+    }
+
+    wope::DeterministicRng rng{0x59EC7A70ULL + static_cast<wope::u64>(track.id) * 733ULL};
+
+    const std::array<wope::Color, 6> summer_shirts = {{
+        {220U, 42U, 46U, 255U},
+        {42U, 118U, 224U, 255U},
+        {246U, 198U, 46U, 255U},
+        {46U, 176U, 92U, 255U},
+        {242U, 126U, 36U, 255U},
+        {236U, 240U, 246U, 255U},
+    }};
+    const std::array<wope::Color, 6> winter_parkas = {{
+        {34U, 96U, 184U, 255U},
+        {194U, 42U, 54U, 255U},
+        {46U, 134U, 128U, 255U},
+        {222U, 126U, 42U, 255U},
+        {102U, 72U, 152U, 255U},
+        {228U, 236U, 244U, 255U},
+    }};
+    const std::array<wope::Color, 4> skin_tones = {{
+        {238U, 196U, 158U, 255U},
+        {214U, 166U, 126U, 255U},
+        {168U, 116U, 78U, 255U},
+        {244U, 212U, 182U, 255U},
+    }};
+    const std::array<wope::Color, 6> accents = {{
+        {250U, 206U, 52U, 255U},
+        {232U, 52U, 56U, 255U},
+        {54U, 206U, 240U, 255U},
+        {242U, 246U, 250U, 255U},
+        {56U, 58U, 66U, 255U},
+        {68U, 216U, 118U, 255U},
+    }};
+
+    const bool is_winter = track.palette.is_ice_track;
+    const auto& outfits = is_winter ? winter_parkas : summer_shirts;
+    const wope::f32 max_x = static_cast<wope::f32>(kTrackWidth) - 16.0F;
+    const wope::f32 max_y = static_cast<wope::f32>(kTrackHeight) - 16.0F;
+
+    constexpr wope::f32 kFenceStart = -78.0F;
+    constexpr wope::f32 kFenceEnd = 58.0F;
+    constexpr wope::f32 kFenceStep = 17.0F;
+    constexpr wope::u32 kFenceCount = 8U;
+
+    const std::array<wope::f32, 2> sides = {-1.0F, 1.0F};
+    for (wope::f32 side : sides) {
+        const wope::f32 fence_off = side * (track.corridor_half_width + 8.5F);
+        for (wope::u32 fi = 0U; fi < kFenceCount; ++fi) {
+            const wope::f32 s0 = kFenceStart + static_cast<wope::f32>(fi) * kFenceStep;
+            const wope::f32 s1 = std::min(kFenceEnd, s0 + kFenceStep);
+            const SplineSample a = track.sample_at_distance(s0);
+            const SplineSample b = track.sample_at_distance(s1);
+            const wope::Vec2 p0 = a.pos + a.normal * fence_off;
+            const wope::Vec2 p1 = b.pos + b.normal * fence_off;
+            if (p0.x < 16.0F || p0.x > max_x || p0.y < 16.0F || p0.y > max_y ||
+                p1.x < 16.0F || p1.x > max_x || p1.y < 16.0F || p1.y > max_y) {
+                continue;
+            }
+            track.goal_fences.push_back(GoalFenceSegment{
+                .start = p0,
+                .end = p1,
+                .side = side,
+            });
+        }
+
+        wope::u32 idx = 0U;
+        for (wope::f32 along = -74.0F; along <= 54.0F; along += 8.5F, ++idx) {
+            const wope::f32 jitter_s = (rng.next_unit_f32() - 0.5F) * 2.2F;
+            const wope::f32 dist = track.corridor_half_width + 12.5F + rng.next_unit_f32() * 2.5F;
+            const SplineSample smp = track.sample_at_distance(along + jitter_s);
+            const wope::Vec2 pos = smp.pos + smp.normal * (side * dist);
+            if (pos.x < 16.0F || pos.x > max_x || pos.y < 16.0F || pos.y > max_y) {
+                continue;
+            }
+            track.goal_spectators.push_back(GoalSpectator{
+                .pos = pos,
+                .side = side,
+                .shirt_color = outfits[rng.next_range(static_cast<wope::u32>(outfits.size()))],
+                .head_color = skin_tones[rng.next_range(static_cast<wope::u32>(skin_tones.size()))],
+                .accent_color = accents[rng.next_range(static_cast<wope::u32>(accents.size()))],
+                .phase = rng.next_unit_f32() * kTwoPi,
+                .has_flag = (idx % 5U == 0U),
+                .winter_gear = static_cast<wope::u8>(is_winter ? 1U : 0U),
+            });
+        }
     }
 }
 
@@ -440,9 +534,6 @@ TrackData build_track(CircuitId id) {
             break;
 
         case CircuitId::Suzuka:
-        case CircuitId::Count:
-        default:
-            track.id = CircuitId::Suzuka;
             track.name = "SUZUKA TECHNICAL";
             track.short_name = "SUZUKA";
             track.subtitle = "FLOWING ESSES AND SPOON CURVE";
@@ -466,6 +557,7 @@ TrackData build_track(CircuitId id) {
                 .water_a = {24U, 108U, 144U, 255U},
                 .water_b = {34U, 128U, 166U, 255U},
                 .has_water_backdrop = false,
+                .is_ice_track = false,
             };
             control_points = {
                 {280.0F, 130.0F}, {510.0F, 130.0F}, {770.0F, 130.0F}, {895.0F, 195.0F},
@@ -474,6 +566,45 @@ TrackData build_track(CircuitId id) {
                 {130.0F, 540.0F}, {145.0F, 385.0F}, {285.0F, 325.0F}, {155.0F, 235.0F},
             };
             break;
+
+        case CircuitId::Arctic:
+            track.name = "ARCTIC GLACIER";
+            track.short_name = "ARCTIC";
+            track.subtitle = "FROZEN ICE LAKE AND SLIPPERY BENDS";
+            track.road_half_width = 35.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 10.0F;
+            track.corridor_half_width = 54.0F;
+            track.palette = TrackPalette{
+                .turf_a = {224U, 236U, 246U, 255U},
+                .turf_b = {206U, 224U, 238U, 255U},
+                .gravel_a = {184U, 206U, 226U, 255U},
+                .gravel_b = {166U, 190U, 214U, 255U},
+                .asphalt_a = {148U, 204U, 236U, 255U},
+                .asphalt_b = {132U, 190U, 226U, 255U},
+                .groove = {112U, 174U, 214U, 255U},
+                .line_white = {244U, 250U, 255U, 255U},
+                .kerb_a = {38U, 118U, 206U, 255U},
+                .kerb_b = {242U, 248U, 255U, 255U},
+                .barrier_a = {32U, 128U, 214U, 255U},
+                .barrier_b = {238U, 246U, 255U, 255U},
+                .water_a = {46U, 108U, 152U, 255U},
+                .water_b = {58U, 126U, 172U, 255U},
+                .has_water_backdrop = false,
+                .is_ice_track = true,
+            };
+            control_points = {
+                {270.0F, 132.0F}, {520.0F, 132.0F}, {770.0F, 132.0F},
+                {890.0F, 190.0F}, {885.0F, 330.0F}, {735.0F, 375.0F},
+                {865.0F, 485.0F}, {850.0F, 635.0F}, {655.0F, 655.0F},
+                {515.0F, 535.0F}, {365.0F, 645.0F}, {175.0F, 615.0F},
+                {130.0F, 470.0F}, {255.0F, 365.0F}, {140.0F, 245.0F},
+            };
+            break;
+
+        case CircuitId::Count:
+        default:
+            return build_track(CircuitId::Monza);
     }
 
     build_spline_samples(track, control_points);
@@ -481,6 +612,7 @@ TrackData build_track(CircuitId id) {
     bake_track_grid(track);
     build_track_props(track);
     build_destructible_props(track);
+    build_goal_spectators(track);
     return track;
 }
 

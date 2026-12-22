@@ -87,10 +87,11 @@ int test_time_formatting() {
 }
 
 int test_tracks_and_art() {
-    const std::array<f1_racer::CircuitId, 3> circuits = {
+    const std::array<f1_racer::CircuitId, 4> circuits = {
         f1_racer::CircuitId::Monza,
         f1_racer::CircuitId::Monaco,
         f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Arctic,
     };
 
     for (auto cid : circuits) {
@@ -130,14 +131,54 @@ int test_tracks_and_art() {
             }
         }
 
-        // All 6 starting grid slots must sit on asphalt.
+        // All 6 starting grid slots must sit on asphalt (or ice on Arctic).
+        const auto expected_surface =
+            track.palette.is_ice_track ? f1_racer::SurfaceType::Ice : f1_racer::SurfaceType::Asphalt;
         for (wope::u32 slot = 0U; slot < f1_racer::kCarCount; ++slot) {
             const auto q = track.sample_at(track.grid_slots[slot].pos);
-            if (q.surface != f1_racer::SurfaceType::Asphalt) {
-                std::fprintf(stderr, "Track %s grid slot %u surface=%u (not asphalt)\n",
-                             track.short_name, slot, static_cast<unsigned>(q.surface));
+            if (q.surface != expected_surface) {
+                std::fprintf(stderr, "Track %s grid slot %u surface=%u (expected %u)\n",
+                             track.short_name, slot, static_cast<unsigned>(q.surface),
+                             static_cast<unsigned>(expected_surface));
                 return 23;
             }
+        }
+
+        // Goal fences and pixel spectators must sit on both sides within track bounds.
+        if (track.goal_fences.size() < 2U || track.goal_spectators.size() < 20U) {
+            std::fprintf(stderr, "Track %s missing goal crowd: fences=%zu spectators=%zu\n",
+                         track.short_name, track.goal_fences.size(), track.goal_spectators.size());
+            return 29;
+        }
+        bool has_neg_side = false;
+        bool has_pos_side = false;
+        const wope::f32 max_x = static_cast<wope::f32>(f1_racer::kTrackWidth);
+        const wope::f32 max_y = static_cast<wope::f32>(f1_racer::kTrackHeight);
+        for (const auto& fence : track.goal_fences) {
+            if (fence.start.x < 0.0F || fence.start.x > max_x || fence.start.y < 0.0F ||
+                fence.start.y > max_y || fence.end.x < 0.0F || fence.end.x > max_x ||
+                fence.end.y < 0.0F || fence.end.y > max_y) {
+                std::fprintf(stderr, "Track %s goal fence out of bounds\n", track.short_name);
+                return 29;
+            }
+        }
+        for (const auto& spec : track.goal_spectators) {
+            if (spec.pos.x < 0.0F || spec.pos.x > max_x || spec.pos.y < 0.0F ||
+                spec.pos.y > max_y) {
+                std::fprintf(stderr, "Track %s spectator out of bounds: (%.1f, %.1f)\n",
+                             track.short_name, spec.pos.x, spec.pos.y);
+                return 29;
+            }
+            if (spec.side < 0.0F) {
+                has_neg_side = true;
+            } else if (spec.side > 0.0F) {
+                has_pos_side = true;
+            }
+        }
+        if (!has_neg_side || !has_pos_side) {
+            std::fprintf(stderr, "Track %s spectators missing one side of goal\n",
+                         track.short_name);
+            return 29;
         }
 
         // Art buffer checks.
@@ -288,6 +329,84 @@ int test_physics_and_barriers() {
     return 0;
 }
 
+int test_ice_physics() {
+    auto run_surface_test = [](f1_racer::CircuitId cid,
+                               wope::f32 init_speed,
+                               const f1_racer::CarInputComponent& input,
+                               int ticks) -> f1_racer::CarPhysicsComponent {
+        const auto track = f1_racer::build_track(cid);
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto& reg = world.registry();
+        world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track,
+                                                     events);
+
+        const auto s0 = track.sample_at_distance(0.0F);
+        const auto car = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            car, wope::components::TransformComponent{.position = {s0.pos.x, s0.pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(
+            car,
+            f1_racer::CarIdentityComponent{.car_index = 0U, .livery_index = 0U, .is_player = true});
+        reg.emplace<f1_racer::CarInputComponent>(car, input);
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car, f1_racer::CarPhysicsComponent{
+                     .heading = std::atan2(s0.tangent.y, s0.tangent.x),
+                     .velocity = s0.tangent * init_speed,
+                     .forward_speed = init_speed,
+                 });
+
+        constexpr wope::f32 kDt = 1.0F / 60.0F;
+        for (int i = 0; i < ticks; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        return reg.get<f1_racer::CarPhysicsComponent>(car);
+    };
+
+    // Turning at speed: ice produces substantially more lateral slip and triggers drifting.
+    const f1_racer::CarInputComponent turn_in{
+        .throttle = 0.5F, .brake = 0.0F, .steer = 1.0F, .ers = false};
+    const auto asphalt_turn = run_surface_test(f1_racer::CircuitId::Monza, 140.0F, turn_in, 18);
+    const auto ice_turn = run_surface_test(f1_racer::CircuitId::Arctic, 140.0F, turn_in, 18);
+    if (ice_turn.surface != f1_racer::SurfaceType::Ice ||
+        asphalt_turn.surface != f1_racer::SurfaceType::Asphalt) {
+        std::fprintf(stderr, "Ice physics unexpected surface: asphalt=%u ice=%u\n",
+                     static_cast<unsigned>(asphalt_turn.surface),
+                     static_cast<unsigned>(ice_turn.surface));
+        return 36;
+    }
+    if (std::abs(ice_turn.lateral_speed) <= std::abs(asphalt_turn.lateral_speed) * 1.8F ||
+        !ice_turn.drifting) {
+        std::fprintf(stderr,
+                     "Ice turn slip insufficient: asphalt_lat=%.2f ice_lat=%.2f drifting=%d\n",
+                     asphalt_turn.lateral_speed, ice_turn.lateral_speed, ice_turn.drifting ? 1 : 0);
+        return 37;
+    }
+
+    // Braking: ice retains significantly more speed over the same braking window.
+    const f1_racer::CarInputComponent brake_in{
+        .throttle = 0.0F, .brake = 1.0F, .steer = 0.0F, .ers = false};
+    const auto asphalt_brake = run_surface_test(f1_racer::CircuitId::Monza, 150.0F, brake_in, 20);
+    const auto ice_brake = run_surface_test(f1_racer::CircuitId::Arctic, 150.0F, brake_in, 20);
+    if (ice_brake.forward_speed <= asphalt_brake.forward_speed + 15.0F) {
+        std::fprintf(stderr, "Ice braking too strong: asphalt_fwd=%.2f ice_fwd=%.2f\n",
+                     asphalt_brake.forward_speed, ice_brake.forward_speed);
+        return 38;
+    }
+
+    // Coasting drag: ice decelerates more slowly than asphalt.
+    const f1_racer::CarInputComponent coast_in{
+        .throttle = 0.0F, .brake = 0.0F, .steer = 0.0F, .ers = false};
+    const auto asphalt_coast = run_surface_test(f1_racer::CircuitId::Monza, 150.0F, coast_in, 30);
+    const auto ice_coast = run_surface_test(f1_racer::CircuitId::Arctic, 150.0F, coast_in, 30);
+    if (ice_coast.forward_speed <= asphalt_coast.forward_speed) {
+        std::fprintf(stderr, "Ice coasting drag too high: asphalt_fwd=%.2f ice_fwd=%.2f\n",
+                     asphalt_coast.forward_speed, ice_coast.forward_speed);
+        return 39;
+    }
+    return 0;
+}
+
 int test_anti_cheat_sectors() {
     const auto track = f1_racer::build_track(f1_racer::CircuitId::Monza);
     wope::ecs::World world{};
@@ -345,10 +464,11 @@ int test_anti_cheat_sectors() {
 }
 
 int test_full_ai_races() {
-    const std::array<f1_racer::CircuitId, 3> circuits = {
+    const std::array<f1_racer::CircuitId, 4> circuits = {
         f1_racer::CircuitId::Monza,
         f1_racer::CircuitId::Monaco,
         f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Arctic,
     };
 
     constexpr wope::f32 kDt = 1.0F / 60.0F;
@@ -509,10 +629,11 @@ int test_input_frame_roundtrip() {
     }
 
     const wope::u64 raw_upper = 0xDEADBEEF12345600ULL;
-    const std::array<f1_racer::CircuitId, 3> circuits = {
+    const std::array<f1_racer::CircuitId, 4> circuits = {
         f1_racer::CircuitId::Monza,
         f1_racer::CircuitId::Monaco,
         f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Arctic,
     };
     for (const auto cid : circuits) {
         const wope::u64 encoded = f1_racer::encode_match_seed(cid, raw_upper);
@@ -1185,9 +1306,10 @@ int test_world_effects() {
         return 120;
     }
 
-    // 2) All 3 circuits populate destructible trackside props.
-    const std::array<f1_racer::CircuitId, 3> cids = {
-        f1_racer::CircuitId::Monza, f1_racer::CircuitId::Monaco, f1_racer::CircuitId::Suzuka};
+    // 2) All 4 circuits populate destructible trackside props.
+    const std::array<f1_racer::CircuitId, 4> cids = {
+        f1_racer::CircuitId::Monza, f1_racer::CircuitId::Monaco, f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Arctic};
     for (auto cid : cids) {
         const auto tr = f1_racer::build_track(cid);
         if (tr.destructibles.size() < 12U) {
@@ -1195,7 +1317,7 @@ int test_world_effects() {
         }
     }
 
-    // 3) Permanent skid marks, bird startle, fire burn damage, and prop destruction.
+    // 3) Permanent skid marks, bird startle, and prop destruction (no lingering fire damage).
     struct PropSfxRec {
         bool saw_prop_break{false};
         void on_sfx(const f1_racer::SfxEvent& ev) {
@@ -1215,8 +1337,6 @@ int test_world_effects() {
     const auto state_e = world.create_entity();
     auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
     state.skids.emit(wope::fx::Particle{.pos = {20.0F, 20.0F}, .life = 0.01F, .size = 2U});
-    state.fires.push_back(
-        f1_racer::FireHazard{.pos = track.destructibles[0].pos, .radius = 14.0F, .life = 8.0F, .max_life = 8.0F});
     state.destructibles_broken.assign(track.destructibles.size(), 0U);
 
     world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track, events);
@@ -1268,18 +1388,18 @@ int test_world_effects() {
         return 124;
     }
 
-    // Place car on destructible[0] + fire hazard -> prop breaks + debris + fire damages car.
+    // Place car on destructible[0] -> prop breaks + debris emitted, car health stays intact.
     reg.get<wope::components::TransformComponent>(car).position = {start_pos.x, start_pos.y, 0.0F};
     state.fx_particles.clear();
     world.run_phase(wope::ecs::SystemPhase::Update, 0.25F);
     events.flush();
     if (state.destructibles_broken[0] != 1U || !rec.saw_prop_break ||
         state.fx_particles.size() < 6U ||
-        reg.get<f1_racer::CarPhysicsComponent>(car).health >= 100.0F) {
+        reg.get<f1_racer::CarPhysicsComponent>(car).health != 100.0F) {
         return 125;
     }
 
-    // 4) Snapshot roundtrip preserves fires and destructibles_broken.
+    // 4) Snapshot roundtrip preserves destructibles_broken.
     wope::ecs::World mp_world{};
     wope::EventBus mp_events{};
     auto& mp_reg = mp_world.registry();
@@ -1303,7 +1423,6 @@ int test_world_effects() {
             .total_laps = f1_racer::kTotalLaps,
         },
         &track, mp_state_e, mp_cars);
-    mp_state.fires.push_back(f1_racer::FireHazard{.pos = {120.0F, 240.0F}, .radius = 12.0F, .life = 6.5F, .max_life = 10.0F});
     mp_state.destructibles_broken.assign(track.destructibles.size(), 0U);
     mp_state.destructibles_broken[2] = 1U;
 
@@ -1311,14 +1430,12 @@ int test_world_effects() {
     wope::net::ByteWriter writer{snap};
     sim.save_state(writer);
     const wope::u64 expected_hash = wope::net::compute_simulation_hash(sim);
-    mp_state.fires.clear();
     mp_state.destructibles_broken[2] = 0U;
     wope::net::ByteReader reader{snap};
     if (!sim.load_state(reader)) {
         return 126;
     }
-    if (mp_state.fires.size() != 1U || mp_state.fires[0].life != 6.5F ||
-        mp_state.destructibles_broken[2] != 1U ||
+    if (mp_state.destructibles_broken[2] != 1U ||
         wope::net::compute_simulation_hash(sim) != expected_hash) {
         return 127;
     }
@@ -1335,6 +1452,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_physics_and_barriers(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_ice_physics(); rc != 0) {
         return rc;
     }
     if (const int rc = test_anti_cheat_sectors(); rc != 0) {

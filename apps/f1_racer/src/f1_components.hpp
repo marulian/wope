@@ -80,13 +80,6 @@ struct RacerTimingComponent {
     std::vector<wope::f32> lap_times{};
 };
 
-struct FireHazard {
-    wope::Vec2 pos{0.0F, 0.0F};
-    wope::f32 radius{15.0F};
-    wope::f32 life{12.0F};
-    wope::f32 max_life{12.0F};
-};
-
 enum class BirdState : wope::u8 {
     Perched = 0,
     Flying = 1
@@ -135,7 +128,6 @@ struct RaceStateComponent {
     std::vector<LapLogEntry> lap_log{};
     wope::fx::ParticleBuffer skids{kMaxSkids};
     wope::fx::ParticleBuffer fx_particles{kMaxFxParticles};
-    std::vector<FireHazard> fires{};
     std::vector<wope::u8> destructibles_broken{};
     std::vector<AmbientBird> birds{};
     wope::DeterministicRng rng{0xF1C4002026ULL};
