@@ -2,10 +2,10 @@
 
 #include <vector>
 
-#include "bc_types.hpp"
+#include "tu_types.hpp"
 #include "wope/renderer/render_types.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
 inline constexpr wope::u32 kTilesetCols = 6U;
 inline constexpr wope::u32 kTilesetWidth = kSubTileSize * kTilesetCols;
@@ -87,4 +87,4 @@ inline constexpr wope::Color kNesCoral{216, 72, 168, 255};
 [[nodiscard]] std::vector<wope::u8> build_powerup_sheet_rgba();
 [[nodiscard]] std::vector<wope::u8> build_hud_icons_rgba();
 
-}  // namespace battle_city
+}  // namespace tank_u

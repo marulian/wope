@@ -27,7 +27,7 @@ WOPE/
 │   │   └── scene/              # Scene container owning an ECS World
 │   └── src/                    # Stub implementations (SDL3 stays private here)
 ├── apps/
-│   ├── battle_city/            # wope_battle_city NES Battle City clone
+│   ├── tank_u/                 # wope_tank_u retro tank co-op game
 │   ├── f1_racer/               # wope_f1_racer top-down 2D F1 car racer
 │   ├── metal_gear_gb/          # wope_metal_gear GBC stealth demo
 │   └── sandbox/                # wope_sandbox sample application
@@ -113,8 +113,8 @@ Install the tracked Git `pre-commit` hook (`scripts/git-hooks/pre-commit`) once 
 [ci-cd.yml](.github/workflows/ci-cd.yml) runs on pushes and PRs to `dev` and `master`:
 
 1. **Native builds & tests** on Linux (`ubuntu-latest`) and Windows (`windows-latest`), plus public header encapsulation checks.
-2. **WebAssembly build & headless Chromium smoke test** (`scripts/verify-web.mjs`) compiling `wope_sandbox` and `wope_battle_city` with Emscripten.
-3. **GitHub Pages deployment & remote verification** (on pushes to `master` or manual dispatch): publishes `web/index.html`, `./sandbox/`, and `./battle_city/` to GitHub Pages and runs Playwright against the live URL.
+2. **WebAssembly build & headless Chromium smoke test** (`scripts/verify-web.mjs`) compiling `wope_sandbox` and `wope_tank_u` with Emscripten.
+3. **GitHub Pages deployment & remote verification** (on pushes to `master` or manual dispatch): publishes `web/index.html`, `./sandbox/`, and `./tank_u/` to GitHub Pages and runs Playwright against the live URL.
 
 In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (note: GitHub Pages on GitHub Free requires the repository to be public).
 

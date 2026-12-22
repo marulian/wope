@@ -46,7 +46,7 @@ async function verifyLauncher(browser, baseUrl) {
     }
 
     const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
-    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/') || !links.includes('./f1_racer/')) {
+    if (!links.includes('./sandbox/') || !links.includes('./tank_u/') || !links.includes('./metal_gear_gb/') || !links.includes('./f1_racer/')) {
       throw new Error(`Launcher missing expected app links; found: ${JSON.stringify(links)}`);
     }
 
@@ -137,7 +137,7 @@ async function verifyMobileLauncher(browser, baseUrl) {
     }
 
     const links = await page.locator('a[href]').evaluateAll((els) => els.map((a) => a.getAttribute('href')));
-    if (!links.includes('./sandbox/') || !links.includes('./battle_city/') || !links.includes('./metal_gear_gb/') || !links.includes('./f1_racer/')) {
+    if (!links.includes('./sandbox/') || !links.includes('./tank_u/') || !links.includes('./metal_gear_gb/') || !links.includes('./f1_racer/')) {
       throw new Error(`Mobile launcher missing expected app links; found: ${JSON.stringify(links)}`);
     }
 
@@ -363,13 +363,13 @@ async function verifyF1MultiplayerTabs(browser, baseUrl) {
   }
 }
 
-async function verifyBattleCityMultiplayerTabs(browser, baseUrl) {
-  const targetUrl = new URL('battle_city/', baseUrl).toString();
+async function verifyTankUMultiplayerTabs(browser, baseUrl) {
+  const targetUrl = new URL('tank_u/', baseUrl).toString();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const page1 = await context.newPage();
   const page2 = await context.newPage();
   const errors = [];
-  for (const [label, p] of [['bc-tab1', page1], ['bc-tab2', page2]]) {
+  for (const [label, p] of [['tu-tab1', page1], ['tu-tab2', page2]]) {
     p.on('pageerror', (err) => errors.push(`${label} pageerror: ${err.message}`));
     p.on('console', (msg) => {
       if (msg.type() === 'error') {
@@ -452,10 +452,10 @@ async function verifyBattleCityMultiplayerTabs(browser, baseUrl) {
       page1.evaluate(() => window.WopeNet.lastStatus),
       page2.evaluate(() => window.WopeNet.lastStatus),
     ]);
-    for (const [label, st] of [['bc-tab1', st1], ['bc-tab2', st2]]) {
+    for (const [label, st] of [['tu-tab1', st1], ['tu-tab2', st2]]) {
       if (!st || st.phase !== 1 || st.occupiedCount !== 2 || st.currentTick < 150 ||
           st.desyncCount !== 0) {
-        throw new Error(`Battle City MP ${label} bad status: ${JSON.stringify(st)}`);
+        throw new Error(`Tank U MP ${label} bad status: ${JSON.stringify(st)}`);
       }
     }
 
@@ -475,7 +475,7 @@ async function verifyBattleCityMultiplayerTabs(browser, baseUrl) {
       throw new Error(errors.join('\n'));
     }
     console.log(
-      `[PASS] Battle City Rollback Multiplayer 2-Tab (ticks=${st1.currentTick}/${st2.currentTick}, rb=${st1.rollbackCount}/${st2.rollbackCount}, stageSync+rematch ok)`,
+      `[PASS] Tank U Rollback Multiplayer 2-Tab (ticks=${st1.currentTick}/${st2.currentTick}, rb=${st1.rollbackCount}/${st2.rollbackCount}, stageSync+rematch ok)`,
     );
   } finally {
     await context.close();
@@ -501,16 +501,16 @@ async function main() {
         console.log(`Verifying WOPE web deployment at ${opts.url} (attempt ${attempt}/${opts.retries})...`);
         await verifyLauncher(browser, opts.url);
         await verifyWasmApp(browser, opts.url, 'sandbox/', ['ArrowRight', 'KeyB']);
-        await verifyWasmApp(browser, opts.url, 'battle_city/', ['ArrowUp', 'Space']);
+        await verifyWasmApp(browser, opts.url, 'tank_u/', ['ArrowUp', 'Space']);
         await verifyWasmApp(browser, opts.url, 'metal_gear_gb/', ['ArrowRight', 'KeyC', 'Space']);
         await verifyWasmApp(browser, opts.url, 'f1_racer/', ['Space', 'ArrowRight', 'KeyM']);
-        await verifyBattleCityMultiplayerTabs(browser, opts.url);
+        await verifyTankUMultiplayerTabs(browser, opts.url);
         await verifyF1MultiplayerTabs(browser, opts.url);
         await verifyMobileLauncher(browser, opts.url);
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'sandbox/', { width: 844, height: 390 }, 'landscape');
-        await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 390, height: 844 }, 'portrait');
-        await verifyMobileWasmApp(browser, opts.url, 'battle_city/', { width: 844, height: 390 }, 'landscape');
+        await verifyMobileWasmApp(browser, opts.url, 'tank_u/', { width: 390, height: 844 }, 'portrait');
+        await verifyMobileWasmApp(browser, opts.url, 'tank_u/', { width: 844, height: 390 }, 'landscape');
         await verifyMobileWasmApp(browser, opts.url, 'metal_gear_gb/', { width: 390, height: 844 }, 'portrait');
         await verifyMobileWasmApp(browser, opts.url, 'metal_gear_gb/', { width: 844, height: 390 }, 'landscape');
         await verifyMobileWasmApp(browser, opts.url, 'f1_racer/', { width: 390, height: 844 }, 'portrait');

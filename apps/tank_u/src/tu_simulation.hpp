@@ -6,18 +6,18 @@
 #include <entt/entity/entity.hpp>
 #include <entt/fwd.hpp>
 
-#include "bc_components.hpp"
-#include "bc_systems.hpp"
-#include "bc_types.hpp"
+#include "tu_components.hpp"
+#include "tu_systems.hpp"
+#include "tu_types.hpp"
 #include "wope/core/events.hpp"
 #include "wope/core/types.hpp"
 #include "wope/ecs/systems/collision_system.hpp"
 #include "wope/net/simulation.hpp"
 #include "wope/renderer/render_types.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
-struct BattleCitySimConfig {
+struct TankUSimConfig {
     wope::u32 stage_index{0U};
     wope::u64 match_seed{0ULL};
     bool is_multiplayer{false};
@@ -27,17 +27,17 @@ struct BattleCitySimConfig {
 };
 
 /// Deterministic fixed-tick (60 Hz) simulation wrapper driving both SP/local co-op and GGPO rollback MP.
-class BattleCitySimulation final : public wope::net::ISimulation {
+class TankUSimulation final : public wope::net::ISimulation {
 public:
     static constexpr wope::f32 kFixedDt = 1.0F / 60.0F;
     static constexpr wope::u8 kSnapshotVersion = 1U;
 
-    explicit BattleCitySimulation(entt::registry& registry);
+    explicit TankUSimulation(entt::registry& registry);
 
-    void set_render_assets(const BattleTextures& textures, wope::TextureHandle tileset_tex,
+    void set_render_assets(const TankUTextures& textures, wope::TextureHandle tileset_tex,
                            wope::TextureHandle forest_tex, wope::TextureHandle eagle_tex) noexcept;
 
-    void reset_match(const BattleCitySimConfig& cfg, entt::entity state_entity);
+    void reset_match(const TankUSimConfig& cfg, entt::entity state_entity);
     void advance_to_stage(wope::u32 next_stage_index, bool reset_score_and_lives);
     void drop_in_local_player(wope::u32 player_index);
 
@@ -54,13 +54,13 @@ private:
     void destroy_dynamic_entities();
     void destroy_forest_entities();
     void spawn_forest_entities(const std::vector<wope::Vec2>& positions);
-    void build_stage_entities(BattleStateComponent& state, wope::u32 stage_index);
-    void spawn_initial_player_spawns(BattleStateComponent& state);
+    void build_stage_entities(TankUStateComponent& state, wope::u32 stage_index);
+    void spawn_initial_player_spawns(TankUStateComponent& state);
 
     entt::registry& registry_;
     // Declared before systems that hold references to these members.
     wope::EventBus sim_events_{};
-    BattleTextures textures_{};
+    TankUTextures textures_{};
     wope::TextureHandle tileset_tex_{};
     wope::TextureHandle forest_tex_{};
     wope::TextureHandle eagle_tex_{};
@@ -79,4 +79,4 @@ private:
     wope::u32 highest_tick_{0U};
 };
 
-}  // namespace battle_city
+}  // namespace tank_u

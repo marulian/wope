@@ -5,7 +5,7 @@
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
 
-namespace battle_city {
+namespace tank_u {
 
 inline constexpr wope::u32 kScreenWidth = 256U;
 inline constexpr wope::u32 kScreenHeight = 240U;
@@ -122,4 +122,4 @@ enum class GamePhase : wope::u8 {
     return Direction::Down;
 }
 
-}  // namespace battle_city
+}  // namespace tank_u

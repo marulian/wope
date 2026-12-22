@@ -1,8 +1,8 @@
-#include "bc_stages.hpp"
+#include "tu_stages.hpp"
 
 #include <array>
 
-namespace battle_city {
+namespace tank_u {
 
 namespace {
 
@@ -199,7 +199,7 @@ StageDefinition load_stage(wope::u32 stage_index) {
     return def;
 }
 
-std::vector<wope::u8> build_battle_city_solid_flags() {
+std::vector<wope::u8> build_tank_u_solid_flags() {
     std::vector<wope::u8> solid(static_cast<wope::usize>(TileType::Count), 0U);
     solid[static_cast<wope::usize>(TileType::Brick)] = 1U;
     solid[static_cast<wope::usize>(TileType::Steel)] = 1U;
@@ -227,4 +227,4 @@ void set_eagle_fortress_tiles(wope::components::TilemapComponent& map, TileType 
     }
 }
 
-}  // namespace battle_city
+}  // namespace tank_u
