@@ -84,6 +84,29 @@ struct SkidParticle {
     wope::u8 size{1U};
 };
 
+struct FireHazard {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::f32 radius{15.0F};
+    wope::f32 life{12.0F};
+    wope::f32 max_life{12.0F};
+};
+
+enum class BirdState : wope::u8 {
+    Perched = 0,
+    Flying = 1
+};
+
+struct AmbientBird {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::Vec2 vel{0.0F, 0.0F};
+    wope::f32 flap_phase{0.0F};
+    wope::f32 altitude{0.0F};
+    wope::f32 peck_timer{0.0F};
+    BirdState state{BirdState::Perched};
+    bool crossing{false};
+    wope::u8 tint{0U};
+};
+
 struct RaceStateComponent {
     CircuitId circuit_id{CircuitId::Monza};
     RacePhase phase{RacePhase::CircuitSelect};
@@ -116,6 +139,9 @@ struct RaceStateComponent {
     std::vector<LapLogEntry> lap_log{};
     std::vector<SkidParticle> skids{};
     std::vector<SkidParticle> fx_particles{};
+    std::vector<FireHazard> fires{};
+    std::vector<wope::u8> destructibles_broken{};
+    std::vector<AmbientBird> birds{};
     wope::DeterministicRng rng{0xF1C4002026ULL};
 };
 

@@ -76,11 +76,20 @@ class CarVisualSyncSystem final : public wope::ecs::ISystem {
 public:
     CarVisualSyncSystem(entt::entity state_entity, entt::entity camera_entity);
 
+    void set_track(const TrackData* track) noexcept { track_ = track; }
+    void reset_transient() noexcept {
+        wheel_phase_.fill(0.0F);
+        last_skid_valid_.fill(false);
+    }
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:
     entt::entity state_entity_{entt::null};
     entt::entity camera_entity_{entt::null};
+    const TrackData* track_{nullptr};
+    std::array<wope::f32, kCarCount> wheel_phase_{};
+    std::array<wope::Vec2, kCarCount> last_skid_pos_{};
+    std::array<bool, kCarCount> last_skid_valid_{};
     wope::DeterministicRng visual_rng_{0x51A2C50F1ULL};
 };
 
@@ -90,6 +99,7 @@ public:
                              const TrackData* track, entt::entity state_entity);
 
     void set_track(const TrackData* track) noexcept { track_ = track; }
+    void render_ground(entt::registry& registry);
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:

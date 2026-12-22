@@ -57,6 +57,13 @@ struct TrackProp {
     wope::u8 kind{0U};  // 0 = Grandstand, 1 = Tree, 2 = PitGarage
 };
 
+struct DestructiblePropDef {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::f32 heading{0.0F};
+    wope::f32 radius{5.0F};
+    wope::u8 kind{0U};  // 0 = TrafficCone, 1 = FoamBollard, 2 = WoodenCrate, 3 = FlowerPatch
+};
+
 struct TrackQueryResult {
     SurfaceType surface{SurfaceType::Grass};
     wope::u16 nearest_sample{0U};
@@ -81,6 +88,7 @@ struct TrackData {
     std::vector<SplineSample> samples{};
     std::array<GridSlot, kCarCount> grid_slots{};
     std::vector<TrackProp> props{};
+    std::vector<DestructiblePropDef> destructibles{};
     std::vector<TrackCell> grid{};
 
     [[nodiscard]] TrackQueryResult sample_at(wope::Vec2 world_pos) const noexcept;
