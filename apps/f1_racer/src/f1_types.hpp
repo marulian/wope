@@ -101,7 +101,8 @@ enum class SfxId : wope::u8 {
     ErsBoost = 7,
     MenuTick = 8,
     EnginePulse = 9,
-    Explosion = 10
+    Explosion = 10,
+    PropBreak = 11
 };
 
 struct DriverProfile {

@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "f1_art.hpp"
 #include "wope/core/events.hpp"
 #include "wope/core/log.hpp"
 #include "wope/ecs/components/camera.hpp"
@@ -21,8 +22,9 @@ namespace f1_racer {
 
 namespace {
 
-constexpr wope::usize kMaxSkids = 260U;
+constexpr wope::usize kMaxSkids = 4096U;
 constexpr wope::usize kMaxFxParticles = 320U;
+constexpr wope::usize kMaxFires = 12U;
 
 struct SurfaceParams {
     wope::f32 max_speed{185.0F};
@@ -89,6 +91,87 @@ void add_fx(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::
     push_particle(state.fx_particles, kMaxFxParticles, pos, color, life, size, vel);
 }
 
+void spawn_fire_hazard(RaceStateComponent& state, wope::Vec2 pos, wope::f32 radius,
+                       wope::f32 life) {
+    if (state.fires.size() >= kMaxFires) {
+        state.fires.erase(state.fires.begin());
+    }
+    state.fires.push_back(FireHazard{
+        .pos = pos,
+        .radius = radius,
+        .life = life,
+        .max_life = life,
+    });
+}
+
+void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& prop,
+                       wope::Vec2 car_vel) {
+    wope::Color c0{255U, 128U, 24U, 255U};
+    wope::Color c1{244U, 246U, 248U, 255U};
+    if (prop.kind == 1U) {
+        c0 = {224U, 46U, 38U, 255U};
+        c1 = {244U, 246U, 248U, 255U};
+    } else if (prop.kind == 2U) {
+        c0 = {168U, 118U, 64U, 255U};
+        c1 = {122U, 82U, 42U, 255U};
+    } else if (prop.kind == 3U) {
+        c0 = {246U, 224U, 68U, 255U};
+        c1 = {236U, 98U, 146U, 255U};
+    }
+    for (int k = 0; k < 9; ++k) {
+        const wope::f32 ang = static_cast<wope::f32>(k) * (kTwoPi / 9.0F) + 0.31F;
+        const wope::f32 spd = 24.0F + static_cast<wope::f32>((k * 17) % 38);
+        const wope::Vec2 v = car_vel * 0.25F + wope::Vec2{std::cos(ang) * spd, std::sin(ang) * spd};
+        add_fx(state, prop.pos, (k & 1) == 0 ? c0 : c1, 0.52F + 0.04F * static_cast<wope::f32>(k),
+               (k % 3 == 0) ? 3U : 2U, v);
+    }
+}
+
+void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
+                        wope::DeterministicRng& rng) {
+    state.birds.clear();
+    if (track == nullptr || track->samples.empty() || track->total_length <= 50.0F) {
+        return;
+    }
+
+    // 10 perched ground birds along grass/runoff edges near the racing line so cars flush them.
+    for (wope::u32 i = 0U; i < 10U; ++i) {
+        const wope::f32 frac =
+            (static_cast<wope::f32>(i) + 0.35F + rng.next_unit_f32() * 0.35F) / 10.0F;
+        const SplineSample smp = track->sample_at_distance(frac * track->total_length);
+        const wope::f32 side = (i & 1U) == 0U ? 1.0F : -1.0F;
+        const wope::f32 dist = track->road_half_width + 6.0F + rng.next_unit_f32() * 24.0F;
+        state.birds.push_back(AmbientBird{
+            .pos = smp.pos + smp.normal * (side * dist),
+            .vel = {0.0F, 0.0F},
+            .flap_phase = rng.next_unit_f32() * kTwoPi,
+            .altitude = 0.0F,
+            .peck_timer = rng.next_unit_f32() * 2.5F,
+            .state = BirdState::Perched,
+            .crossing = false,
+            .tint = static_cast<wope::u8>(i % 3U),
+        });
+    }
+
+    // 4 sky birds crossing the map continuously overhead.
+    for (wope::u32 i = 0U; i < 4U; ++i) {
+        const wope::f32 px = rng.next_unit_f32() * static_cast<wope::f32>(kTrackWidth);
+        const wope::f32 py = rng.next_unit_f32() * static_cast<wope::f32>(kTrackHeight);
+        const wope::f32 ang = rng.next_unit_f32() * kTwoPi;
+        const wope::f32 spd = 34.0F + rng.next_unit_f32() * 22.0F;
+        state.birds.push_back(AmbientBird{
+            .pos = {px, py},
+            .vel = {std::cos(ang) * spd, std::sin(ang) * spd},
+            .flap_phase = rng.next_unit_f32() * kTwoPi,
+            .altitude = 12.0F + rng.next_unit_f32() * 6.0F,
+            .peck_timer = 0.0F,
+            .state = BirdState::Flying,
+            .crossing = true,
+            .tint = static_cast<wope::u8>(i % 2U),
+        });
+    }
+}
+
 void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsComponent& phys,
                       wope::f32 damage, bool suppress_sfx, wope::EventBus& events) {
     if (phys.destroyed || damage <= 0.0F) {
@@ -104,12 +187,27 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
             timing->dnf = true;
             timing->finished = false;
         }
+        wope::Vec2 burst_pos{0.0F, 0.0F};
+        bool has_pos = false;
+        if (const auto* tf = registry.try_get<wope::components::TransformComponent>(entity)) {
+            burst_pos = {tf->position.x, tf->position.y};
+            has_pos = true;
+        }
+        if (has_pos) {
+            const entt::entity state_e = find_race_state_entity(registry);
+            if (state_e != entt::null) {
+                auto& state = registry.get<RaceStateComponent>(state_e);
+                const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
+                const wope::Vec2 right{-fwd.y, fwd.x};
+                spawn_fire_hazard(state, burst_pos, 15.0F, 14.0F);
+                spawn_fire_hazard(state, burst_pos + fwd * 11.0F + right * 5.0F, 9.5F, 10.5F);
+                spawn_fire_hazard(state, burst_pos - fwd * 10.0F - right * 6.0F, 9.0F, 9.5F);
+            }
+        }
         if (!suppress_sfx) {
             SfxEvent ev{.id = SfxId::Explosion, .pitch_hint = 1.0F};
-            if (const auto* tf = registry.try_get<wope::components::TransformComponent>(entity)) {
-                ev.has_pos = true;
-                ev.world_pos = {tf->position.x, tf->position.y};
-            }
+            ev.has_pos = has_pos;
+            ev.world_pos = burst_pos;
             events.enqueue<SfxEvent>(ev);
         }
     }
@@ -995,6 +1093,82 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             }
         }
     }
+
+    // Lingering fire hazards & destructible trackside props (canonical order, deterministic).
+    const entt::entity state_e = find_race_state_entity(registry);
+    if (state_e != entt::null) {
+        auto& state = registry.get<RaceStateComponent>(state_e);
+
+        for (auto it = state.fires.begin(); it != state.fires.end();) {
+            it->life -= dt;
+            if (it->life <= 0.0F) {
+                it = state.fires.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        const wope::usize fire_count = state.fires.size();
+        if (fire_count > 0U) {
+            for (auto e : entities) {
+                auto& phys = registry.get<CarPhysicsComponent>(e);
+                if (phys.destroyed) {
+                    continue;
+                }
+                const auto& tf = registry.get<wope::components::TransformComponent>(e);
+                const wope::Vec2 cpos{tf.position.x, tf.position.y};
+                bool burning = false;
+                for (wope::usize fi = 0U; fi < fire_count; ++fi) {
+                    const auto& fire = state.fires[fi];
+                    const wope::f32 hit_r = fire.radius + phys.collision_radius;
+                    if (wope::distance_sq(cpos, fire.pos) <= hit_r * hit_r) {
+                        burning = true;
+                        break;
+                    }
+                }
+                if (burning) {
+                    apply_car_damage(registry, e, phys, 22.0F * dt, suppress_sfx, events_);
+                }
+            }
+        }
+
+        const wope::usize prop_count = track_->destructibles.size();
+        if (prop_count > 0U) {
+            if (state.destructibles_broken.size() != prop_count) {
+                state.destructibles_broken.assign(prop_count, 0U);
+            }
+            for (auto e : entities) {
+                auto& phys = registry.get<CarPhysicsComponent>(e);
+                if (phys.destroyed) {
+                    continue;
+                }
+                const auto& tf = registry.get<wope::components::TransformComponent>(e);
+                const wope::Vec2 cpos{tf.position.x, tf.position.y};
+                for (wope::usize pi = 0U; pi < prop_count; ++pi) {
+                    if (state.destructibles_broken[pi] != 0U) {
+                        continue;
+                    }
+                    const auto& prop = track_->destructibles[pi];
+                    const wope::f32 hit_r = prop.radius + phys.collision_radius;
+                    if (wope::distance_sq(cpos, prop.pos) <= hit_r * hit_r) {
+                        state.destructibles_broken[pi] = 1U;
+                        phys.velocity = phys.velocity * 0.96F;
+                        const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
+                        phys.forward_speed = wope::dot(phys.velocity, fwd);
+                        if (!suppress_sfx) {
+                            spawn_prop_debris(state, prop, phys.velocity);
+                            events_.enqueue<SfxEvent>(SfxEvent{
+                                .id = SfxId::PropBreak,
+                                .pitch_hint = prop.kind == 2U ? 0.85F : 1.1F,
+                                .has_pos = true,
+                                .world_pos = prop.pos,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 RaceTimingSystem::RaceTimingSystem(const TrackData* track, wope::EventBus& events,
@@ -1170,20 +1344,17 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
     auto& state = registry.get<RaceStateComponent>(state_entity_);
     state.visual_clock += dt;
 
-    auto decay_particles = [dt](std::vector<SkidParticle>& buf) {
-        for (auto it = buf.begin(); it != buf.end();) {
-            it->life -= dt;
-            if (it->life <= 0.0F) {
-                it = buf.erase(it);
-            } else {
-                it->pos += it->vel * dt;
-                it->vel = it->vel * std::exp(-2.2F * dt);
-                ++it;
-            }
+    // Permanent tire marks remain on the road for the entire race; only transient FX decay.
+    for (auto it = state.fx_particles.begin(); it != state.fx_particles.end();) {
+        it->life -= dt;
+        if (it->life <= 0.0F) {
+            it = state.fx_particles.erase(it);
+        } else {
+            it->pos += it->vel * dt;
+            it->vel = it->vel * std::exp(-2.2F * dt);
+            ++it;
         }
-    };
-    decay_particles(state.skids);
-    decay_particles(state.fx_particles);
+    }
 
     auto view = registry.view<wope::components::TransformComponent,
                               wope::components::SpriteComponent, CarIdentityComponent,
@@ -1196,6 +1367,16 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
 
         sprite.visible = !(phys.destroyed && phys.explosion_timer < kExplosionDuration * 0.85F);
 
+        const wope::usize ci = static_cast<wope::usize>(id.car_index % kCarCount);
+        if (!phys.destroyed) {
+            wheel_phase_[ci] = std::fmod(
+                wheel_phase_[ci] + std::abs(phys.forward_speed) * dt * 0.24F,
+                static_cast<wope::f32>(kCarTireAnimFrames));
+        }
+        const wope::u32 tire_phase =
+            static_cast<wope::u32>(wheel_phase_[ci]) % kCarTireAnimFrames;
+        const wope::u32 row = id.livery_index * kCarTireAnimFrames + tire_phase;
+
         wope::f32 norm_ang = std::fmod(phys.heading, kTwoPi);
         if (norm_ang < 0.0F) {
             norm_ang += kTwoPi;
@@ -1205,7 +1386,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
             kCarAngleCount;
         sprite.source_rect = wope::RectF{
             static_cast<wope::f32>(col * kCarSpriteSize),
-            static_cast<wope::f32>(id.livery_index * kCarSpriteSize),
+            static_cast<wope::f32>(row * kCarSpriteSize),
             static_cast<wope::f32>(kCarSpriteSize),
             static_cast<wope::f32>(kCarSpriteSize),
         };
@@ -1218,9 +1399,15 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
 
         if (!phys.destroyed) {
             if (phys.drifting && phys.surface == SurfaceType::Asphalt) {
-                const wope::Color skid_col{24U, 26U, 30U, 255U};
-                add_skid(state, rear_l, skid_col, 2.2F, 2U);
-                add_skid(state, rear_r, skid_col, 2.2F, 2U);
+                const bool far_enough = !last_skid_valid_[ci] ||
+                                        wope::distance_sq(pos, last_skid_pos_[ci]) >= (2.6F * 2.6F);
+                if (far_enough) {
+                    const wope::Color skid_col{24U, 26U, 30U, 255U};
+                    add_skid(state, rear_l, skid_col, 9999.0F, 2U);
+                    add_skid(state, rear_r, skid_col, 9999.0F, 2U);
+                    last_skid_pos_[ci] = pos;
+                    last_skid_valid_[ci] = true;
+                }
             } else if ((phys.surface == SurfaceType::Gravel || phys.surface == SurfaceType::Grass) &&
                        std::abs(phys.forward_speed) > 28.0F) {
                 const wope::Color dust_col = phys.surface == SurfaceType::Gravel
@@ -1349,6 +1536,110 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
             };
         }
     }
+
+    // Emit flickering embers & smoke from active lingering fire hazards.
+    for (const auto& fire : state.fires) {
+        if ((visual_rng_.next_u32() & 3U) == 0U) {
+            const wope::f32 ang = visual_rng_.next_unit_f32() * kTwoPi;
+            const wope::f32 r = visual_rng_.next_unit_f32() * fire.radius * 0.72F;
+            const wope::Vec2 fp{fire.pos.x + std::cos(ang) * r, fire.pos.y + std::sin(ang) * r};
+            const bool flame = (visual_rng_.next_u32() & 1U) == 0U;
+            const wope::Color fcol =
+                flame ? ((visual_rng_.next_u32() & 1U) == 0U
+                             ? wope::Color{255U, 156U, 28U, 255U}
+                             : wope::Color{242U, 66U, 22U, 255U})
+                      : wope::Color{44U, 42U, 46U, 255U};
+            const wope::Vec2 vel{(visual_rng_.next_unit_f32() - 0.5F) * 10.0F,
+                                 -18.0F - visual_rng_.next_unit_f32() * 14.0F};
+            add_fx(state, fp, fcol, flame ? 0.32F : 0.72F, flame ? 2U : 3U, vel);
+        }
+    }
+
+    // Ambient crossing sky birds & ground birds startled into flight by nearby cars.
+    if (state.birds.empty() && track_ != nullptr) {
+        seed_ambient_birds(state, track_, visual_rng_);
+    }
+
+    std::array<wope::Vec2, kCarCount> car_positions{};
+    wope::usize car_pos_count = 0U;
+    for (auto entity : view) {
+        const auto& tf = view.get<wope::components::TransformComponent>(entity);
+        if (car_pos_count < kCarCount) {
+            car_positions[car_pos_count++] = {tf.position.x, tf.position.y};
+        }
+    }
+
+    constexpr wope::f32 kScareDistSq = 56.0F * 56.0F;
+    constexpr wope::f32 kBirdMargin = 48.0F;
+    for (auto& bird : state.birds) {
+        if (bird.state == BirdState::Perched) {
+            bird.peck_timer += dt;
+            for (wope::usize ci = 0U; ci < car_pos_count; ++ci) {
+                const wope::Vec2 away = bird.pos - car_positions[ci];
+                const wope::f32 d2 = wope::dot(away, away);
+                if (d2 <= kScareDistSq) {
+                    const wope::f32 len = std::sqrt(std::max(d2, 0.01F));
+                    const wope::Vec2 dir = away / len;
+                    const wope::f32 spread = (visual_rng_.next_unit_f32() - 0.5F) * 0.9F;
+                    const wope::f32 ca = std::cos(spread);
+                    const wope::f32 sa = std::sin(spread);
+                    const wope::Vec2 launch_dir{dir.x * ca - dir.y * sa, dir.x * sa + dir.y * ca};
+                    const wope::f32 spd = 62.0F + visual_rng_.next_unit_f32() * 30.0F;
+                    bird.state = BirdState::Flying;
+                    bird.vel = launch_dir * spd;
+                    bird.altitude = 1.5F;
+                    bird.flap_phase = visual_rng_.next_unit_f32() * kTwoPi;
+                    break;
+                }
+            }
+        } else {
+            bird.pos += bird.vel * dt;
+            const wope::f32 target_alt = bird.crossing ? 14.0F : 11.0F;
+            bird.altitude += (target_alt - bird.altitude) * std::min(1.0F, dt * 3.0F);
+            bird.flap_phase =
+                std::fmod(bird.flap_phase + dt * (bird.crossing ? 9.5F : 15.5F), kTwoPi);
+
+            const bool off_map =
+                bird.pos.x < -kBirdMargin ||
+                bird.pos.x > static_cast<wope::f32>(kTrackWidth) + kBirdMargin ||
+                bird.pos.y < -kBirdMargin ||
+                bird.pos.y > static_cast<wope::f32>(kTrackHeight) + kBirdMargin;
+            if (off_map) {
+                if (bird.crossing) {
+                    // Respawn crossing birds from a fresh screen/map edge.
+                    const wope::u32 edge = visual_rng_.next_u32() & 3U;
+                    const wope::f32 rx = visual_rng_.next_unit_f32() * static_cast<wope::f32>(kTrackWidth);
+                    const wope::f32 ry = visual_rng_.next_unit_f32() * static_cast<wope::f32>(kTrackHeight);
+                    const wope::f32 spd = 34.0F + visual_rng_.next_unit_f32() * 22.0F;
+                    if (edge == 0U) {
+                        bird.pos = {-24.0F, ry};
+                        bird.vel = {spd, (visual_rng_.next_unit_f32() - 0.5F) * 20.0F};
+                    } else if (edge == 1U) {
+                        bird.pos = {static_cast<wope::f32>(kTrackWidth) + 24.0F, ry};
+                        bird.vel = {-spd, (visual_rng_.next_unit_f32() - 0.5F) * 20.0F};
+                    } else if (edge == 2U) {
+                        bird.pos = {rx, -24.0F};
+                        bird.vel = {(visual_rng_.next_unit_f32() - 0.5F) * 20.0F, spd};
+                    } else {
+                        bird.pos = {rx, static_cast<wope::f32>(kTrackHeight) + 24.0F};
+                        bird.vel = {(visual_rng_.next_unit_f32() - 0.5F) * 20.0F, -spd};
+                    }
+                } else if (track_ != nullptr && !track_->samples.empty()) {
+                    // Re-perch startled ground bird near another track edge for later laps.
+                    const SplineSample smp = track_->sample_at_distance(
+                        visual_rng_.next_unit_f32() * track_->total_length);
+                    const wope::f32 side = (visual_rng_.next_u32() & 1U) == 0U ? 1.0F : -1.0F;
+                    const wope::f32 dist =
+                        track_->road_half_width + 6.0F + visual_rng_.next_unit_f32() * 24.0F;
+                    bird.pos = smp.pos + smp.normal * (side * dist);
+                    bird.vel = {0.0F, 0.0F};
+                    bird.altitude = 0.0F;
+                    bird.peck_timer = visual_rng_.next_unit_f32() * 2.0F;
+                    bird.state = BirdState::Perched;
+                }
+            }
+        }
+    }
 }
 
 TrackOverlayRenderSystem::TrackOverlayRenderSystem(wope::Renderer& renderer,
@@ -1460,7 +1751,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     }
 
-    // Skid marks on the road surface, then transient dust, sparks, smoke, and explosion debris.
+    // Skid marks on the road surface, destructible props, then lingering fires & transient FX.
     auto draw_particles = [&](const std::vector<SkidParticle>& buf) {
         for (const auto& s : buf) {
             const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
@@ -1469,6 +1760,88 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     };
     draw_particles(state.skids);
+
+    // Destructible trackside props (intact sprites or scattered broken rubble).
+    for (wope::usize pi = 0U; pi < track_->destructibles.size(); ++pi) {
+        const auto& prop = track_->destructibles[pi];
+        const bool broken = (pi < state.destructibles_broken.size() &&
+                             state.destructibles_broken[pi] != 0U);
+        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(prop.pos, frame.world_origin);
+        if (cp.x < -16.0F || cp.y < -16.0F ||
+            cp.x > static_cast<wope::f32>(kWorldCanvasWidth) + 16.0F ||
+            cp.y > static_cast<wope::f32>(kWorldCanvasHeight) + 16.0F) {
+            continue;
+        }
+        if (broken) {
+            if (prop.kind == 0U) {
+                renderer_.draw_rect_filled({cp.x - 3.0F, cp.y, 2.0F, 2.0F}, {255U, 128U, 24U, 255U});
+                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y - 2.0F, 2.0F, 1.0F}, {242U, 244U, 246U, 255U});
+                renderer_.draw_point({cp.x, cp.y + 2.0F}, {28U, 28U, 32U, 255U});
+            } else if (prop.kind == 1U) {
+                renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 1.0F, 3.0F, 2.0F}, {224U, 46U, 38U, 255U});
+                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y + 1.0F, 3.0F, 1.0F}, {242U, 244U, 246U, 255U});
+            } else if (prop.kind == 2U) {
+                renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 1.0F, 4.0F, 2.0F}, {132U, 90U, 48U, 255U});
+                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y + 1.0F, 3.0F, 2.0F}, {168U, 118U, 64U, 255U});
+                renderer_.draw_point({cp.x - 1.0F, cp.y + 3.0F}, {92U, 60U, 32U, 255U});
+            } else {
+                renderer_.draw_point({cp.x - 3.0F, cp.y - 1.0F}, {246U, 224U, 68U, 255U});
+                renderer_.draw_point({cp.x + 2.0F, cp.y - 2.0F}, {236U, 98U, 146U, 255U});
+                renderer_.draw_point({cp.x, cp.y + 2.0F}, {84U, 148U, 64U, 255U});
+                renderer_.draw_point({cp.x + 3.0F, cp.y + 1.0F}, {248U, 248U, 250U, 255U});
+            }
+            continue;
+        }
+        // Intact destructible props.
+        if (prop.kind == 0U) {
+            // Orange-white safety traffic cone.
+            renderer_.draw_rect_filled({cp.x - 2.0F, cp.y - 1.0F, 5.0F, 4.0F}, {30U, 30U, 34U, 255U});
+            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 2.0F, 3.0F, 4.0F}, {255U, 122U, 22U, 255U});
+            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F, 3.0F, 1.0F}, {246U, 248U, 250U, 255U});
+            renderer_.draw_point({cp.x, cp.y - 3.0F}, {255U, 138U, 28U, 255U});
+        } else if (prop.kind == 1U) {
+            // Red-white chicane foam bollard.
+            renderer_.draw_rect_filled({cp.x - 2.0F, cp.y - 3.0F, 5.0F, 6.0F}, {24U, 26U, 30U, 255U});
+            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 3.0F, 3.0F, 5.0F}, {226U, 42U, 34U, 255U});
+            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F, 3.0F, 2.0F}, {246U, 248U, 250U, 255U});
+        } else if (prop.kind == 2U) {
+            // Wooden paddock crate with cross-brace.
+            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 3.0F, 9.0F, 8.0F}, {36U, 26U, 18U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 2.0F, 7.0F, 6.0F}, {168U, 118U, 64U, 255U});
+            renderer_.draw_line({cp.x - 3.0F, cp.y - 2.0F}, {cp.x + 3.0F, cp.y + 3.0F}, {112U, 74U, 36U, 255U});
+            renderer_.draw_line({cp.x - 3.0F, cp.y + 3.0F}, {cp.x + 3.0F, cp.y - 2.0F}, {112U, 74U, 36U, 255U});
+        } else {
+            // Lush flower patch that scatters petals on impact.
+            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 3.0F, 8.0F, 6.0F}, {52U, 128U, 48U, 255U});
+            renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F}, {246U, 224U, 68U, 255U});
+            renderer_.draw_point({cp.x + 1.0F, cp.y - 2.0F}, {236U, 98U, 146U, 255U});
+            renderer_.draw_point({cp.x + 2.0F, cp.y + 1.0F}, {248U, 248U, 250U, 255U});
+            renderer_.draw_point({cp.x - 1.0F, cp.y + 1.0F}, {246U, 224U, 68U, 255U});
+        }
+    }
+
+    // Lingering burning fire hazards left behind by explosions.
+    for (wope::usize fi = 0U; fi < state.fires.size(); ++fi) {
+        const auto& fire = state.fires[fi];
+        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(fire.pos, frame.world_origin);
+        const wope::f32 fade = std::clamp(fire.life / 2.2F, 0.25F, 1.0F);
+        const wope::i32 base_r = std::max(3, static_cast<wope::i32>(fire.radius * fade));
+        const wope::f32 flick = std::sin(state.visual_clock * 16.0F + static_cast<wope::f32>(fi) * 2.1F);
+        const wope::f32 flick2 = std::cos(state.visual_clock * 21.0F + static_cast<wope::f32>(fi) * 3.3F);
+
+        draw_filled_circle(renderer_, cp, base_r, {34U, 26U, 24U, 255U});
+        draw_filled_circle(renderer_, {cp.x, cp.y - 1.0F}, std::max(2, base_r - 2),
+                           {218U, 42U, 20U, 255U});
+        draw_filled_circle(renderer_, {cp.x + std::round(flick), cp.y - 2.0F},
+                           std::max(1, static_cast<wope::i32>(base_r * 0.65F)),
+                           {255U, 128U, 22U, 255U});
+        if (fade > 0.35F) {
+            draw_filled_circle(renderer_, {cp.x + std::round(flick2), cp.y - 3.0F},
+                               std::max(1, static_cast<wope::i32>(base_r * 0.38F)),
+                               {255U, 232U, 88U, 255U});
+        }
+    }
+
     draw_particles(state.fx_particles);
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
@@ -1686,6 +2059,49 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                 renderer_.draw_rect_filled({lt.x - 1.0F, lt.y - 1.0F, 3.0F, 3.0F},
                                            {255U, 80U, 80U, 255U});
             }
+        }
+    }
+
+    // Small ambient birds: perched birds on grass/runoff and winged birds soaring overhead.
+    for (const auto& bird : state.birds) {
+        const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
+        if (ground.x < -20.0F || ground.y < -20.0F ||
+            ground.x > static_cast<wope::f32>(kWorldCanvasWidth) + 20.0F ||
+            ground.y > static_cast<wope::f32>(kWorldCanvasHeight) + 20.0F) {
+            continue;
+        }
+        wope::Color body{236U, 240U, 244U, 255U};
+        wope::Color wing{176U, 186U, 198U, 255U};
+        if (bird.tint == 1U) {
+            body = {38U, 42U, 50U, 255U};
+            wing = {68U, 74U, 86U, 255U};
+        } else if (bird.tint == 2U) {
+            body = {152U, 108U, 72U, 255U};
+            wing = {112U, 76U, 48U, 255U};
+        }
+
+        if (bird.state == BirdState::Perched) {
+            const bool peck = std::fmod(bird.peck_timer, 3.0F) < 0.22F;
+            renderer_.draw_rect_filled({ground.x - 1.0F, ground.y + 1.0F, 3.0F, 1.0F},
+                                       {24U, 28U, 24U, 255U});
+            renderer_.draw_rect_filled({ground.x - 1.0F, ground.y - 1.0F, 2.0F, 2.0F}, body);
+            renderer_.draw_point({ground.x + 1.0F, peck ? ground.y : ground.y - 1.0F},
+                                 {242U, 192U, 52U, 255U});
+        } else {
+            const wope::Vec2 bp = wope::components::snap_to_canvas_grid(
+                {bird.pos.x, bird.pos.y - bird.altitude}, frame.world_origin);
+            const wope::Vec2 sh = wope::components::snap_to_canvas_grid(
+                {bird.pos.x + bird.altitude * 0.45F, bird.pos.y + bird.altitude * 0.40F},
+                frame.world_origin);
+            renderer_.draw_rect_filled({sh.x - 1.0F, sh.y, 2.0F, 1.0F}, {20U, 24U, 22U, 255U});
+
+            const wope::f32 wsin = std::sin(bird.flap_phase);
+            const wope::f32 wy = (wsin > 0.35F) ? -1.0F : ((wsin < -0.35F) ? 1.0F : 0.0F);
+            renderer_.draw_point(bp, body);
+            renderer_.draw_point({bp.x - 1.0F, bp.y + wy}, wing);
+            renderer_.draw_point({bp.x - 2.0F, bp.y + wy}, wing);
+            renderer_.draw_point({bp.x + 1.0F, bp.y + wy}, wing);
+            renderer_.draw_point({bp.x + 2.0F, bp.y + wy}, wing);
         }
     }
 

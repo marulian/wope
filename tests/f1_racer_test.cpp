@@ -1137,6 +1137,167 @@ int test_damage_smoke_and_explosion() {
     return 0;
 }
 
+int test_world_effects() {
+    // 1) Car sprite sheet contains 2 distinct tire animation frames per car.
+    const auto car_rgba = f1_racer::build_car_sheet_rgba();
+    bool tire_frames_differ = false;
+    for (wope::u32 y = 0U; y < f1_racer::kCarSpriteSize && !tire_frames_differ; ++y) {
+        for (wope::u32 x = 0U; x < f1_racer::kCarSpriteSize; ++x) {
+            const wope::usize i0 =
+                (static_cast<wope::usize>(y) * f1_racer::kCarSheetWidth + x) * 4U;
+            const wope::usize i1 =
+                (static_cast<wope::usize>(y + f1_racer::kCarSpriteSize) * f1_racer::kCarSheetWidth + x) * 4U;
+            if (car_rgba[i0] != car_rgba[i1] || car_rgba[i0 + 1U] != car_rgba[i1 + 1U] ||
+                car_rgba[i0 + 2U] != car_rgba[i1 + 2U]) {
+                tire_frames_differ = true;
+                break;
+            }
+        }
+    }
+    if (!tire_frames_differ) {
+        return 120;
+    }
+
+    // 2) All 3 circuits populate destructible trackside props.
+    const std::array<f1_racer::CircuitId, 3> cids = {
+        f1_racer::CircuitId::Monza, f1_racer::CircuitId::Monaco, f1_racer::CircuitId::Suzuka};
+    for (auto cid : cids) {
+        const auto tr = f1_racer::build_track(cid);
+        if (tr.destructibles.size() < 12U) {
+            return 121;
+        }
+    }
+
+    // 3) Permanent skid marks, bird startle, fire burn damage, and prop destruction.
+    struct PropSfxRec {
+        bool saw_prop_break{false};
+        void on_sfx(const f1_racer::SfxEvent& ev) {
+            if (ev.id == f1_racer::SfxId::PropBreak) {
+                saw_prop_break = true;
+            }
+        }
+    };
+
+    const auto track = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    wope::ecs::World world{};
+    wope::EventBus events{};
+    PropSfxRec rec{};
+    events.dispatcher().sink<f1_racer::SfxEvent>().connect<&PropSfxRec::on_sfx>(&rec);
+    auto& reg = world.registry();
+
+    const auto state_e = world.create_entity();
+    auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+    state.skids.push_back(f1_racer::SkidParticle{.pos = {20.0F, 20.0F}, .life = 0.01F, .size = 2U});
+    state.fires.push_back(
+        f1_racer::FireHazard{.pos = track.destructibles[0].pos, .radius = 14.0F, .life = 8.0F, .max_life = 8.0F});
+    state.destructibles_broken.assign(track.destructibles.size(), 0U);
+
+    world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track, events);
+    f1_racer::CarVisualSyncSystem visual_sys{state_e, entt::null};
+    visual_sys.set_track(&track);
+
+    const auto car = world.create_entity();
+    const wope::Vec2 start_pos = track.destructibles[0].pos;
+    reg.emplace<wope::components::TransformComponent>(
+        car, wope::components::TransformComponent{.position = {start_pos.x, start_pos.y, 0.0F}});
+    reg.emplace<wope::components::SpriteComponent>(car);
+    reg.emplace<f1_racer::CarIdentityComponent>(
+        car, f1_racer::CarIdentityComponent{.car_index = 0U, .livery_index = 0U, .is_player = true});
+    reg.emplace<f1_racer::CarInputComponent>(car);
+    reg.emplace<f1_racer::CarPhysicsComponent>(
+        car, f1_racer::CarPhysicsComponent{.heading = 0.0F, .forward_speed = 90.0F, .health = 100.0F});
+
+    // Advance visuals for 5 seconds -> permanent skid mark must remain and birds must seed.
+    for (int i = 0; i < 60; ++i) {
+        visual_sys.update(reg, 1.0F / 12.0F);
+    }
+    if (state.skids.size() != 1U || state.birds.size() < 12U) {
+        return 122;
+    }
+
+    // Move car next to a perched bird and verify it startles into flight.
+    bool saw_perched = false;
+    wope::Vec2 bird_pos{};
+    for (const auto& b : state.birds) {
+        if (!b.crossing && b.state == f1_racer::BirdState::Perched) {
+            saw_perched = true;
+            bird_pos = b.pos;
+            break;
+        }
+    }
+    if (!saw_perched) {
+        return 123;
+    }
+    reg.get<wope::components::TransformComponent>(car).position = {bird_pos.x, bird_pos.y, 0.0F};
+    visual_sys.update(reg, 1.0F / 60.0F);
+    bool startled = false;
+    for (const auto& b : state.birds) {
+        if (!b.crossing && b.state == f1_racer::BirdState::Flying) {
+            startled = true;
+            break;
+        }
+    }
+    if (!startled) {
+        return 124;
+    }
+
+    // Place car on destructible[0] + fire hazard -> prop breaks + debris + fire damages car.
+    reg.get<wope::components::TransformComponent>(car).position = {start_pos.x, start_pos.y, 0.0F};
+    state.fx_particles.clear();
+    world.run_phase(wope::ecs::SystemPhase::Update, 0.25F);
+    events.flush();
+    if (state.destructibles_broken[0] != 1U || !rec.saw_prop_break ||
+        state.fx_particles.size() < 6U ||
+        reg.get<f1_racer::CarPhysicsComponent>(car).health >= 100.0F) {
+        return 125;
+    }
+
+    // 4) Snapshot roundtrip preserves fires and destructibles_broken.
+    wope::ecs::World mp_world{};
+    wope::EventBus mp_events{};
+    auto& mp_reg = mp_world.registry();
+    const auto mp_state_e = mp_world.create_entity();
+    auto& mp_state = mp_reg.emplace<f1_racer::RaceStateComponent>(mp_state_e);
+    mp_state.circuit_id = f1_racer::CircuitId::Monza;
+    mp_state.phase = f1_racer::RacePhase::Racing;
+    mp_state.is_multiplayer = true;
+    mp_state.human_count = 2U;
+    mp_state.local_car_index = 0U;
+    std::array<entt::entity, f1_racer::kCarCount> mp_cars{};
+    spawn_mp_cars(mp_world, track, mp_state, 2U, 0U, mp_cars);
+    f1_racer::F1Simulation sim{mp_reg, mp_events};
+    sim.reset(
+        f1_racer::F1SimConfig{
+            .circuit_id = f1_racer::CircuitId::Monza,
+            .match_seed = 0x12345600ULL,
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .total_laps = f1_racer::kTotalLaps,
+        },
+        &track, mp_state_e, mp_cars);
+    mp_state.fires.push_back(f1_racer::FireHazard{.pos = {120.0F, 240.0F}, .radius = 12.0F, .life = 6.5F, .max_life = 10.0F});
+    mp_state.destructibles_broken.assign(track.destructibles.size(), 0U);
+    mp_state.destructibles_broken[2] = 1U;
+
+    std::vector<wope::u8> snap{};
+    wope::net::ByteWriter writer{snap};
+    sim.save_state(writer);
+    const wope::u64 expected_hash = wope::net::compute_simulation_hash(sim);
+    mp_state.fires.clear();
+    mp_state.destructibles_broken[2] = 0U;
+    wope::net::ByteReader reader{snap};
+    if (!sim.load_state(reader)) {
+        return 126;
+    }
+    if (mp_state.fires.size() != 1U || mp_state.fires[0].life != 6.5F ||
+        mp_state.destructibles_broken[2] != 1U ||
+        wope::net::compute_simulation_hash(sim) != expected_hash) {
+        return 127;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1174,6 +1335,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_damage_smoke_and_explosion(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_world_effects(); rc != 0) {
         return rc;
     }
     return 0;
