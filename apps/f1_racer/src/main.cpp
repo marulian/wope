@@ -681,6 +681,19 @@ private:
                                   .volume = 0.05F,
                                   .waveform = SynthWaveform::Triangle});
                 break;
+            case f1_racer::SfxId::Explosion:
+                audio_.play_tone({.freq_start_hz = 160.0F,
+                                  .freq_end_hz = 32.0F,
+                                  .duration_sec = 0.42F,
+                                  .volume = 0.34F,
+                                  .waveform = SynthWaveform::Noise});
+                audio_.play_tone({.freq_start_hz = 96.0F,
+                                  .freq_end_hz = 28.0F,
+                                  .duration_sec = 0.35F,
+                                  .volume = 0.28F,
+                                  .waveform = SynthWaveform::Square,
+                                  .delay_sec = 0.04F});
+                break;
         }
     }
 
@@ -882,32 +895,42 @@ private:
         const wope::u32 disp_lap =
             std::min(state.total_laps, timing.laps_completed + 1U);
         char lap_buf[16]{};
-        std::snprintf(lap_buf, sizeof(lap_buf), "LAP %u/%u", disp_lap, state.total_laps);
-        wope::draw_pixel_text(renderer(), {34.0F, 7.0F}, lap_buf, kTextWhite, 1);
+        std::snprintf(lap_buf, sizeof(lap_buf), "L%u/%u", disp_lap, state.total_laps);
+        wope::draw_pixel_text(renderer(), {32.0F, 7.0F}, lap_buf, kTextWhite, 1);
 
         // Live lap timer.
         const std::string curr_str = f1_racer::format_lap_time(timing.current_lap_time);
-        wope::draw_pixel_text(renderer(), {69.0F, 7.0F}, curr_str, kGold, 1);
+        wope::draw_pixel_text(renderer(), {52.0F, 7.0F}, curr_str, kGold, 1);
 
         // Personal best.
-        wope::draw_pixel_text(renderer(), {105.0F, 7.0F}, "PB", kGreen, 1);
-        wope::draw_pixel_text(renderer(), {115.0F, 7.0F},
+        wope::draw_pixel_text(renderer(), {88.0F, 7.0F}, "PB", kGreen, 1);
+        wope::draw_pixel_text(renderer(), {98.0F, 7.0F},
                               f1_racer::format_lap_time(timing.best_lap_time), kTextWhite, 1);
 
         // Overall fastest lap.
-        wope::draw_pixel_text(renderer(), {152.0F, 7.0F}, "FL", kPurple, 1);
-        wope::draw_pixel_text(renderer(), {162.0F, 7.0F},
+        wope::draw_pixel_text(renderer(), {134.0F, 7.0F}, "FL", kPurple, 1);
+        wope::draw_pixel_text(renderer(), {144.0F, 7.0F},
                               f1_racer::format_lap_time(state.overall_best_lap), kTextWhite, 1);
 
         // Speedometer.
         char spd_buf[16]{};
-        std::snprintf(spd_buf, sizeof(spd_buf), "%3dKMH", f1_racer::speed_to_kmh(phys.forward_speed));
-        wope::draw_pixel_text(renderer(), {202.0F, 7.0F}, spd_buf, kCyan, 1);
+        std::snprintf(spd_buf, sizeof(spd_buf), "%3dKM", f1_racer::speed_to_kmh(phys.forward_speed));
+        wope::draw_pixel_text(renderer(), {181.0F, 7.0F}, spd_buf, kCyan, 1);
+
+        // Car health gauge.
+        const wope::f32 hp_ratio =
+            phys.max_health > 0.0F ? std::clamp(phys.health / phys.max_health, 0.0F, 1.0F) : 0.0F;
+        const wope::Color hp_col =
+            hp_ratio > 0.50F ? kGreen : (hp_ratio > 0.25F ? kGold : kF1Red);
+        wope::draw_pixel_text(renderer(), {209.0F, 7.0F}, "HP",
+                              hp_ratio < 0.35F ? kF1Red : kTextMuted, 1);
+        wope::ui::draw_progress_bar(renderer(), {220.0F, 6.0F, 40.0F, 7.0F}, hp_ratio, hp_col,
+                                    {30U, 36U, 46U, 255U}, kPanelBorder);
 
         // ERS energy gauge.
-        wope::draw_pixel_text(renderer(), {236.0F, 7.0F}, "ERS",
+        wope::draw_pixel_text(renderer(), {265.0F, 7.0F}, "ER",
                               phys.ers_active ? kGold : kTextMuted, 1);
-        wope::ui::draw_progress_bar(renderer(), {252.0F, 6.0F, 62.0F, 7.0F}, phys.ers_energy,
+        wope::ui::draw_progress_bar(renderer(), {276.0F, 6.0F, 39.0F, 7.0F}, phys.ers_energy,
                                     phys.ers_active ? kGold : kCyan, {30U, 36U, 46U, 255U},
                                     kPanelBorder);
     }

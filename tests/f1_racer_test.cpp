@@ -955,6 +955,91 @@ int test_multiplayer_disconnect_ai_takeover() {
     return 0;
 }
 
+int test_damage_smoke_and_explosion() {
+    struct SfxRecorder {
+        bool saw_explosion{false};
+        void on_sfx(const f1_racer::SfxEvent& ev) {
+            if (ev.id == f1_racer::SfxId::Explosion) {
+                saw_explosion = true;
+            }
+        }
+    };
+
+    const auto track = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    wope::ecs::World world{};
+    wope::EventBus events{};
+    SfxRecorder sfx{};
+    events.dispatcher().sink<f1_racer::SfxEvent>().connect<&SfxRecorder::on_sfx>(&sfx);
+    auto& reg = world.registry();
+
+    const auto state_e = world.create_entity();
+    reg.emplace<f1_racer::RaceStateComponent>(state_e);
+    world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track, events);
+    f1_racer::CarVisualSyncSystem visual_sys{state_e, entt::null};
+
+    const auto s0 = track.sample_at_distance(0.0F);
+    const auto car = world.create_entity();
+    const wope::Vec2 wall_pos = s0.pos + s0.normal * (track.corridor_half_width - 7.0F);
+    reg.emplace<wope::components::TransformComponent>(
+        car, wope::components::TransformComponent{.position = {wall_pos.x, wall_pos.y, 0.0F}});
+    reg.emplace<wope::components::SpriteComponent>(car);
+    reg.emplace<f1_racer::CarIdentityComponent>(
+        car, f1_racer::CarIdentityComponent{.car_index = 0U, .livery_index = 0U, .is_player = true});
+    reg.emplace<f1_racer::CarInputComponent>(
+        car, f1_racer::CarInputComponent{.throttle = 1.0F, .brake = 0.0F, .steer = 0.0F});
+    reg.emplace<f1_racer::CarPhysicsComponent>(
+        car, f1_racer::CarPhysicsComponent{
+                 .heading = std::atan2(s0.normal.y, s0.normal.x),
+                 .velocity = s0.normal * 160.0F,
+                 .forward_speed = 160.0F,
+                 .health = 100.0F,
+             });
+    reg.emplace<f1_racer::RacerTimingComponent>(car);
+
+    // First hard barrier hit deals damage without destroying the car immediately.
+    world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+    events.flush();
+    auto& phys = reg.get<f1_racer::CarPhysicsComponent>(car);
+    if (phys.health >= 100.0F || phys.destroyed) {
+        return 110;
+    }
+
+    // Drop health below 45% and verify smoke particles emit.
+    phys.health = 20.0F;
+    reg.get<f1_racer::RaceStateComponent>(state_e).skids.clear();
+    for (int i = 0; i < 40; ++i) {
+        visual_sys.update(reg, 1.0F / 60.0F);
+    }
+    if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.empty() ||
+        reg.get<f1_racer::RaceStateComponent>(state_e).visual_clock <= 0.0F) {
+        return 111;
+    }
+
+    // One more hard wall hit pushes health to 0 -> explosion & DNF.
+    phys.hit_cooldown = 0.0F;
+    phys.velocity = s0.normal * 180.0F;
+    phys.forward_speed = 180.0F;
+    reg.get<wope::components::TransformComponent>(car).position = {wall_pos.x, wall_pos.y, 0.0F};
+    world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+    events.flush();
+
+    if (!phys.destroyed || phys.health != 0.0F || phys.explosion_timer <= 0.0F || !sfx.saw_explosion) {
+        return 112;
+    }
+    const auto& timing = reg.get<f1_racer::RacerTimingComponent>(car);
+    if (!timing.dnf || !timing.finished) {
+        return 113;
+    }
+
+    // Explosion particle burst emits immediately.
+    reg.get<f1_racer::RaceStateComponent>(state_e).skids.clear();
+    visual_sys.update(reg, 1.0F / 60.0F);
+    if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.empty()) {
+        return 114;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -989,6 +1074,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_multiplayer_disconnect_ai_takeover(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_damage_smoke_and_explosion(); rc != 0) {
         return rc;
     }
     return 0;
