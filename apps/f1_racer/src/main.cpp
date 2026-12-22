@@ -721,40 +721,56 @@ private:
                                   .volume = 0.05F,
                                   .waveform = SynthWaveform::Triangle});
                 break;
-            case f1_racer::SfxId::Explosion:
-                shake_timer_ = 0.72F;
-                shake_intensity_ = 6.5F;
-                flash_timer_ = 0.135F;
+            case f1_racer::SfxId::Explosion: {
+                wope::f32 atten = 1.0F;
+                wope::f32 audio_gain = 1.0F;
+                if (event.has_pos) {
+                    const auto cam =
+                        wope::components::resolve_primary_camera(scene_.world().registry());
+                    const wope::f32 dist = wope::distance(event.world_pos, cam.position);
+                    atten = (dist <= 56.0F)
+                                ? 1.0F
+                                : std::clamp(1.0F - (dist - 56.0F) / 224.0F, 0.0F, 1.0F);
+                    audio_gain = std::clamp(1.0F - dist / 460.0F, 0.15F, 1.0F);
+                }
+
+                if (atten > 0.05F) {
+                    shake_timer_ = std::max(shake_timer_, 0.72F * atten);
+                    shake_intensity_ = std::max(shake_intensity_, 6.5F * atten);
+                }
+                if (atten >= 0.75F) {
+                    flash_timer_ = std::max(flash_timer_, 0.135F);
+                } else if (atten >= 0.35F) {
+                    // Mid-distance blasts show only the edge border (below 0.095F whiteout).
+                    flash_timer_ = std::max(flash_timer_, 0.085F);
+                }
+
+                // 4 balanced voices (sum <= 0.90 to avoid clipping and leave 4/8 voices free).
                 audio_.play_tone({.freq_start_hz = 240.0F,
                                   .freq_end_hz = 26.0F,
-                                  .duration_sec = 0.65F,
-                                  .volume = 0.40F,
+                                  .duration_sec = 0.58F,
+                                  .volume = 0.28F * audio_gain,
                                   .waveform = SynthWaveform::Noise});
-                audio_.play_tone({.freq_start_hz = 110.0F,
+                audio_.play_tone({.freq_start_hz = 108.0F,
                                   .freq_end_hz = 22.0F,
-                                  .duration_sec = 0.60F,
-                                  .volume = 0.36F,
+                                  .duration_sec = 0.54F,
+                                  .volume = 0.24F * audio_gain,
                                   .waveform = SynthWaveform::Square,
                                   .delay_sec = 0.02F});
-                audio_.play_tone({.freq_start_hz = 180.0F,
-                                  .freq_end_hz = 40.0F,
-                                  .duration_sec = 0.28F,
-                                  .volume = 0.28F,
+                audio_.play_tone({.freq_start_hz = 175.0F,
+                                  .freq_end_hz = 38.0F,
+                                  .duration_sec = 0.26F,
+                                  .volume = 0.20F * audio_gain,
                                   .waveform = SynthWaveform::Noise,
                                   .delay_sec = 0.16F});
-                audio_.play_tone({.freq_start_hz = 68.0F,
+                audio_.play_tone({.freq_start_hz = 66.0F,
                                   .freq_end_hz = 20.0F,
-                                  .duration_sec = 0.55F,
-                                  .volume = 0.26F,
+                                  .duration_sec = 0.52F,
+                                  .volume = 0.18F * audio_gain,
                                   .waveform = SynthWaveform::Triangle,
                                   .delay_sec = 0.18F});
-                audio_.play_tone({.freq_start_hz = 150.0F,
-                                  .freq_end_hz = 34.0F,
-                                  .duration_sec = 0.30F,
-                                  .volume = 0.22F,
-                                  .waveform = SynthWaveform::Noise,
-                                  .delay_sec = 0.34F});
                 break;
+            }
         }
     }
 

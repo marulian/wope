@@ -21,7 +21,8 @@ namespace f1_racer {
 
 namespace {
 
-constexpr wope::usize kMaxSkids = 420U;
+constexpr wope::usize kMaxSkids = 260U;
+constexpr wope::usize kMaxFxParticles = 320U;
 
 struct SurfaceParams {
     wope::f32 max_speed{185.0F};
@@ -63,18 +64,29 @@ struct SurfaceParams {
     return entt::null;
 }
 
-void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
-              wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}) {
-    if (state.skids.size() >= kMaxSkids) {
-        state.skids.erase(state.skids.begin());
+void push_particle(std::vector<SkidParticle>& buf, wope::usize cap, wope::Vec2 pos,
+                   wope::Color color, wope::f32 life, wope::u8 size,
+                   wope::Vec2 vel = {0.0F, 0.0F}) {
+    if (buf.size() >= cap) {
+        buf.erase(buf.begin());
     }
-    state.skids.push_back(SkidParticle{
+    buf.push_back(SkidParticle{
         .pos = pos,
         .vel = vel,
         .color = color,
         .life = life,
         .size = size,
     });
+}
+
+void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
+              wope::u8 size) {
+    push_particle(state.skids, kMaxSkids, pos, color, life, size);
+}
+
+void add_fx(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
+            wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}) {
+    push_particle(state.fx_particles, kMaxFxParticles, pos, color, life, size, vel);
 }
 
 void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsComponent& phys,
@@ -93,7 +105,12 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
             timing->finished = false;
         }
         if (!suppress_sfx) {
-            events.enqueue<SfxEvent>(SfxEvent{.id = SfxId::Explosion, .pitch_hint = 1.0F});
+            SfxEvent ev{.id = SfxId::Explosion, .pitch_hint = 1.0F};
+            if (const auto* tf = registry.try_get<wope::components::TransformComponent>(entity)) {
+                ev.has_pos = true;
+                ev.world_pos = {tf->position.x, tf->position.y};
+            }
+            events.enqueue<SfxEvent>(ev);
         }
     }
 }
@@ -1153,17 +1170,20 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
     auto& state = registry.get<RaceStateComponent>(state_entity_);
     state.visual_clock += dt;
 
-    // Decay and drift skid/dust/smoke/fire particles.
-    for (auto it = state.skids.begin(); it != state.skids.end();) {
-        it->life -= dt;
-        if (it->life <= 0.0F) {
-            it = state.skids.erase(it);
-        } else {
-            it->pos += it->vel * dt;
-            it->vel = it->vel * std::exp(-2.2F * dt);
-            ++it;
+    auto decay_particles = [dt](std::vector<SkidParticle>& buf) {
+        for (auto it = buf.begin(); it != buf.end();) {
+            it->life -= dt;
+            if (it->life <= 0.0F) {
+                it = buf.erase(it);
+            } else {
+                it->pos += it->vel * dt;
+                it->vel = it->vel * std::exp(-2.2F * dt);
+                ++it;
+            }
         }
-    }
+    };
+    decay_particles(state.skids);
+    decay_particles(state.fx_particles);
 
     auto view = registry.view<wope::components::TransformComponent,
                               wope::components::SpriteComponent, CarIdentityComponent,
@@ -1206,14 +1226,14 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                 const wope::Color dust_col = phys.surface == SurfaceType::Gravel
                                                  ? wope::Color{206U, 190U, 148U, 255U}
                                                  : wope::Color{96U, 144U, 72U, 255U};
-                add_skid(state, rear_l, dust_col, 0.45F, 2U);
-                add_skid(state, rear_r, dust_col, 0.45F, 2U);
+                add_fx(state, rear_l, dust_col, 0.45F, 2U);
+                add_fx(state, rear_r, dust_col, 0.45F, 2U);
             }
             if (phys.ers_active) {
                 const wope::Color spark =
                     (visual_rng_.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
                                                         : wope::Color{64U, 232U, 255U, 255U};
-                add_skid(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
+                add_fx(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
             }
 
             // Engine damage smoke when low on health (< 45% HP).
@@ -1245,19 +1265,19 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                             sz = 3U;
                         }
                     }
-                    add_skid(state, spawn, smoke_col, critical ? 0.65F : 0.48F, sz, drift);
+                    add_fx(state, spawn, smoke_col, critical ? 0.65F : 0.48F, sz, drift);
                 }
             }
         } else {
-            // Destroyed car: staged high-energy explosion burst, debris, then towering smoke plume.
+            // Destroyed car: staged burst sized to coexist inside fx_particles without evicting skids.
             if (phys.explosion_timer > 0.0F) {
                 const wope::f32 t =
                     1.0F - std::clamp(phys.explosion_timer / kExplosionDuration, 0.0F, 1.0F);
-                const int burst_count = (t < 0.30F) ? 10 : ((t < 0.72F) ? 6 : 4);
+                const int burst_count = (t < 0.20F) ? 8 : ((t < 0.65F) ? 4 : 2);
                 for (int k = 0; k < burst_count; ++k) {
                     const wope::f32 ang = visual_rng_.next_unit_f32() * kTwoPi;
-                    const wope::f32 base_spd = (t < 0.30F) ? 55.0F : 26.0F;
-                    const wope::f32 spd_span = (t < 0.30F) ? 115.0F : 68.0F;
+                    const wope::f32 base_spd = (t < 0.20F) ? 55.0F : 26.0F;
+                    const wope::f32 spd_span = (t < 0.20F) ? 115.0F : 68.0F;
                     const wope::f32 spd = base_spd + visual_rng_.next_unit_f32() * spd_span;
                     const wope::Vec2 evel{std::cos(ang) * spd,
                                           std::sin(ang) * spd - (t > 0.55F ? 22.0F : 10.0F)};
@@ -1268,13 +1288,13 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                     const wope::u32 c_pick = visual_rng_.next_u32() % 6U;
                     wope::Color ecol{255U, 246U, 152U, 255U};
                     wope::u8 sz = 3U;
-                    wope::f32 life = 0.42F + visual_rng_.next_unit_f32() * 0.48F;
+                    wope::f32 life = 0.36F + visual_rng_.next_unit_f32() * 0.42F;
                     if (t > 0.68F && c_pick >= 2U) {
                         // Billowing dark smoke in final blast stage.
                         ecol = (c_pick & 1U) == 0U ? wope::Color{34U, 36U, 42U, 255U}
                                                    : wope::Color{68U, 66U, 68U, 255U};
                         sz = (c_pick == 5U) ? 5U : 4U;
-                        life = 0.85F + visual_rng_.next_unit_f32() * 0.55F;
+                        life = 0.72F + visual_rng_.next_unit_f32() * 0.42F;
                     } else if (c_pick == 0U && t < 0.45F) {
                         ecol = {255U, 250U, 196U, 255U};
                         sz = 2U;
@@ -1291,14 +1311,14 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                         // Flying charred debris chunks.
                         ecol = {28U, 26U, 28U, 255U};
                         sz = 3U;
-                        life = 0.72F + visual_rng_.next_unit_f32() * 0.45F;
+                        life = 0.62F + visual_rng_.next_unit_f32() * 0.35F;
                     } else {
                         // Thick dark smoke puff.
                         ecol = {58U, 56U, 60U, 255U};
                         sz = 5U;
-                        life = 0.80F + visual_rng_.next_unit_f32() * 0.50F;
+                        life = 0.68F + visual_rng_.next_unit_f32() * 0.42F;
                     }
-                    add_skid(state, spawn, ecol, life, sz, evel);
+                    add_fx(state, spawn, ecol, life, sz, evel);
                 }
             } else if ((visual_rng_.next_u32() & 1U) == 0U) {
                 const wope::f32 jx = (visual_rng_.next_unit_f32() - 0.5F) * 12.0F;
@@ -1314,8 +1334,8 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                                              : ((roll & 4U) == 0U
                                                     ? wope::Color{32U, 34U, 40U, 255U}
                                                     : wope::Color{62U, 64U, 70U, 255U});
-                add_skid(state, {pos.x + jx, pos.y + jy - 2.0F}, scol,
-                         ember ? 0.38F : 1.15F, ember ? 2U : 4U, drift);
+                add_fx(state, {pos.x + jx, pos.y + jy - 2.0F}, scol,
+                       ember ? 0.36F : 0.95F, ember ? 2U : 4U, drift);
             }
         }
 
@@ -1440,12 +1460,16 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         }
     }
 
-    // Skid marks, dust, smoke, and explosion sparks.
-    for (const auto& s : state.skids) {
-        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
-        const wope::f32 sz = static_cast<wope::f32>(s.size);
-        renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
-    }
+    // Skid marks on the road surface, then transient dust, sparks, smoke, and explosion debris.
+    auto draw_particles = [&](const std::vector<SkidParticle>& buf) {
+        for (const auto& s : buf) {
+            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(s.pos, frame.world_origin);
+            const wope::f32 sz = static_cast<wope::f32>(s.size);
+            renderer_.draw_rect_filled(wope::RectF{cp.x, cp.y, sz, sz}, s.color);
+        }
+    };
+    draw_particles(state.skids);
+    draw_particles(state.fx_particles);
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
     if (!track_->samples.empty()) {

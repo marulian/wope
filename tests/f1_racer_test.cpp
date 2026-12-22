@@ -958,9 +958,11 @@ int test_multiplayer_disconnect_ai_takeover() {
 int test_damage_smoke_and_explosion() {
     struct SfxRecorder {
         bool saw_explosion{false};
+        bool explosion_has_pos{false};
         void on_sfx(const f1_racer::SfxEvent& ev) {
             if (ev.id == f1_racer::SfxId::Explosion) {
                 saw_explosion = true;
+                explosion_has_pos = ev.has_pos;
             }
         }
     };
@@ -1004,18 +1006,18 @@ int test_damage_smoke_and_explosion() {
         return 110;
     }
 
-    // Drop health below 45% and verify smoke particles emit.
+    // Drop health below 45% and verify smoke particles emit into fx_particles.
     phys.health = 20.0F;
-    reg.get<f1_racer::RaceStateComponent>(state_e).skids.clear();
+    reg.get<f1_racer::RaceStateComponent>(state_e).fx_particles.clear();
     for (int i = 0; i < 40; ++i) {
         visual_sys.update(reg, 1.0F / 60.0F);
     }
-    if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.empty() ||
+    if (reg.get<f1_racer::RaceStateComponent>(state_e).fx_particles.empty() ||
         reg.get<f1_racer::RaceStateComponent>(state_e).visual_clock <= 0.0F) {
         return 111;
     }
 
-    // One more hard wall hit pushes health to 0 -> explosion & DNF.
+    // One more hard wall hit pushes health to 0 -> explosion & DNF with world position.
     phys.hit_cooldown = 0.0F;
     phys.velocity = s0.normal * 180.0F;
     phys.forward_speed = 180.0F;
@@ -1024,7 +1026,8 @@ int test_damage_smoke_and_explosion() {
     events.flush();
 
     if (!phys.destroyed || phys.health != 0.0F ||
-        phys.explosion_timer < f1_racer::kExplosionDuration * 0.9F || !sfx.saw_explosion) {
+        phys.explosion_timer < f1_racer::kExplosionDuration * 0.9F || !sfx.saw_explosion ||
+        !sfx.explosion_has_pos) {
         return 112;
     }
     const auto& timing = reg.get<f1_racer::RacerTimingComponent>(car);
@@ -1032,10 +1035,13 @@ int test_damage_smoke_and_explosion() {
         return 113;
     }
 
-    // Dramatic explosion particle burst emits immediately.
-    reg.get<f1_racer::RaceStateComponent>(state_e).skids.clear();
+    // Dramatic explosion burst emits into fx_particles without evicting persistent skid marks.
+    auto& st = reg.get<f1_racer::RaceStateComponent>(state_e);
+    st.skids.clear();
+    st.skids.push_back(f1_racer::SkidParticle{.pos = {10.0F, 10.0F}, .life = 2.0F, .size = 2U});
+    st.fx_particles.clear();
     visual_sys.update(reg, 1.0F / 60.0F);
-    if (reg.get<f1_racer::RaceStateComponent>(state_e).skids.size() < 8U) {
+    if (st.fx_particles.size() < 8U || st.skids.size() != 1U) {
         return 114;
     }
 
