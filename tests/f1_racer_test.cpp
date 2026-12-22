@@ -231,6 +231,33 @@ int test_physics_and_barriers() {
         return 32;
     }
 
+    // Holding ERS alone implies full throttle in both decoding and physics.
+    {
+        wope::PlayerInputFrame ers_only_frame{};
+        ers_only_frame.buttons = f1_racer::kInputBtnErs;
+        const auto decoded = f1_racer::decode_f1_input(ers_only_frame);
+        if (!decoded.ers || std::abs(decoded.throttle - 1.0F) > 1.0e-4F ||
+            decoded.brake != 0.0F) {
+            return 34;
+        }
+
+        reg.get<wope::components::TransformComponent>(car).position = {s0.pos.x, s0.pos.y, 0.0F};
+        auto& p = reg.get<f1_racer::CarPhysicsComponent>(car);
+        p.heading = std::atan2(s0.tangent.y, s0.tangent.x);
+        p.velocity = {0.0F, 0.0F};
+        p.forward_speed = 0.0F;
+        p.ers_energy = 1.0F;
+        p.ers_active = false;
+        reg.get<f1_racer::CarInputComponent>(car) = {
+            .throttle = 0.0F, .brake = 0.0F, .steer = 0.0F, .ers = true};
+        for (int i = 0; i < 60; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.forward_speed <= 80.0F || p.ers_energy >= 0.90F) {
+            return 35;
+        }
+    }
+
     // Off-track grass slowdown check.
     const auto grass_pos = s0.pos + s0.normal * (track.road_half_width + 10.0F);
     reg.get<wope::components::TransformComponent>(car).position = {grass_pos.x, grass_pos.y, 0.0F};
