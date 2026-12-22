@@ -427,7 +427,7 @@ protected:
                 reg.valid(player_entity_)) {
                 const auto& p_in = reg.get<f1_racer::CarInputComponent>(player_entity_);
                 const auto& p_ph = reg.get<f1_racer::CarPhysicsComponent>(player_entity_);
-                if (p_in.throttle > 0.15F || std::abs(p_ph.forward_speed) > 20.0F) {
+                if (p_in.throttle > 0.15F || p_in.ers || std::abs(p_ph.forward_speed) > 20.0F) {
                     const wope::f32 ratio =
                         std::clamp(std::abs(p_ph.forward_speed) / 185.0F, 0.0F, 1.15F);
                     events().enqueue<f1_racer::SfxEvent>(

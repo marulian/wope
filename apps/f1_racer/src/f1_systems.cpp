@@ -314,6 +314,9 @@ CarInputComponent decode_f1_input(const wope::PlayerInputFrame& frame) noexcept 
                         : 1.0F;
     }
     out.ers = frame.has_button(kInputBtnErs);
+    if (out.ers) {
+        out.throttle = 1.0F;
+    }
     return out;
 }
 
@@ -344,7 +347,7 @@ wope::PlayerInputFrame sample_local_f1_input(const wope::Input& input) noexcept 
     const wope::Vec2 stick = input.gamepad_left_stick(0U, 0.18F);
 
     CarInputComponent raw{};
-    raw.throttle = gas ? 1.0F : std::clamp(rt, 0.0F, 1.0F);
+    raw.throttle = (gas || ers) ? 1.0F : std::clamp(rt, 0.0F, 1.0F);
     raw.brake = brk ? 1.0F : std::clamp(lt, 0.0F, 1.0F);
     wope::f32 steer = 0.0F;
     if (left) {
@@ -928,8 +931,11 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         }
         phys.slipstream_factor = slipstream;
 
+        // Holding ERS boost implies full throttle so players never need to press both gas and ERS.
+        const wope::f32 effective_throttle = input.ers ? 1.0F : input.throttle;
+
         // ERS boost energy & recharge.
-        const bool want_ers = input.ers && input.throttle > 0.2F && phys.ers_energy > 0.05F;
+        const bool want_ers = input.ers && effective_throttle > 0.2F && phys.ers_energy > 0.05F;
         if (want_ers) {
             const bool just_activated = !phys.ers_active;
             phys.ers_active = true;
@@ -953,8 +959,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::f32 accel_power =
             surf.accel * (phys.ers_active ? 1.38F : 1.0F) + slipstream * 22.0F;
 
-        if (input.throttle > 0.0F) {
-            v_fwd += input.throttle * accel_power * dt;
+        if (effective_throttle > 0.0F) {
+            v_fwd += effective_throttle * accel_power * dt;
         }
         if (input.brake > 0.0F) {
             if (v_fwd > 4.0F) {
