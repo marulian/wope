@@ -155,14 +155,16 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track) noexcept {
                 }
             }
         } else {
-            // Pixel tree with drop shadow and canopy highlight.
+            // Pixel tree with drop shadow and canopy highlight (snow-frosted pine on ice tracks).
             const wope::i32 r = std::max(4, hw);
+            const wope::Color shadow_col = track.palette.is_ice_track
+                                               ? wope::Color{142U, 168U, 192U, 255U}
+                                               : wope::Color{22U, 48U, 24U, 255U};
             for (wope::i32 dy = -r; dy <= r + 2; ++dy) {
                 for (wope::i32 dx = -r; dx <= r + 2; ++dx) {
                     const wope::i32 s_d2 = (dx - 2) * (dx - 2) + (dy - 2) * (dy - 2);
                     if (s_d2 <= r * r) {
-                        set_px(buf, kTrackWidth, kTrackHeight, cx + dx, cy + dy,
-                               {22U, 48U, 24U, 255U});
+                        set_px(buf, kTrackWidth, kTrackHeight, cx + dx, cy + dy, shadow_col);
                     }
                 }
             }
@@ -174,13 +176,25 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track) noexcept {
                     }
                     const wope::u32 h = hash_xy(static_cast<wope::u32>(std::max(0, cx + dx)),
                                                 static_cast<wope::u32>(std::max(0, cy + dy)));
-                    wope::Color col{28U, 88U, 36U, 255U};
-                    if (dx + dy < -r / 3) {
-                        col = (h & 1U) == 0U ? wope::Color{64U, 146U, 58U, 255U}
-                                             : wope::Color{50U, 128U, 48U, 255U};
-                    } else if (dx + dy < r / 3) {
-                        col = (h & 1U) == 0U ? wope::Color{38U, 108U, 44U, 255U}
-                                             : wope::Color{32U, 96U, 38U, 255U};
+                    wope::Color col{};
+                    if (track.palette.is_ice_track) {
+                        col = {26U, 72U, 78U, 255U};
+                        if (dx + dy < -r / 4) {
+                            col = (h & 1U) == 0U ? wope::Color{226U, 242U, 252U, 255U}
+                                                 : wope::Color{198U, 224U, 244U, 255U};
+                        } else if (dx + dy < r / 3) {
+                            col = (h & 1U) == 0U ? wope::Color{38U, 96U, 98U, 255U}
+                                                 : wope::Color{26U, 72U, 78U, 255U};
+                        }
+                    } else {
+                        col = {28U, 88U, 36U, 255U};
+                        if (dx + dy < -r / 3) {
+                            col = (h & 1U) == 0U ? wope::Color{64U, 146U, 58U, 255U}
+                                                 : wope::Color{50U, 128U, 48U, 255U};
+                        } else if (dx + dy < r / 3) {
+                            col = (h & 1U) == 0U ? wope::Color{38U, 108U, 44U, 255U}
+                                                 : wope::Color{32U, 96U, 38U, 255U};
+                        }
                     }
                     set_px(buf, kTrackWidth, kTrackHeight, cx + dx, cy + dy, col);
                 }
@@ -366,6 +380,25 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track) {
                     }
                     break;
                 }
+                case SurfaceType::Ice: {
+                    const wope::u32 sheen = ((x * 2U + y) / 18U) & 1U;
+                    col = sheen == 0U ? pal.asphalt_a : pal.asphalt_b;
+                    // Polished icy racing groove near the centerline.
+                    if (abs_off < track.road_half_width * 0.42F && (h & 3U) != 0U) {
+                        col = pal.groove;
+                    }
+                    // Specular ice flecks and subtle surface frost cracks.
+                    if ((h & 31U) == 0U) {
+                        col = {214U, 240U, 255U, 255U};
+                    } else if ((h & 127U) == 7U) {
+                        col = {184U, 224U, 246U, 255U};
+                    }
+                    // Crisp white track limit lines along edges.
+                    if (abs_off >= track.road_half_width - 1.5F) {
+                        col = pal.line_white;
+                    }
+                    break;
+                }
                 case SurfaceType::Kerb: {
                     const wope::i32 stripe = static_cast<wope::i32>(std::floor(smp.arc_s / 8.0F));
                     col = (stripe & 1) == 0 ? pal.kerb_a : pal.kerb_b;
@@ -374,7 +407,8 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track) {
                 case SurfaceType::Gravel: {
                     col = ((h & 1U) == 0U) ? pal.gravel_a : pal.gravel_b;
                     if ((h & 15U) == 0U) {
-                        col = {138U, 122U, 88U, 255U};
+                        col = pal.is_ice_track ? wope::Color{152U, 182U, 208U, 255U}
+                                               : wope::Color{138U, 122U, 88U, 255U};
                     }
                     break;
                 }

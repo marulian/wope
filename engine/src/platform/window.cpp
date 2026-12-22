@@ -91,6 +91,9 @@ namespace {
         case SDL_SCANCODE_3:
         case SDL_SCANCODE_KP_3:
             return KeyCode::Num3;
+        case SDL_SCANCODE_4:
+        case SDL_SCANCODE_KP_4:
+            return KeyCode::Num4;
         default:
             return KeyCode::Unknown;
     }
