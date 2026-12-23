@@ -45,6 +45,7 @@ struct CarPhysicsComponent {
     wope::f32 hit_cooldown{0.0F};
     wope::f32 kerb_sfx_cooldown{0.0F};
     wope::f32 ers_sfx_cooldown{0.0F};
+    wope::f32 wet_spray_sfx_cooldown{0.0F};
     wope::f32 max_health{100.0F};
     wope::f32 health{100.0F};
     bool destroyed{false};
@@ -98,6 +99,7 @@ struct AmbientBird {
 
 struct RaceStateComponent {
     CircuitId circuit_id{CircuitId::Monza};
+    WeatherType weather{WeatherType::Sunshine};
     RacePhase phase{RacePhase::CircuitSelect};
     ResultsTab results_tab{ResultsTab::Leaderboard};
     wope::u32 total_laps{kTotalLaps};
