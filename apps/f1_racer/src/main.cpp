@@ -78,6 +78,8 @@ protected:
             std::chrono::system_clock::now().time_since_epoch().count());
         weather_rng_ = wope::DeterministicRng{now_steady ^ (now_sys * 0x9E3779B97F4A7C15ULL) ^
                                               0xF1C4AE74ULL};
+        online_.seed_match_rng((static_cast<wope::u64>(weather_rng_.next_u32()) << 32U) |
+                               static_cast<wope::u64>(weather_rng_.next_u32()));
 
         (void)audio_.initialize();
         events().dispatcher().sink<f1_racer::SfxEvent>().connect<&F1RacerApp::on_sfx>(this);
@@ -85,6 +87,11 @@ protected:
         const auto car_rgba = f1_racer::build_car_sheet_rgba();
         car_sheet_tex_ = renderer().create_texture_rgba(
             f1_racer::kCarSheetWidth, f1_racer::kCarSheetHeight, car_rgba.data(),
+            wope::TextureAlphaMode::Cutout);
+
+        const auto cloud_rgba = f1_racer::build_cloud_shadow_rgba();
+        cloud_shadow_tex_ = renderer().create_texture_rgba(
+            f1_racer::kCloudShadowWidth, f1_racer::kCloudShadowHeight, cloud_rgba.data(),
             wope::TextureAlphaMode::Cutout);
 
         auto& world = scene_.world();
@@ -132,6 +139,7 @@ protected:
             wope::ecs::SystemPhase::Render, renderer(), vp);
         overlay_system_ = &world.add_system<f1_racer::TrackOverlayRenderSystem>(
             wope::ecs::SystemPhase::Render, renderer(), vp, &track_, state_entity_);
+        overlay_system_->set_cloud_shadow_texture(cloud_shadow_tex_);
         render_sys.set_overlay_after_layer(
             -1, [this](entt::registry& reg, const wope::components::WorldCanvasFrame& frame) {
                 if (overlay_system_ != nullptr) {
@@ -446,9 +454,10 @@ protected:
             return;
         }
 
-        // Ambient weather SFX cues during active track phases.
+        // Ambient weather SFX cues during active track phases (including checkered coast).
         if (state.phase == f1_racer::RacePhase::GridCountdown ||
-            state.phase == f1_racer::RacePhase::Racing) {
+            state.phase == f1_racer::RacePhase::Racing ||
+            state.phase == f1_racer::RacePhase::CheckeredFlag) {
             if (state.weather == f1_racer::WeatherType::Rain) {
                 weather_ambience_timer_ -= dt;
                 if (weather_ambience_timer_ <= 0.0F) {
@@ -457,13 +466,15 @@ protected:
                                            .pitch_hint = 0.90F + weather_rng_.next_unit_f32() * 0.25F});
                     weather_ambience_timer_ = 0.24F;
                 }
-                thunder_timer_ -= dt;
-                if (thunder_timer_ <= 0.0F) {
-                    lightning_flash_timer_ = 0.14F;
-                    events().enqueue<f1_racer::SfxEvent>(
-                        f1_racer::SfxEvent{.id = f1_racer::SfxId::Thunder,
-                                           .pitch_hint = 0.85F + weather_rng_.next_unit_f32() * 0.30F});
-                    thunder_timer_ = 9.5F + weather_rng_.next_unit_f32() * 6.5F;
+                if (state.phase != f1_racer::RacePhase::CheckeredFlag) {
+                    thunder_timer_ -= dt;
+                    if (thunder_timer_ <= 0.0F) {
+                        lightning_flash_timer_ = 0.14F;
+                        events().enqueue<f1_racer::SfxEvent>(f1_racer::SfxEvent{
+                            .id = f1_racer::SfxId::Thunder,
+                            .pitch_hint = 0.85F + weather_rng_.next_unit_f32() * 0.30F});
+                        thunder_timer_ = 9.5F + weather_rng_.next_unit_f32() * 6.5F;
+                    }
                 }
             } else if (state.weather == f1_racer::WeatherType::Cloudy) {
                 weather_ambience_timer_ -= dt;
@@ -621,11 +632,13 @@ protected:
         scene_.on_unload();
         renderer().destroy_texture(track_tex_);
         renderer().destroy_texture(car_sheet_tex_);
+        renderer().destroy_texture(cloud_shadow_tex_);
         renderer().destroy_texture(world_canvas_);
         renderer().destroy_texture(hud_canvas_);
         renderer().destroy_texture(screen_canvas_);
         track_tex_ = {};
         car_sheet_tex_ = {};
+        cloud_shadow_tex_ = {};
         world_canvas_ = {};
         hud_canvas_ = {};
         screen_canvas_ = {};
@@ -1065,8 +1078,8 @@ private:
 
     void load_circuit(f1_racer::CircuitId circuit_id, f1_racer::RacePhase start_phase) {
         sp_tick_ = 0U;
-        f1_racer::WeatherType weather = last_weather_;
-        if (start_phase == f1_racer::RacePhase::GridCountdown || !has_last_weather_) {
+        f1_racer::WeatherType weather = f1_racer::WeatherType::Sunshine;
+        if (start_phase == f1_racer::RacePhase::GridCountdown) {
             weather = f1_racer::pick_random_weather(weather_rng_.next_u32(), has_last_weather_,
                                                     last_weather_);
             last_weather_ = weather;
@@ -1384,18 +1397,18 @@ private:
 
     void render_weather_forecast(const f1_racer::RaceStateComponent& state) {
         const auto wp = f1_racer::get_weather_params(state.weather);
-        constexpr wope::f32 kW = 148.0F;
+        constexpr wope::f32 kW = 116.0F;
         constexpr wope::f32 kH = 26.0F;
-        constexpr wope::f32 kX = 86.0F;
+        constexpr wope::f32 kX = 102.0F;
         constexpr wope::f32 kY = 78.0F;
 
         draw_panel(renderer(), {kX, kY, kW, kH}, {16U, 20U, 28U, 255U}, wp.badge_color);
-        draw_weather_icon(kX + 8.0F, kY + 8.0F, state.weather, state.visual_clock);
+        draw_weather_icon(kX + 7.0F, kY + 8.0F, state.weather, state.visual_clock);
 
         char title[32]{};
         std::snprintf(title, sizeof(title), "WEATHER: %s", wp.name);
-        wope::draw_pixel_text(renderer(), {kX + 22.0F, kY + 5.0F}, title, wp.badge_color, 1);
-        wope::draw_pixel_text(renderer(), {kX + 22.0F, kY + 15.0F}, wp.hud_hint, kTextWhite, 1);
+        wope::draw_pixel_text(renderer(), {kX + 20.0F, kY + 5.0F}, title, wp.badge_color, 1);
+        wope::draw_pixel_text(renderer(), {kX + 20.0F, kY + 15.0F}, wp.hud_hint, kTextWhite, 1);
     }
 
     void render_circuit_select(const f1_racer::RaceStateComponent& state) {
@@ -1549,7 +1562,8 @@ private:
                                 : "COMPLETE LAP LOG";
         const auto wp = f1_racer::get_weather_params(state.weather);
         wope::draw_pixel_text(renderer(), {18.0F, 31.0F}, title, kTextWhite, 1);
-        wope::draw_pixel_text(renderer(), {186.0F, 31.0F}, track_.short_name, kGold, 1);
+        wope::draw_pixel_text(renderer(), {184.0F, 31.0F}, track_.short_name, kGold, 1);
+        draw_panel(renderer(), {238.0F, 27.0F, 64.0F, 13.0F}, kPanelBg, wp.badge_color);
         draw_weather_icon(242.0F, 29.0F, state.weather, state.visual_clock);
         wope::draw_pixel_text(renderer(), {254.0F, 31.0F}, wp.short_name, wp.badge_color, 1);
 
@@ -1724,6 +1738,7 @@ private:
     wope::TextureHandle screen_canvas_{};
     wope::TextureHandle track_tex_{};
     wope::TextureHandle car_sheet_tex_{};
+    wope::TextureHandle cloud_shadow_tex_{};
 
     entt::entity state_entity_{entt::null};
     entt::entity camera_entity_{entt::null};

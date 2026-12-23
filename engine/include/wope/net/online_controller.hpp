@@ -41,6 +41,7 @@ public:
                      SessionConfig session_config = {}, OnlineCallbacks callbacks = {});
 
     void set_callbacks(OnlineCallbacks callbacks);
+    void seed_match_rng(u64 seed) noexcept { seed_rng_ = DeterministicRng{seed}; }
 
     bool host_room(std::string_view room_code, u32 initial_stage_id = 0U, u32 mode_flags = 0U);
     bool join_room(PeerId host_peer, std::string_view room_code);

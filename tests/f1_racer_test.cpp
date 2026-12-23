@@ -1729,6 +1729,157 @@ int test_weather_system() {
         return 142;
     }
 
+    // Corrupt weather byte in snapshot must be rejected cleanly by load_state.
+    std::vector<wope::u8> bad_snap = snap;
+    if (bad_snap.size() < 2U) {
+        return 143;
+    }
+    bad_snap[1] = static_cast<wope::u8>(f1_racer::WeatherType::Count);
+    wope::net::ByteReader bad_reader{bad_snap};
+    if (sim.load_state(bad_reader)) {
+        return 144;
+    }
+
+    // 7) Cutout-dithered cloud shadow texture adheres strictly to Cutout alpha (0 or 255).
+    const auto cloud_rgba = f1_racer::build_cloud_shadow_rgba();
+    const wope::usize expected_cloud_bytes =
+        static_cast<wope::usize>(f1_racer::kCloudShadowWidth) *
+        static_cast<wope::usize>(f1_racer::kCloudShadowHeight) * 4U;
+    if (cloud_rgba.size() != expected_cloud_bytes) {
+        return 145;
+    }
+    bool cloud_has_transparent = false;
+    bool cloud_has_opaque = false;
+    for (wope::usize i = 3U; i < cloud_rgba.size(); i += 4U) {
+        if (cloud_rgba[i] == 0U) {
+            cloud_has_transparent = true;
+        } else if (cloud_rgba[i] == 255U) {
+            cloud_has_opaque = true;
+        } else {
+            return 146;  // Cutout-only transparency violated.
+        }
+    }
+    if (!cloud_has_transparent || !cloud_has_opaque) {
+        return 147;
+    }
+
+    // 8) Multi-peer GGPO rollback race under Rain produces zero desyncs & identical final hashes.
+    {
+        constexpr wope::u32 kRainPeers = 2U;
+        constexpr wope::u32 kRainTicks = 360U;
+        const std::array<wope::net::PeerId, kRainPeers> pids = {100U, 200U};
+        wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 55U,
+            .jitter_ms = 18U,
+            .packet_loss_rate = 0.10F,
+            .rng_seed = 0x7A12026ULL,
+        }};
+        wope::net::RollbackConfig base_cfg{};
+        base_cfg.player_count = kRainPeers;
+        base_cfg.player_peers = {100U, 200U};
+        base_cfg.host_peer = 100U;
+        base_cfg.input_delay = 2U;
+        base_cfg.max_rollback_frames = 12U;
+        base_cfg.checksum_interval = 30U;
+
+        struct RainRig {
+            wope::ecs::World world{};
+            wope::EventBus events{};
+            entt::entity state_e{entt::null};
+            std::array<entt::entity, f1_racer::kCarCount> cars{
+                entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
+            std::unique_ptr<wope::net::LoopbackTransport> tp{};
+            std::unique_ptr<f1_racer::F1Simulation> sim{};
+            std::unique_ptr<wope::net::RollbackSession> rb{};
+        };
+        std::array<std::unique_ptr<RainRig>, kRainPeers> rigs{};
+        for (wope::u32 p = 0U; p < kRainPeers; ++p) {
+            auto rig = std::make_unique<RainRig>();
+            rig->state_e = rig->world.create_entity();
+            auto& st = rig->world.registry().emplace<f1_racer::RaceStateComponent>(rig->state_e);
+            st.circuit_id = f1_racer::CircuitId::Monza;
+            st.weather = f1_racer::WeatherType::Rain;
+            st.phase = f1_racer::RacePhase::GridCountdown;
+            st.is_multiplayer = true;
+            st.human_count = kRainPeers;
+            st.local_car_index = p;
+            st.rng = wope::DeterministicRng{0x99887766ULL};
+            spawn_mp_cars(rig->world, monza, st, kRainPeers, p, rig->cars);
+            rig->tp = std::make_unique<wope::net::LoopbackTransport>(net, pids[p]);
+            rig->sim = std::make_unique<f1_racer::F1Simulation>(rig->world.registry(), rig->events);
+            rig->sim->reset(
+                f1_racer::F1SimConfig{
+                    .circuit_id = f1_racer::CircuitId::Monza,
+                    .match_seed = 0x99887700ULL,
+                    .is_multiplayer = true,
+                    .human_count = kRainPeers,
+                    .local_player_slot = p,
+                    .total_laps = f1_racer::kTotalLaps,
+                },
+                &monza, rig->state_e, rig->cars);
+            wope::net::RollbackConfig cfg = base_cfg;
+            cfg.local_player_index = p;
+            rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *rig->tp, cfg);
+            rigs[p] = std::move(rig);
+        }
+
+        for (wope::u32 iter = 0U; iter < 1600U; ++iter) {
+            net.advance_time_ms(16U);
+            bool done = true;
+            for (wope::u32 p = 0U; p < kRainPeers; ++p) {
+                const wope::u32 cur = rigs[p]->rb->stats().current_tick;
+                if (cur < kRainTicks) {
+                    done = false;
+                    (void)rigs[p]->rb->advance_frame(make_test_driver_input(p, cur));
+                } else {
+                    rigs[p]->rb->poll_network();
+                }
+            }
+            if (done) {
+                break;
+            }
+        }
+        for (wope::u32 flush = 0U; flush < 30U; ++flush) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < kRainPeers; ++p) {
+                rigs[p]->rb->poll_network();
+            }
+        }
+        const wope::u32 rb_sum =
+            rigs[0]->rb->stats().rollback_count + rigs[1]->rb->stats().rollback_count;
+        if (rigs[0]->rb->stats().current_tick != kRainTicks ||
+            rigs[1]->rb->stats().current_tick != kRainTicks ||
+            rigs[0]->rb->stats().desync_count != 0U ||
+            rigs[1]->rb->stats().desync_count != 0U || rb_sum == 0U) {
+            return 148;
+        }
+        if (wope::net::compute_simulation_hash(*rigs[0]->sim) !=
+            wope::net::compute_simulation_hash(*rigs[1]->sim)) {
+            return 149;
+        }
+    }
+
+    // 9) OnlineController::seed_match_rng changes auto-generated match seeds for web drawer starts.
+    {
+        auto start_with_rng_seed = [&](wope::u64 rng_seed) -> wope::u64 {
+            wope::net::WebTransport tp{10U};
+            wope::net::OnlineController ctrl{
+                tp, sim, wope::net::SessionConfig{.max_players = f1_racer::kCarCount}};
+            ctrl.seed_match_rng(rng_seed);
+            if (!ctrl.host_room("RAIN", 0U, 0U)) {
+                return 0ULL;
+            }
+            ctrl.set_local_ready(true);
+            (void)ctrl.start_match(0ULL);
+            return ctrl.session() != nullptr ? ctrl.session()->match_seed() : 0ULL;
+        };
+        const wope::u64 seed_a = start_with_rng_seed(0x1111222233334444ULL);
+        const wope::u64 seed_b = start_with_rng_seed(0x9999AAAABBBBCCCCULL);
+        if (seed_a == 0ULL || seed_b == 0ULL || seed_a == seed_b) {
+            return 150;
+        }
+    }
+
     return 0;
 }
 

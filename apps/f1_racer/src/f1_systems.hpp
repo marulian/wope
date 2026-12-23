@@ -100,6 +100,7 @@ public:
                              const TrackData* track, entt::entity state_entity);
 
     void set_track(const TrackData* track) noexcept { track_ = track; }
+    void set_cloud_shadow_texture(wope::TextureHandle tex) noexcept { cloud_shadow_tex_ = tex; }
     void render_ground(entt::registry& registry, const wope::components::WorldCanvasFrame& frame);
     void update(entt::registry& registry, wope::f32 dt) override;
 
@@ -108,6 +109,7 @@ private:
     wope::Vec2 viewport_size_{320.0F, 220.0F};
     const TrackData* track_{nullptr};
     entt::entity state_entity_{entt::null};
+    wope::TextureHandle cloud_shadow_tex_{};
 };
 
 }  // namespace f1_racer

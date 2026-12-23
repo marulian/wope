@@ -552,7 +552,8 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
 
     // Maximum cornering speed derived from CarPhysicsSystem yaw rate (2.95 rad/s), grip, and weather.
     auto max_corner_speed = [&](wope::f32 abs_curv, wope::f32 pace, bool on_ice) noexcept -> wope::f32 {
-        const wope::f32 weather_corner = on_ice ? (is_wet ? 0.88F : 1.0F) : wp.ai_corner_mult;
+        const wope::f32 weather_corner = on_ice ? (is_wet ? 0.88F : wp.ai_corner_mult)
+                                                : wp.ai_corner_mult;
         const wope::f32 cap = (on_ice ? 185.0F : 215.0F) * wp.max_speed_mult;
         if (abs_curv < 0.0022F) {
             return cap;
@@ -1556,7 +1557,12 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // Ambient crossing sky birds & ground birds startled into flight by nearby cars.
-    if (state.birds.empty() && track_ != nullptr) {
+    const WeatherParams vis_wp = get_weather_params(state.weather);
+    if (vis_wp.perched_bird_count + vis_wp.sky_bird_count == 0U) {
+        if (!state.birds.empty()) {
+            state.birds.clear();
+        }
+    } else if (state.birds.empty() && track_ != nullptr) {
         seed_ambient_birds(state, track_, visual_rng_);
     }
 
@@ -1677,10 +1683,13 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 std::ceil((frame.world_origin.y + frame.canvas_src.h + 16.0F) / 16.0F)));
 
         const auto& pal = track_->palette;
+        const int blade_dr = is_rain ? 8 : (is_sunny ? 28 : 14);
+        const int blade_dg = is_rain ? 14 : (is_sunny ? 34 : 18);
+        const int blade_db = is_rain ? 16 : (is_sunny ? 18 : 12);
         const wope::Color blade_hi{
-            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.r) + (is_rain ? 8 : 28))),
-            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.g) + (is_rain ? 14 : 34))),
-            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.b) + (is_rain ? 16 : 18))), 255U};
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.r) + blade_dr)),
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.g) + blade_dg)),
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.b) + blade_db)), 255U};
         const wope::Color blade_lo{
             static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.r) - 18)),
             static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.g) - 18)),
@@ -2313,39 +2322,38 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             renderer_.draw_line({rx, ry}, {rx + dx, ry + dy}, drop_col);
         }
     } else if (state.weather == WeatherType::Cloudy) {
-        // Large drifting dithered cloud shadow patches sweeping over track & cars.
-        constexpr wope::u32 kCloudCount = 5U;
-        const wope::f32 wrap_w = static_cast<wope::f32>(kTrackWidth) + 280.0F;
-        const wope::f32 wrap_h = static_cast<wope::f32>(kTrackHeight) + 220.0F;
-        const wope::Color shadow_col{18U, 24U, 34U, 255U};
-        for (wope::u32 ci = 0U; ci < kCloudCount; ++ci) {
-            const wope::u32 h = wope::hash_2d(ci, 4099U, 17U);
-            const wope::f32 sx = static_cast<wope::f32>(h % 900U);
-            const wope::f32 sy = static_cast<wope::f32>((h >> 10U) % 700U);
-            const wope::f32 drift_x = 18.0F + static_cast<wope::f32>(ci) * 3.2F;
-            const wope::f32 drift_y = 6.0F + static_cast<wope::f32>(ci & 1U) * 3.0F;
-            const wope::f32 wx =
-                std::fmod(sx + state.visual_clock * drift_x, wrap_w) - 140.0F;
-            const wope::f32 wy =
-                std::fmod(sy + state.visual_clock * drift_y, wrap_h) - 110.0F;
+        // Large drifting cutout-dithered cloud shadows blitted from pre-baked texture.
+        if (cloud_shadow_tex_.valid()) {
+            constexpr wope::u32 kCloudCount = 5U;
+            const wope::f32 wrap_w = static_cast<wope::f32>(kTrackWidth) + 280.0F;
+            const wope::f32 wrap_h = static_cast<wope::f32>(kTrackHeight) + 220.0F;
+            constexpr wope::RectF kCloudSrc{0.0F, 0.0F, static_cast<wope::f32>(kCloudShadowWidth),
+                                            static_cast<wope::f32>(kCloudShadowHeight)};
+            for (wope::u32 ci = 0U; ci < kCloudCount; ++ci) {
+                const wope::u32 h = wope::hash_2d(ci, 4099U, 17U);
+                const wope::f32 sx = static_cast<wope::f32>(h % 900U);
+                const wope::f32 sy = static_cast<wope::f32>((h >> 10U) % 700U);
+                const wope::f32 drift_x = 18.0F + static_cast<wope::f32>(ci) * 3.2F;
+                const wope::f32 drift_y = 6.0F + static_cast<wope::f32>(ci & 1U) * 3.0F;
+                const wope::f32 wx =
+                    std::fmod(sx + state.visual_clock * drift_x, wrap_w) - 140.0F;
+                const wope::f32 wy =
+                    std::fmod(sy + state.visual_clock * drift_y, wrap_h) - 110.0F;
 
-            const wope::Vec2 cp = wope::components::snap_to_canvas_grid({wx, wy}, frame.world_origin);
-            if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 96.0F)) {
-                continue;
+                const wope::Vec2 cp =
+                    wope::components::snap_to_canvas_grid({wx, wy}, frame.world_origin);
+                if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 96.0F)) {
+                    continue;
+                }
+                const wope::f32 w = static_cast<wope::f32>(kCloudShadowWidth);
+                const wope::f32 ht = static_cast<wope::f32>(kCloudShadowHeight);
+                const wope::FlipMode flip =
+                    (ci & 1U) == 0U ? wope::FlipMode::None : wope::FlipMode::Horizontal;
+                renderer_.draw_texture(cloud_shadow_tex_, kCloudSrc,
+                                       {std::round(cp.x - w * 0.5F), std::round(cp.y - ht * 0.5F),
+                                        w, ht},
+                                       flip);
             }
-            const wope::f32 rw = 64.0F + static_cast<wope::f32>((h >> 4U) % 34U);
-            const wope::f32 rh = 34.0F + static_cast<wope::f32>((h >> 7U) % 20U);
-            // Organic multi-triangle cloud shadow silhouette using cutout dithering.
-            const wope::Vec2 p0{cp.x - rw, cp.y + rh * 0.25F};
-            const wope::Vec2 p1{cp.x - rw * 0.35F, cp.y - rh};
-            const wope::Vec2 p2{cp.x + rw * 0.45F, cp.y - rh * 0.85F};
-            const wope::Vec2 p3{cp.x + rw, cp.y + rh * 0.15F};
-            const wope::Vec2 p4{cp.x + rw * 0.30F, cp.y + rh * 0.90F};
-            const wope::Vec2 p5{cp.x - rw * 0.50F, cp.y + rh * 0.80F};
-            renderer_.draw_dithered_triangle(p0, p1, p5, shadow_col, 4U);
-            renderer_.draw_dithered_triangle(p1, p2, p5, shadow_col, 4U);
-            renderer_.draw_dithered_triangle(p2, p4, p5, shadow_col, 4U);
-            renderer_.draw_dithered_triangle(p2, p3, p4, shadow_col, 4U);
         }
 
         // Brisk overcast wind-gust streaks drifting across the playfield.
