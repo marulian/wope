@@ -59,7 +59,8 @@ public:
     [[nodiscard]] u32 return_mode_flags() const noexcept { return return_mode_flags_; }
 
 private:
-    static constexpr usize kInputRingSize = 64U;
+    static constexpr usize kInputRingSize = 128U;
+    static constexpr u32 kNoDisconnectTick = 0xFFFFFFFFU;
 
     struct InputSlot {
         u32 tick{0U};
@@ -70,9 +71,17 @@ private:
     };
 
     void broadcast_local_inputs();
+    void broadcast_unconverged_disconnects();
+    void send_peer_disconnect(u32 player_index, PeerId target_peer);
     void advance_confirmed_ticks();
     void check_desync_for_tick(u32 tick);
-    void mark_peer_disconnected(u32 player_index, u32& earliest_mispredicted);
+    void flush_pending_checksums();
+    [[nodiscard]] u32 first_unconfirmed_tick(u32 player_index) const noexcept;
+    [[nodiscard]] u32 oldest_rollback_tick() const noexcept;
+    [[nodiscard]] u8 disconnected_mask_for_tick(u32 tick) const noexcept;
+    [[nodiscard]] bool all_disconnects_converged() const noexcept;
+    void apply_peer_disconnect(u32 player_index, u32 proposed_tick, u8 reporter_ack_mask,
+                               PeerId reporter_peer, u32& earliest_mispredicted);
     [[nodiscard]] PlayerInputFrame get_or_predict_input(u32 player_index, u32 tick);
     void record_confirmed_input(u32 player_index, u32 tick, const PlayerInputFrame& frame,
                                 u32& earliest_mispredicted);
@@ -88,6 +97,8 @@ private:
     std::array<u32, kMaxSupportedPlayers> newest_confirmed_tick_{};
     std::array<PlayerInputFrame, kMaxSupportedPlayers> newest_confirmed_frame_{};
     std::array<bool, kMaxSupportedPlayers> peer_disconnected_{};
+    std::array<u32, kMaxSupportedPlayers> disconnect_tick_{};
+    std::array<u8, kMaxSupportedPlayers> peer_disconnect_acks_{};
     std::array<f32, kMaxSupportedPlayers> peer_silence_s_{};
     bool host_disconnected_{false};
     bool return_to_lobby_received_{false};

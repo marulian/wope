@@ -528,7 +528,17 @@
         this._setError('BroadcastChannel is not supported in this browser.');
         return false;
       }
-      const ch = new BroadcastChannel(`wope-f1-room-${roomCode}`);
+      const rawPath =
+        typeof window !== 'undefined' && window.location && window.location.pathname
+          ? window.location.pathname
+          : '';
+      const appPrefix =
+        rawPath
+          .replace(/\/index\.html$/i, '')
+          .replace(/^\/+|\/+$/g, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-') || 'app';
+      const ch = new BroadcastChannel(`wope-${appPrefix}-room-${roomCode}`);
       ch.onmessage = (ev) => {
         const msg = ev.data;
         if (!msg || typeof msg !== 'object') return;

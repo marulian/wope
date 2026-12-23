@@ -1,10 +1,10 @@
-#include "bc_art.hpp"
+#include "tu_art.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstdint>
 
-namespace battle_city {
+namespace tank_u {
 
 namespace {
 
@@ -517,4 +517,4 @@ std::vector<wope::u8> build_hud_icons_rgba() {
     return px;
 }
 
-}  // namespace battle_city
+}  // namespace tank_u

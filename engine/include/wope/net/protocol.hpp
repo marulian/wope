@@ -32,6 +32,7 @@ enum class PacketType : u8 {
     Heartbeat = 16,
     LeaveRoom = 17,
     ReturnToLobby = 18,
+    PeerDisconnect = 19,
 };
 
 struct InputBundlePacket {
@@ -107,6 +108,12 @@ struct ReturnToLobbyPacket {
     u32 mode_flags{0U};
 };
 
+struct PeerDisconnectPacket {
+    u32 player_slot{0U};
+    u32 disconnect_tick{0U};
+    u8 ack_mask{0U};
+};
+
 void encode_input_bundle(const InputBundlePacket& pkt, std::vector<u8>& out);
 void encode_checksum(const ChecksumPacket& pkt, std::vector<u8>& out);
 void encode_join_request(const JoinRequestPacket& pkt, std::vector<u8>& out);
@@ -118,6 +125,7 @@ void encode_start_match(const StartMatchPacket& pkt, std::vector<u8>& out);
 void encode_heartbeat(const HeartbeatPacket& pkt, std::vector<u8>& out);
 void encode_leave_room(const LeaveRoomPacket& pkt, std::vector<u8>& out);
 void encode_return_to_lobby(const ReturnToLobbyPacket& pkt, std::vector<u8>& out);
+void encode_peer_disconnect(const PeerDisconnectPacket& pkt, std::vector<u8>& out);
 
 [[nodiscard]] PacketType peek_packet_type(std::span<const u8> payload) noexcept;
 [[nodiscard]] bool decode_input_bundle(std::span<const u8> payload,
@@ -135,5 +143,7 @@ void encode_return_to_lobby(const ReturnToLobbyPacket& pkt, std::vector<u8>& out
 [[nodiscard]] bool decode_leave_room(std::span<const u8> payload, LeaveRoomPacket& out) noexcept;
 [[nodiscard]] bool decode_return_to_lobby(std::span<const u8> payload,
                                           ReturnToLobbyPacket& out) noexcept;
+[[nodiscard]] bool decode_peer_disconnect(std::span<const u8> payload,
+                                          PeerDisconnectPacket& out) noexcept;
 
 }  // namespace wope::net
