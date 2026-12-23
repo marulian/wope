@@ -75,11 +75,13 @@ private:
     void send_peer_disconnect(u32 player_index, PeerId target_peer);
     void advance_confirmed_ticks();
     void check_desync_for_tick(u32 tick);
+    void flush_pending_checksums();
     [[nodiscard]] u32 first_unconfirmed_tick(u32 player_index) const noexcept;
+    [[nodiscard]] u32 oldest_rollback_tick() const noexcept;
     [[nodiscard]] u8 disconnected_mask_for_tick(u32 tick) const noexcept;
     [[nodiscard]] bool all_disconnects_converged() const noexcept;
-    void apply_peer_disconnect(u32 player_index, u32 proposed_tick, PeerId reporter_peer,
-                               u32& earliest_mispredicted);
+    void apply_peer_disconnect(u32 player_index, u32 proposed_tick, u8 reporter_ack_mask,
+                               PeerId reporter_peer, u32& earliest_mispredicted);
     [[nodiscard]] PlayerInputFrame get_or_predict_input(u32 player_index, u32 tick);
     void record_confirmed_input(u32 player_index, u32 tick, const PlayerInputFrame& frame,
                                 u32& earliest_mispredicted);

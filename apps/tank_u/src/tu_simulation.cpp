@@ -51,7 +51,7 @@ void destroy_all_with(entt::registry& registry) {
 
 [[nodiscard]] wope::u32 derive_match_rng(wope::u64 match_seed) noexcept {
     const wope::u32 mixed = static_cast<wope::u32>(
-        (match_seed ^ (match_seed >> 32U) ^ 0xBC198509ULL) & 0xFFFFFFFFULL);
+        (match_seed ^ (match_seed >> 32U) ^ 0x7A198509ULL) & 0xFFFFFFFFULL);
     return mixed != 0U ? mixed : 0x19850909U;
 }
 

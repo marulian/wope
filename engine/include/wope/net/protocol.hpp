@@ -111,6 +111,7 @@ struct ReturnToLobbyPacket {
 struct PeerDisconnectPacket {
     u32 player_slot{0U};
     u32 disconnect_tick{0U};
+    u8 ack_mask{0U};
 };
 
 void encode_input_bundle(const InputBundlePacket& pkt, std::vector<u8>& out);

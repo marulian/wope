@@ -64,6 +64,20 @@ u32 RollbackSession::first_unconfirmed_tick(u32 player_index) const noexcept {
     return end + 1U;
 }
 
+u32 RollbackSession::oldest_rollback_tick() const noexcept {
+    if (stats_.current_tick == 0U) {
+        return 0U;
+    }
+    const u32 cap = static_cast<u32>(snapshots_.capacity());
+    const u32 start = stats_.current_tick > cap ? (stats_.current_tick - cap) : 0U;
+    for (u32 t = start; t < stats_.current_tick; ++t) {
+        if (snapshots_.has_tick(t)) {
+            return t;
+        }
+    }
+    return stats_.current_tick;
+}
+
 u8 RollbackSession::disconnected_mask_for_tick(u32 tick) const noexcept {
     u8 mask = 0U;
     for (u32 p = 0U; p < config_.player_count; ++p) {
@@ -99,6 +113,7 @@ void RollbackSession::send_peer_disconnect(u32 player_index, PeerId target_peer)
     const PeerDisconnectPacket pd{
         .player_slot = player_index,
         .disconnect_tick = disconnect_tick_[player_index],
+        .ack_mask = peer_disconnect_acks_[player_index],
     };
     encode_peer_disconnect(pd, tx_scratch_);
     (void)transport_.send_unreliable(target_peer, tx_scratch_);
@@ -121,7 +136,8 @@ void RollbackSession::broadcast_unconverged_disconnects() {
 }
 
 void RollbackSession::apply_peer_disconnect(u32 player_index, u32 proposed_tick,
-                                            PeerId reporter_peer, u32& earliest_mispredicted) {
+                                            u8 reporter_ack_mask, PeerId reporter_peer,
+                                            u32& earliest_mispredicted) {
     if (player_index >= config_.player_count || player_index == config_.local_player_index) {
         return;
     }
@@ -129,7 +145,10 @@ void RollbackSession::apply_peer_disconnect(u32 player_index, u32 proposed_tick,
     const u32 local_cutover = peer_disconnected_[player_index]
                                   ? disconnect_tick_[player_index]
                                   : first_unconfirmed_tick(player_index);
-    const u32 consensus_tick = std::min(local_cutover, proposed_tick);
+    u32 consensus_tick = std::min(local_cutover, proposed_tick);
+    if (consensus_tick < stats_.current_tick && !snapshots_.has_tick(consensus_tick)) {
+        consensus_tick = std::max(consensus_tick, oldest_rollback_tick());
+    }
 
     u32 reporter_slot = config_.player_count;
     if (reporter_peer != kInvalidPeerId) {
@@ -157,8 +176,9 @@ void RollbackSession::apply_peer_disconnect(u32 player_index, u32 proposed_tick,
             peer_disconnect_acks_[player_index] |= static_cast<u8>(1U << reporter_slot);
         }
 
-        const u32 raw_end = std::max(stats_.current_tick + config_.input_delay,
-                                     newest_confirmed_tick_[player_index]);
+        const u32 raw_end = std::max(
+            std::max(stats_.current_tick + config_.input_delay, newest_confirmed_tick_[player_index]),
+            consensus_tick);
         const u32 fill_end =
             std::min(raw_end, consensus_tick + static_cast<u32>(kInputRingSize) - 1U);
         for (u32 t = consensus_tick; t <= fill_end; ++t) {
@@ -204,6 +224,9 @@ void RollbackSession::apply_peer_disconnect(u32 player_index, u32 proposed_tick,
     } else if (reporter_slot < config_.player_count) {
         if (proposed_tick == disconnect_tick_[player_index]) {
             peer_disconnect_acks_[player_index] |= static_cast<u8>(1U << reporter_slot);
+            if ((reporter_ack_mask & static_cast<u8>(1U << config_.local_player_index)) == 0U) {
+                send_peer_disconnect(player_index, reporter_peer);
+            }
         } else {
             send_peer_disconnect(player_index, reporter_peer);
         }
@@ -316,11 +339,29 @@ void RollbackSession::check_desync_for_tick(u32 tick) {
     remote_checksums_.erase(remote_it);
 }
 
-void RollbackSession::advance_confirmed_ticks() {
-    while (stats_.confirmed_tick < stats_.current_tick) {
-        if (!all_disconnects_converged()) {
-            break;
+void RollbackSession::flush_pending_checksums() {
+    if (!all_disconnects_converged() || remote_checksums_.empty()) {
+        return;
+    }
+    std::vector<u32> ready_ticks{};
+    ready_ticks.reserve(remote_checksums_.size());
+    for (const auto& [tick, hashes] : remote_checksums_) {
+        (void)hashes;
+        if (local_checksums_.find(tick) != local_checksums_.end()) {
+            ready_ticks.push_back(tick);
         }
+    }
+    for (const u32 tick : ready_ticks) {
+        check_desync_for_tick(tick);
+    }
+}
+
+void RollbackSession::advance_confirmed_ticks() {
+    if (!all_disconnects_converged()) {
+        return;
+    }
+    flush_pending_checksums();
+    while (stats_.confirmed_tick < stats_.current_tick) {
         const u32 t = stats_.confirmed_tick;
         bool all_confirmed = true;
         for (u32 p = 0U; p < config_.player_count; ++p) {
@@ -399,15 +440,19 @@ void RollbackSession::poll_network(f32 dt) {
         } else if (type == PacketType::Checksum) {
             ChecksumPacket cp{};
             if (decode_checksum(net_pkt.payload, cp)) {
+                u32 sender_slot = config_.player_count;
                 for (u32 p = 0U; p < config_.player_count; ++p) {
                     if (p != config_.local_player_index &&
                         config_.player_peers[p] == net_pkt.from_peer) {
-                        peer_silence_s_[p] = 0.0F;
+                        sender_slot = p;
                         break;
                     }
                 }
-                remote_checksums_[cp.tick].push_back(cp.state_hash);
-                check_desync_for_tick(cp.tick);
+                if (sender_slot < config_.player_count && !peer_disconnected_[sender_slot]) {
+                    peer_silence_s_[sender_slot] = 0.0F;
+                    remote_checksums_[cp.tick].push_back(cp.state_hash);
+                    check_desync_for_tick(cp.tick);
+                }
             }
         } else if (type == PacketType::Heartbeat) {
             HeartbeatPacket hb{};
@@ -426,7 +471,7 @@ void RollbackSession::poll_network(f32 dt) {
                 lv.player_slot < config_.player_count &&
                 lv.player_slot != config_.local_player_index &&
                 config_.player_peers[lv.player_slot] == net_pkt.from_peer) {
-                apply_peer_disconnect(lv.player_slot, first_unconfirmed_tick(lv.player_slot),
+                apply_peer_disconnect(lv.player_slot, first_unconfirmed_tick(lv.player_slot), 0U,
                                       kInvalidPeerId, earliest_mispredicted);
             }
         } else if (type == PacketType::PeerDisconnect) {
@@ -444,9 +489,10 @@ void RollbackSession::poll_network(f32 dt) {
                     }
                 }
                 if (sender_slot < config_.player_count && !peer_disconnected_[sender_slot] &&
-                    sender_slot != pd.player_slot && pd.disconnect_tick != kNoDisconnectTick) {
-                    apply_peer_disconnect(pd.player_slot, pd.disconnect_tick, net_pkt.from_peer,
-                                          earliest_mispredicted);
+                    sender_slot != pd.player_slot && pd.disconnect_tick != kNoDisconnectTick &&
+                    pd.disconnect_tick >= oldest_rollback_tick()) {
+                    apply_peer_disconnect(pd.player_slot, pd.disconnect_tick, pd.ack_mask,
+                                          net_pkt.from_peer, earliest_mispredicted);
                 }
             }
         } else if (type == PacketType::ReturnToLobby) {
@@ -464,7 +510,7 @@ void RollbackSession::poll_network(f32 dt) {
         for (u32 p = 0U; p < config_.player_count; ++p) {
             if (p != config_.local_player_index && !peer_disconnected_[p] &&
                 peer_silence_s_[p] >= config_.disconnect_timeout_s) {
-                apply_peer_disconnect(p, first_unconfirmed_tick(p), kInvalidPeerId,
+                apply_peer_disconnect(p, first_unconfirmed_tick(p), 0U, kInvalidPeerId,
                                       earliest_mispredicted);
             }
         }
