@@ -333,7 +333,7 @@ int test_multiplayer_rollback_zero_desync() {
         .base_latency_ms = 60U,
         .jitter_ms = 20U,
         .packet_loss_rate = 0.12F,
-        .rng_seed = 0xBC51A1DEULL,
+        .rng_seed = 0x7A51A1DEULL,
     }};
 
     const wope::net::SessionConfig sess_cfg{
@@ -396,7 +396,7 @@ int test_multiplayer_rollback_zero_desync() {
         return 63;
     }
 
-    const wope::u64 match_seed = tank_u::encode_match_seed(1U, 0xBC20260000ULL);
+    const wope::u64 match_seed = tank_u::encode_match_seed(1U, 0x7A20260000ULL);
     if (!sessions[0]->start_match(match_seed)) {
         return 64;
     }
@@ -759,7 +759,7 @@ int test_multiplayer_3p_disconnect_zero_desync() {
         .base_latency_ms = 60U,
         .jitter_ms = 20U,
         .packet_loss_rate = 0.12F,
-        .rng_seed = 0xBC3D15C0ULL,
+        .rng_seed = 0x7A3D15C0ULL,
     }};
 
     const wope::net::SessionConfig sess_cfg{

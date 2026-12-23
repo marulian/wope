@@ -153,6 +153,7 @@ void encode_peer_disconnect(const PeerDisconnectPacket& pkt, std::vector<u8>& ou
     write_header(writer, PacketType::PeerDisconnect);
     writer.write_u8(static_cast<u8>(pkt.player_slot));
     writer.write_u32(pkt.disconnect_tick);
+    writer.write_u8(pkt.ack_mask);
 }
 
 PacketType peek_packet_type(std::span<const u8> payload) noexcept {
@@ -365,6 +366,7 @@ bool decode_peer_disconnect(std::span<const u8> payload, PeerDisconnectPacket& o
     (void)reader.read_u8();
     out.player_slot = reader.read_u8();
     out.disconnect_tick = reader.read_u32();
+    out.ack_mask = reader.read_u8();
     return reader.ok() && reader.remaining() == 0U && out.player_slot < kMaxSupportedPlayers;
 }
 

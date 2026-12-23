@@ -607,11 +607,12 @@ int main() {
             return 46;
         }
 
-        wope::net::PeerDisconnectPacket pd_pkt{.player_slot = 2U, .disconnect_tick = 219U};
+        wope::net::PeerDisconnectPacket pd_pkt{
+            .player_slot = 2U, .disconnect_tick = 219U, .ack_mask = 0x05U};
         wope::net::encode_peer_disconnect(pd_pkt, wire);
         wope::net::PeerDisconnectPacket pd_dec{};
         if (!wope::net::decode_peer_disconnect(wire, pd_dec) || pd_dec.player_slot != 2U ||
-            pd_dec.disconnect_tick != 219U) {
+            pd_dec.disconnect_tick != 219U || pd_dec.ack_mask != 0x05U) {
             return 46;
         }
         wire.pop_back();
@@ -1759,6 +1760,215 @@ int main() {
         buf.clear();
         if (!buf.empty()) {
             return 87;
+        }
+    }
+
+    // 88-91. PeerDisconnect ack_mask retry/no-echo, stale tick rejection, and checksum filtering/flushing.
+    {
+        struct CaptureTransport final : public wope::net::INetworkTransport {
+            struct SentPacket {
+                wope::net::PeerId to_peer{0U};
+                std::vector<wope::u8> payload{};
+            };
+            wope::net::PeerId local_id{10U};
+            std::vector<wope::net::NetPacket> rx_queue{};
+            std::vector<SentPacket> tx_log{};
+
+            explicit CaptureTransport(wope::net::PeerId id) : local_id(id) {}
+            [[nodiscard]] wope::net::PeerId local_peer_id() const noexcept override {
+                return local_id;
+            }
+            bool send_unreliable(wope::net::PeerId to_peer,
+                                 std::span<const wope::u8> payload) override {
+                tx_log.push_back(SentPacket{
+                    .to_peer = to_peer,
+                    .payload = std::vector<wope::u8>(payload.begin(), payload.end()),
+                });
+                return true;
+            }
+            void poll_packets(std::vector<wope::net::NetPacket>& out_packets) override {
+                out_packets.insert(out_packets.end(), rx_queue.begin(), rx_queue.end());
+                rx_queue.clear();
+            }
+            [[nodiscard]] wope::u32 peer_rtt_ms(wope::net::PeerId) const noexcept override {
+                return 0U;
+            }
+            void inject(wope::net::PeerId from_peer, const std::vector<wope::u8>& bytes) {
+                rx_queue.push_back(wope::net::NetPacket{.from_peer = from_peer, .payload = bytes});
+            }
+            void inject_input(wope::net::PeerId from_peer, wope::u32 slot, wope::u32 tick) {
+                wope::net::InputBundlePacket pkt{};
+                pkt.player_index = slot;
+                pkt.newest_tick = tick;
+                pkt.count = 1U;
+                pkt.frames[0] = wope::PlayerInputFrame{};
+                std::vector<wope::u8> wire{};
+                wope::net::encode_input_bundle(pkt, wire);
+                inject(from_peer, wire);
+            }
+            void inject_peer_dc(wope::net::PeerId from_peer, wope::u32 slot, wope::u32 tick,
+                                wope::u8 ack_mask) {
+                std::vector<wope::u8> wire{};
+                wope::net::encode_peer_disconnect(
+                    wope::net::PeerDisconnectPacket{
+                        .player_slot = slot, .disconnect_tick = tick, .ack_mask = ack_mask},
+                    wire);
+                inject(from_peer, wire);
+            }
+        };
+
+        struct TickSim final : public wope::net::ISimulation {
+            wope::u32 ticks{0U};
+            void advance_tick(wope::u32, std::span<const wope::PlayerInputFrame>) override {
+                ++ticks;
+            }
+            void save_state(wope::net::ByteWriter& w) const override { w.write_u32(ticks); }
+            bool load_state(wope::net::ByteReader& r) override {
+                ticks = r.read_u32();
+                return r.ok();
+            }
+        };
+
+        // 88 & 89: Lost PeerDisconnect reply is re-sent when reporter lacks local ack bit, and not echoed once acked.
+        {
+            TickSim sim{};
+            CaptureTransport tp{10U};
+            wope::net::RollbackConfig cfg{};
+            cfg.player_count = 3U;
+            cfg.local_player_index = 0U;
+            cfg.player_peers = {10U, 20U, 30U};
+            cfg.input_delay = 0U;
+            cfg.max_rollback_frames = 12U;
+            cfg.checksum_interval = 0U;
+            cfg.disconnect_timeout_s = 0.0F;
+            wope::net::RollbackSession rb{sim, tp, cfg};
+
+            for (wope::u32 t = 0U; t < 5U; ++t) {
+                tp.inject_input(20U, 1U, t);
+                tp.inject_input(30U, 2U, t);
+                (void)rb.advance_frame(wope::PlayerInputFrame{}, 1.0F / 60.0F);
+            }
+
+            tp.inject_peer_dc(30U, 1U, 2U, static_cast<wope::u8>(1U << 2U));
+            rb.poll_network(0.0F);
+            tp.tx_log.clear();  // Simulate lost reply from peer 10 -> peer 30.
+
+            tp.inject_peer_dc(30U, 1U, 2U, static_cast<wope::u8>(1U << 2U));
+            rb.poll_network(0.0F);
+            bool saw_expected_reply = false;
+            for (const auto& sent : tp.tx_log) {
+                wope::net::PeerDisconnectPacket dec{};
+                if (sent.to_peer == 30U &&
+                    wope::net::decode_peer_disconnect(sent.payload, dec) &&
+                    dec.player_slot == 1U && dec.disconnect_tick == 2U &&
+                    dec.ack_mask == static_cast<wope::u8>((1U << 0U) | (1U << 2U))) {
+                    saw_expected_reply = true;
+                }
+            }
+            if (!saw_expected_reply) {
+                return 88;
+            }
+
+            tp.tx_log.clear();
+            tp.inject_peer_dc(30U, 1U, 2U,
+                              static_cast<wope::u8>((1U << 0U) | (1U << 2U)));
+            rb.poll_network(0.0F);
+            for (const auto& sent : tp.tx_log) {
+                if (wope::net::peek_packet_type(sent.payload) ==
+                    wope::net::PacketType::PeerDisconnect) {
+                    return 89;
+                }
+            }
+        }
+
+        // 90: Stale PeerDisconnect tick older than snapshot window is rejected without stalling.
+        {
+            TickSim sim{};
+            CaptureTransport tp{10U};
+            wope::net::RollbackConfig cfg{};
+            cfg.player_count = 3U;
+            cfg.local_player_index = 0U;
+            cfg.player_peers = {10U, 20U, 30U};
+            cfg.input_delay = 0U;
+            cfg.max_rollback_frames = 4U;  // Snapshot capacity = 4*3+16 = 28.
+            cfg.checksum_interval = 0U;
+            cfg.disconnect_timeout_s = 0.0F;
+            wope::net::RollbackSession rb{sim, tp, cfg};
+
+            for (wope::u32 t = 0U; t < 40U; ++t) {
+                tp.inject_input(20U, 1U, t);
+                tp.inject_input(30U, 2U, t);
+                (void)rb.advance_frame(wope::PlayerInputFrame{}, 1.0F / 60.0F);
+            }
+            if (rb.stats().confirmed_tick != 40U) {
+                return 90;
+            }
+
+            tp.inject_peer_dc(30U, 1U, 5U, static_cast<wope::u8>(1U << 2U));
+            rb.poll_network(0.0F);
+            if (!rb.is_peer_connected(1U) || rb.stats().confirmed_tick != 40U) {
+                return 90;
+            }
+            tp.inject_input(20U, 1U, 40U);
+            tp.inject_input(30U, 2U, 40U);
+            if (!rb.advance_frame(wope::PlayerInputFrame{}, 1.0F / 60.0F)) {
+                return 90;
+            }
+        }
+
+        // 91: Disconnected peer checksums are ignored and queued survivor checksums flush on convergence.
+        {
+            TickSim sim{};
+            CaptureTransport tp{10U};
+            wope::net::RollbackConfig cfg{};
+            cfg.player_count = 3U;
+            cfg.local_player_index = 0U;
+            cfg.player_peers = {10U, 20U, 30U};
+            cfg.input_delay = 0U;
+            cfg.max_rollback_frames = 12U;
+            cfg.checksum_interval = 10U;
+            cfg.disconnect_timeout_s = 0.0F;
+            wope::net::RollbackSession rb{sim, tp, cfg};
+
+            for (wope::u32 t = 0U; t < 25U; ++t) {
+                tp.inject_input(20U, 1U, t);
+                tp.inject_input(30U, 2U, t);
+                (void)rb.advance_frame(wope::PlayerInputFrame{}, 1.0F / 60.0F);
+            }
+            if (rb.stats().confirmed_tick != 25U) {
+                return 91;
+            }
+
+            std::vector<wope::u8> wire{};
+            wope::net::encode_leave_room(wope::net::LeaveRoomPacket{.player_slot = 1U}, wire);
+            tp.inject(20U, wire);
+            rb.poll_network(0.0F);
+
+            wope::net::encode_checksum(
+                wope::net::ChecksumPacket{.tick = 20U, .state_hash = 0xDEADULL}, wire);
+            tp.inject(20U, wire);
+            wope::net::encode_checksum(
+                wope::net::ChecksumPacket{.tick = 10U, .state_hash = 0xBAD1ULL}, wire);
+            tp.inject(30U, wire);
+            rb.poll_network(0.0F);
+            if (rb.stats().desync_count != 0U) {
+                return 91;
+            }
+
+            tp.inject_peer_dc(30U, 1U, 25U,
+                              static_cast<wope::u8>((1U << 0U) | (1U << 2U)));
+            rb.poll_network(0.0F);
+            if (rb.stats().desync_count != 1U) {
+                return 91;
+            }
+
+            wope::net::encode_checksum(
+                wope::net::ChecksumPacket{.tick = 20U, .state_hash = 0xDEADULL}, wire);
+            tp.inject(20U, wire);
+            rb.poll_network(0.0F);
+            if (rb.stats().desync_count != 1U) {
+                return 91;
+            }
         }
     }
 

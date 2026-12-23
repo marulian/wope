@@ -211,7 +211,7 @@ protected:
                             (static_cast<wope::u64>(state.rng_state ^
                                                     (match_nonce_ * 0x9E3779B9U))
                              << 32U) |
-                            0xBC202600ULL;
+                            0x7A202600ULL;
                         const wope::u64 seed =
                             tank_u::encode_match_seed(state.stage_index, mixed);
                         (void)online_.start_match(seed);
@@ -501,49 +501,51 @@ private:
                             20.0F + static_cast<wope::f32>(row * 9U), 8.0F, 8.0F});
         }
 
-        // Active player count & lives indicator.
-        if (state.active_player_count <= 1U) {
-            char p_label[8]{};
-            std::snprintf(p_label, sizeof(p_label), "%uP", state.active_player_count);
-            wope::draw_pixel_text(renderer(), {232.0F, 136.0F}, p_label, tank_u::kNesBlack, 1);
-            renderer().draw_texture(hud_icons_tex_, wope::RectF{8.0F, 0.0F, 8.0F, 8.0F},
-                                    wope::RectF{231.0F, 147.0F, 8.0F, 8.0F});
-            char lives_buf[16]{};
-            std::snprintf(lives_buf, sizeof(lives_buf), "%d", std::max(0, state.lives));
-            wope::draw_pixel_text(renderer(), {241.0F, 148.0F}, lives_buf, tank_u::kNesBlack,
-                                  1);
-        } else {
-            wope::u32 row = 0U;
-            for (wope::u32 p = 0U; p < tank_u::kMaxPlayers; ++p) {
-                if (!state.player_joined[p]) {
-                    continue;
+        // Active player count & lives indicator (hidden in MP lobby where lobby panel lists slots).
+        if (state.phase != tank_u::GamePhase::MultiplayerLobby) {
+            if (state.active_player_count <= 1U) {
+                char p_label[8]{};
+                std::snprintf(p_label, sizeof(p_label), "%uP", state.active_player_count);
+                wope::draw_pixel_text(renderer(), {232.0F, 136.0F}, p_label, tank_u::kNesBlack, 1);
+                renderer().draw_texture(hud_icons_tex_, wope::RectF{8.0F, 0.0F, 8.0F, 8.0F},
+                                        wope::RectF{231.0F, 147.0F, 8.0F, 8.0F});
+                char lives_buf[16]{};
+                std::snprintf(lives_buf, sizeof(lives_buf), "%d", std::max(0, state.lives));
+                wope::draw_pixel_text(renderer(), {241.0F, 148.0F}, lives_buf, tank_u::kNesBlack,
+                                      1);
+            } else {
+                wope::u32 row = 0U;
+                for (wope::u32 p = 0U; p < tank_u::kMaxPlayers; ++p) {
+                    if (!state.player_joined[p]) {
+                        continue;
+                    }
+                    const wope::f32 ry = 124.0F + static_cast<wope::f32>(row) * 11.0F;
+                    const bool is_you = state.is_multiplayer && (p == state.local_player_index);
+                    const wope::Color accent = tank_u::player_accent_color(p);
+                    if (is_you) {
+                        renderer().draw_rect_filled({226.0F, ry - 1.0F, 28.0F, 9.0F},
+                                                    tank_u::kNesBlack);
+                    }
+                    renderer().draw_rect_filled({227.0F, ry + 1.0F, 2.0F, 5.0F}, accent);
+                    char p_buf[8]{};
+                    std::snprintf(p_buf, sizeof(p_buf), "P%u", p + 1U);
+                    wope::draw_pixel_text(renderer(), {231.0F, ry + 1.0F}, p_buf,
+                                          is_you ? accent : tank_u::kNesBlack, 1);
+                    if (state.player_autopilot[p]) {
+                        wope::draw_pixel_text(renderer(), {242.0F, ry + 1.0F}, "AI",
+                                              tank_u::kNesRed, 1);
+                    } else {
+                        char lv_buf[8]{};
+                        std::snprintf(lv_buf, sizeof(lv_buf), "%d",
+                                      std::max(0, state.player_lives[p]));
+                        const wope::Color lv_col =
+                            state.player_lives[p] > 0
+                                ? (is_you ? tank_u::kNesWhite : tank_u::kNesBlack)
+                                : tank_u::kNesRed;
+                        wope::draw_pixel_text(renderer(), {244.0F, ry + 1.0F}, lv_buf, lv_col, 1);
+                    }
+                    ++row;
                 }
-                const wope::f32 ry = 124.0F + static_cast<wope::f32>(row) * 11.0F;
-                const bool is_you = state.is_multiplayer && (p == state.local_player_index);
-                const wope::Color accent = tank_u::player_accent_color(p);
-                if (is_you) {
-                    renderer().draw_rect_filled({226.0F, ry - 1.0F, 28.0F, 9.0F},
-                                                tank_u::kNesBlack);
-                }
-                renderer().draw_rect_filled({227.0F, ry + 1.0F, 2.0F, 5.0F}, accent);
-                char p_buf[8]{};
-                std::snprintf(p_buf, sizeof(p_buf), "P%u", p + 1U);
-                wope::draw_pixel_text(renderer(), {231.0F, ry + 1.0F}, p_buf,
-                                      is_you ? accent : tank_u::kNesBlack, 1);
-                if (state.player_autopilot[p]) {
-                    wope::draw_pixel_text(renderer(), {242.0F, ry + 1.0F}, "AI",
-                                          tank_u::kNesRed, 1);
-                } else {
-                    char lv_buf[8]{};
-                    std::snprintf(lv_buf, sizeof(lv_buf), "%d",
-                                  std::max(0, state.player_lives[p]));
-                    const wope::Color lv_col =
-                        state.player_lives[p] > 0
-                            ? (is_you ? tank_u::kNesWhite : tank_u::kNesBlack)
-                            : tank_u::kNesRed;
-                    wope::draw_pixel_text(renderer(), {244.0F, ry + 1.0F}, lv_buf, lv_col, 1);
-                }
-                ++row;
             }
         }
 
