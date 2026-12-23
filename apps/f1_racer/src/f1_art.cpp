@@ -344,9 +344,73 @@ void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 ro
     }
 }
 
+wope::Color tint_pixel_for_weather(wope::Color c, WeatherType weather, SurfaceType surface,
+                                   bool is_ice_track, wope::u32 x, wope::u32 y,
+                                   wope::u32 h) noexcept {
+    auto clamp_u8 = [](wope::i32 v) noexcept -> wope::u8 {
+        return static_cast<wope::u8>(std::clamp(v, 0, 255));
+    };
+
+    if (weather == WeatherType::Sunshine) {
+        // Warm golden sunlit boost.
+        const wope::i32 dr = is_ice_track ? 4 : 7;
+        const wope::i32 dg = is_ice_track ? 4 : 5;
+        const wope::i32 db = is_ice_track ? 2 : -3;
+        return {clamp_u8(static_cast<wope::i32>(c.r) + dr),
+                clamp_u8(static_cast<wope::i32>(c.g) + dg),
+                clamp_u8(static_cast<wope::i32>(c.b) + db), 255U};
+    }
+
+    if (weather == WeatherType::Cloudy) {
+        // Cooler, subdued overcast atmosphere.
+        const wope::i32 r = (static_cast<wope::i32>(c.r) * 86) / 100;
+        const wope::i32 g = (static_cast<wope::i32>(c.g) * 89) / 100;
+        const wope::i32 b = (static_cast<wope::i32>(c.b) * 95) / 100 + 4;
+        return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255U};
+    }
+
+    // WeatherType::Rain: rain-soaked dark surfaces + glossy wet asphalt puddles.
+    if (surface == SurfaceType::Asphalt) {
+        const wope::u32 px = x / 12U;
+        const wope::u32 py = y / 12U;
+        const wope::u32 ph = hash_xy(px + 131U, py + 977U);
+        const wope::i32 lx = static_cast<wope::i32>(x % 12U) - 6;
+        const wope::i32 ly = static_cast<wope::i32>(y % 12U) - 6;
+        const bool in_puddle = ((ph & 15U) == 0U) && (lx * lx + ly * ly <= 22);
+        if (in_puddle) {
+            // Reflective standing rainwater patch on wet asphalt.
+            const bool glint = ((x + y) & 3U) == 0U && (h & 3U) == 0U;
+            return glint ? wope::Color{116U, 146U, 174U, 255U}
+                         : wope::Color{44U, 58U, 74U, 255U};
+        }
+        const wope::i32 r = (static_cast<wope::i32>(c.r) * 66) / 100;
+        const wope::i32 g = (static_cast<wope::i32>(c.g) * 72) / 100;
+        const wope::i32 b = (static_cast<wope::i32>(c.b) * 84) / 100 + 6;
+        return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255U};
+    }
+
+    if (surface == SurfaceType::Ice) {
+        const wope::i32 r = (static_cast<wope::i32>(c.r) * 74) / 100;
+        const wope::i32 g = (static_cast<wope::i32>(c.g) * 82) / 100;
+        const wope::i32 b = (static_cast<wope::i32>(c.b) * 92) / 100;
+        return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255U};
+    }
+
+    const wope::i32 r = (static_cast<wope::i32>(c.r) * 70) / 100;
+    const wope::i32 g = (static_cast<wope::i32>(c.g) * 76) / 100;
+    const wope::i32 b = (static_cast<wope::i32>(c.b) * 86) / 100 + 4;
+    return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255U};
+}
+
 }  // namespace
 
-std::vector<wope::u8> build_track_texture_rgba(const TrackData& track) {
+wope::Color weather_clear_color(const TrackPalette& palette, WeatherType weather) noexcept {
+    const wope::Color base = palette.has_water_backdrop ? palette.water_a : palette.turf_a;
+    return tint_pixel_for_weather(base, weather, SurfaceType::Grass, palette.is_ice_track, 0U, 0U,
+                                  0U);
+}
+
+std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherType weather) {
     std::vector<wope::u8> buf(static_cast<wope::usize>(kTrackWidth) *
                                   static_cast<wope::usize>(kTrackHeight) * 4U,
                               0U);
@@ -447,6 +511,7 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track) {
                 }
             }
 
+            col = tint_pixel_for_weather(col, weather, cell.surface, pal.is_ice_track, x, y, h);
             set_px(buf, kTrackWidth, kTrackHeight, static_cast<wope::i32>(x),
                    static_cast<wope::i32>(y), col);
         }

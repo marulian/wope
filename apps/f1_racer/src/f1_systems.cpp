@@ -56,6 +56,14 @@ struct SurfaceParams {
     return entt::null;
 }
 
+[[nodiscard]] WeatherType resolve_race_weather(entt::registry& registry) {
+    const entt::entity state_e = find_race_state_entity(registry);
+    if (state_e == entt::null) {
+        return WeatherType::Sunshine;
+    }
+    return registry.get<RaceStateComponent>(state_e).weather;
+}
+
 [[nodiscard]] entt::entity find_car_entity(const entt::registry& registry, wope::u32 car_index) {
     auto view = registry.view<const CarIdentityComponent>();
     for (auto entity : view) {
@@ -112,10 +120,15 @@ void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
         return;
     }
 
-    // 10 perched ground birds along grass/runoff edges near the racing line so cars flush them.
-    for (wope::u32 i = 0U; i < 10U; ++i) {
+    const WeatherParams wp = get_weather_params(state.weather);
+    const wope::u32 perched_count = wp.perched_bird_count;
+    const wope::u32 sky_count = wp.sky_bird_count;
+
+    // Perched ground birds along grass/runoff edges near the racing line (sheltered in Rain).
+    for (wope::u32 i = 0U; i < perched_count; ++i) {
         const wope::f32 frac =
-            (static_cast<wope::f32>(i) + 0.35F + rng.next_unit_f32() * 0.35F) / 10.0F;
+            (static_cast<wope::f32>(i) + 0.35F + rng.next_unit_f32() * 0.35F) /
+            static_cast<wope::f32>(perched_count);
         const SplineSample smp = track->sample_at_distance(frac * track->total_length);
         const wope::f32 side = (i & 1U) == 0U ? 1.0F : -1.0F;
         const wope::f32 dist = track->road_half_width + 6.0F + rng.next_unit_f32() * 24.0F;
@@ -131,8 +144,8 @@ void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
         });
     }
 
-    // 4 sky birds crossing the map continuously overhead.
-    for (wope::u32 i = 0U; i < 4U; ++i) {
+    // Sky birds crossing the map continuously overhead.
+    for (wope::u32 i = 0U; i < sky_count; ++i) {
         const wope::f32 px = rng.next_unit_f32() * static_cast<wope::f32>(kTrackWidth);
         const wope::f32 py = rng.next_unit_f32() * static_cast<wope::f32>(kTrackHeight);
         const wope::f32 ang = rng.next_unit_f32() * kTwoPi;
@@ -365,9 +378,10 @@ void sort_race_standings(entt::registry& registry, RaceStateComponent& race_stat
 void log_final_leaderboard(const entt::registry& registry, const RaceStateComponent& race_state,
                            const TrackData& track) {
     const auto& roster = get_driver_roster();
-    char header[128]{};
-    std::snprintf(header, sizeof(header), "=== FINAL CLASSIFICATION: %s (%u LAPS) ===",
-                  track.name != nullptr ? track.name : "CIRCUIT", race_state.total_laps);
+    const WeatherParams wp = get_weather_params(race_state.weather);
+    char header[160]{};
+    std::snprintf(header, sizeof(header), "=== FINAL CLASSIFICATION: %s [%s] (%u LAPS) ===",
+                  track.name != nullptr ? track.name : "CIRCUIT", wp.name, race_state.total_laps);
     wope::Log::write(wope::LogLevel::Info, "F1Results", header);
 
     wope::f32 leader_time = 0.0F;
@@ -532,17 +546,23 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         return ds;
     };
 
-    // Maximum cornering speed derived from CarPhysicsSystem yaw rate (2.95 rad/s) and lateral grip.
-    auto max_corner_speed = [](wope::f32 abs_curv, wope::f32 pace, bool on_ice) noexcept -> wope::f32 {
+    const WeatherType weather = resolve_race_weather(registry);
+    const WeatherParams wp = get_weather_params(weather);
+    const bool is_wet = (weather == WeatherType::Rain);
+
+    // Maximum cornering speed derived from CarPhysicsSystem yaw rate (2.95 rad/s), grip, and weather.
+    auto max_corner_speed = [&](wope::f32 abs_curv, wope::f32 pace, bool on_ice) noexcept -> wope::f32 {
+        const wope::f32 weather_corner = on_ice ? (is_wet ? 0.88F : 1.0F) : wp.ai_corner_mult;
+        const wope::f32 cap = (on_ice ? 185.0F : 215.0F) * wp.max_speed_mult;
         if (abs_curv < 0.0022F) {
-            return on_ice ? 185.0F : 215.0F;
+            return cap;
         }
-        // Physical steering-limited speed: v ≈ ω_eff / κ; blend tighter on hairpins & ice.
-        const wope::f32 grip_limit = (on_ice ? 1.95F : 2.62F) / abs_curv;
-        const wope::f32 lat_limit = (on_ice ? 11.2F : 17.8F) / std::sqrt(abs_curv);
+        // Physical steering-limited speed: v ≈ ω_eff / κ; blend tighter on hairpins, wet, & ice.
+        const wope::f32 grip_limit = (on_ice ? 1.95F : 2.62F) * weather_corner / abs_curv;
+        const wope::f32 lat_limit = (on_ice ? 11.2F : 17.8F) * weather_corner / std::sqrt(abs_curv);
         const wope::f32 raw = std::min(grip_limit, lat_limit);
         return std::clamp(raw * std::clamp(pace, 0.85F, 1.04F),
-                          on_ice ? 46.0F : 64.0F, on_ice ? 182.0F : 215.0F);
+                          (on_ice || is_wet) ? 42.0F : 64.0F, cap);
     };
 
     for (auto entity : ordered) {
@@ -598,9 +618,10 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             continue;
         }
 
-        // Tighter, speed-adaptive lookahead for crisp turn-in and apex clipping.
-        const wope::f32 look_dist = on_ice ? std::clamp(28.0F + speed * 0.22F, 28.0F, 62.0F)
-                                           : std::clamp(24.0F + speed * 0.17F, 24.0F, 52.0F);
+        // Speed-adaptive lookahead (slightly longer on ice/wet for earlier turn-in).
+        const wope::f32 look_dist = (on_ice || is_wet)
+                                        ? std::clamp(28.0F + speed * 0.22F, 28.0F, 62.0F)
+                                        : std::clamp(24.0F + speed * 0.17F, 24.0F, 52.0F);
         const SplineSample look = track_->sample_at_distance(q.spline_s + look_dist);
 
         // Sample curvature profile ahead for kinematic braking distance & outside-in-outside line.
@@ -617,11 +638,12 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::f32 effective_pace = ai.pace * ai.lap_pace_variance;
         const std::array<wope::f32, 9> probe_dists = {
             8.0F, 20.0F, 34.0F, 50.0F, 68.0F, 88.0F, 110.0F, 134.0F, 160.0F};
-        // Braking capability in physics is 250 px/s² on asphalt (150 on ice); keep margin for late braking.
-        const wope::f32 brake_decel = on_ice ? 112.0F : 225.0F;
+        // Braking capability scales with surface & weather (longer wet/ice braking distances).
+        const wope::f32 brake_decel = (on_ice ? 112.0F : 225.0F) * wp.ai_brake_mult;
         wope::f32 immediate_curv = std::abs(track_->sample_at_distance(q.spline_s + 10.0F).curvature);
-        wope::f32 target_speed = (on_ice ? 175.0F : 185.0F) + (phys.ers_energy > 0.14F ? 28.0F : 0.0F) +
-                                 phys.slipstream_factor * 14.0F;
+        wope::f32 target_speed =
+            ((on_ice ? 175.0F : 185.0F) * wp.max_speed_mult) +
+            (phys.ers_energy > 0.14F ? 28.0F : 0.0F) + phys.slipstream_factor * 14.0F;
         target_speed *= std::clamp(effective_pace, 0.88F, 1.04F);
 
         for (const wope::f32 dist : probe_dists) {
@@ -756,15 +778,16 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             const wope::f32 vel_angle = std::atan2(phys.velocity.y, phys.velocity.x);
             slip_ang = std::clamp(wrap_angle(vel_angle - phys.heading), -0.45F, 0.45F);
         }
-        const wope::f32 angle_err =
-            wrap_angle(target_angle - phys.heading - slip_ang * (on_ice ? 0.45F : 0.15F));
+        const wope::f32 slip_comp = std::max(on_ice ? 0.45F : 0.15F, wp.ai_slip_comp);
+        const wope::f32 angle_err = wrap_angle(target_angle - phys.heading - slip_ang * slip_comp);
 
         input.steer = std::clamp(angle_err * 3.45F, -1.0F, 1.0F);
 
         // Mild speed trim only for large heading corrections so corners stay fast.
         const wope::f32 turn_penalty = std::clamp(1.0F - std::max(0.0F, std::abs(angle_err) - 0.12F) * 0.22F,
                                                   0.72F, 1.0F);
-        target_speed = std::clamp(target_speed * turn_penalty, on_ice ? 46.0F : 62.0F, 215.0F);
+        target_speed = std::clamp(target_speed * turn_penalty,
+                                  (on_ice || is_wet) ? 42.0F : 62.0F, 220.0F);
         if (blocked_ahead && blocker_speed < target_speed) {
             target_speed = std::max(30.0F, blocker_speed);
         }
@@ -780,16 +803,18 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             input.brake = 0.0F;
         }
 
-        // Deploy ERS aggressively on corner exits, straights, and overtaking moves.
+        // Deploy ERS aggressively on corner exits, straights, and overtaking moves; cautious in wet/ice.
         const bool straight_enough = immediate_curv < 0.0075F && std::abs(angle_err) < 0.24F;
         const bool corner_exit_boost = immediate_curv < 0.0115F && speed < 172.0F &&
                                        target_speed > speed + 14.0F && std::abs(angle_err) < 0.26F;
         const bool overtaking_boost = (has_traffic_lane || phys.slipstream_factor > 0.05F) &&
                                       immediate_curv < 0.010F && std::abs(angle_err) < 0.26F;
-        const bool ice_ers_ok = !on_ice || (immediate_curv < 0.0055F && std::abs(angle_err) < 0.16F &&
-                                            std::abs(phys.lateral_speed) < 25.0F);
+        const bool traction_ers_ok =
+            (!on_ice && !is_wet) ||
+            (immediate_curv < 0.0055F && std::abs(angle_err) < 0.16F &&
+             std::abs(phys.lateral_speed) < wp.ai_ers_lat_limit);
         input.ers = (!blocked_ahead && on_road && input.throttle > 0.75F && phys.ers_energy > 0.14F &&
-                     ice_ers_ok && (straight_enough || corner_exit_boost || overtaking_boost));
+                     traction_ers_ok && (straight_enough || corner_exit_boost || overtaking_boost));
     }
 }
 
@@ -802,6 +827,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     const bool suppress_sfx = is_side_effects_suppressed(registry);
+    const WeatherType weather = resolve_race_weather(registry);
+    const WeatherParams wp = get_weather_params(weather);
     const auto ordered = collect_sorted_car_entities(registry);
 
     struct CarState {
@@ -848,6 +875,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         phys.hit_cooldown = std::max(0.0F, phys.hit_cooldown - dt);
         phys.kerb_sfx_cooldown = std::max(0.0F, phys.kerb_sfx_cooldown - dt);
         phys.ers_sfx_cooldown = std::max(0.0F, phys.ers_sfx_cooldown - dt);
+        phys.wet_spray_sfx_cooldown = std::max(0.0F, phys.wet_spray_sfx_cooldown - dt);
         phys.explosion_timer = std::max(0.0F, phys.explosion_timer - dt);
 
         if (phys.destroyed) {
@@ -877,11 +905,18 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         const TrackQueryResult q = track_->sample_at(pos);
         phys.surface = q.surface;
 
-        const SurfaceParams surf = get_surface_params(q.surface);
+        SurfaceParams surf = get_surface_params(q.surface);
+        surf.max_speed *= wp.max_speed_mult;
+        surf.accel *= wp.accel_mult;
+        surf.lateral_grip *=
+            (q.surface == SurfaceType::Ice) ? wp.ice_lateral_grip_mult : wp.lateral_grip_mult;
+        surf.drag *= wp.drag_mult;
+        surf.brake_decel *= wp.brake_mult;
+
         wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
         wope::Vec2 right{-fwd.y, fwd.x};
 
-        // Slipstream drafting check.
+        // Slipstream drafting check (scaled by weather air density / visibility).
         wope::f32 slipstream = 0.0F;
         for (wope::usize si = 0U; si < snapshot_count; ++si) {
             const auto& other = snapshot[si];
@@ -897,24 +932,25 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                 }
             }
         }
+        slipstream = std::clamp(slipstream * wp.slipstream_mult, 0.0F, 1.35F);
         phys.slipstream_factor = slipstream;
 
         // Holding ERS boost implies full throttle so players never need to press both gas and ERS.
         const wope::f32 effective_throttle = input.ers ? 1.0F : input.throttle;
 
-        // ERS boost energy & recharge.
+        // ERS boost energy & recharge (cooler Cloudy/Rain air improves MGU-K cooling).
         const bool want_ers = input.ers && effective_throttle > 0.2F && phys.ers_energy > 0.05F;
         if (want_ers) {
             const bool just_activated = !phys.ers_active;
             phys.ers_active = true;
-            phys.ers_energy = std::max(0.0F, phys.ers_energy - 0.42F * dt);
+            phys.ers_energy = std::max(0.0F, phys.ers_energy - 0.42F * wp.ers_drain_mult * dt);
             if (!suppress_sfx && id.is_player && just_activated && phys.ers_sfx_cooldown <= 0.0F) {
                 phys.ers_sfx_cooldown = 0.45F;
                 events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::ErsBoost, .pitch_hint = 1.0F});
             }
         } else {
             phys.ers_active = false;
-            const wope::f32 recharge = 0.10F + input.brake * 0.28F;
+            const wope::f32 recharge = (0.10F + input.brake * 0.28F) * wp.ers_recharge_mult;
             phys.ers_energy = std::min(1.0F, phys.ers_energy + recharge * dt);
         }
 
@@ -968,13 +1004,23 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         phys.forward_speed = v_fwd;
         phys.lateral_speed = v_lat;
         phys.velocity = fwd * v_fwd + right * v_lat;
-        phys.drifting = std::abs(old_lat) > 22.0F && speed_abs > 55.0F;
+        phys.drifting = std::abs(old_lat) > wp.drift_threshold && speed_abs > 50.0F;
         phys.wrong_way = wope::dot(fwd, q.tangent) < -0.35F && speed_abs > 20.0F;
 
         if (!suppress_sfx && id.is_player && q.surface == SurfaceType::Kerb && speed_abs > 55.0F &&
             phys.kerb_sfx_cooldown <= 0.0F) {
             phys.kerb_sfx_cooldown = 0.09F;
             events_.enqueue<SfxEvent>(SfxEvent{.id = SfxId::KerbRumble, .pitch_hint = 1.0F});
+        }
+        if (!suppress_sfx && id.is_player && weather == WeatherType::Rain && phys.drifting &&
+            (q.surface == SurfaceType::Asphalt || q.surface == SurfaceType::Kerb ||
+             q.surface == SurfaceType::Ice) &&
+            phys.wet_spray_sfx_cooldown <= 0.0F) {
+            phys.wet_spray_sfx_cooldown = 0.16F;
+            events_.enqueue<SfxEvent>(SfxEvent{
+                .id = SfxId::WaterSpray,
+                .pitch_hint = std::clamp(0.85F + speed_abs / 220.0F, 0.85F, 1.35F),
+            });
         }
 
         // Integrate position and enforce barrier wall containment.
@@ -1337,14 +1383,18 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
 
         if (!phys.destroyed) {
             const bool is_ice_track = (track_ != nullptr && track_->palette.is_ice_track);
+            const bool is_rain = (state.weather == WeatherType::Rain);
+            const wope::f32 speed_abs = std::abs(phys.forward_speed);
             if (phys.drifting &&
                 (phys.surface == SurfaceType::Asphalt || phys.surface == SurfaceType::Ice)) {
                 const bool far_enough = !last_skid_valid_[ci] ||
                                         wope::distance_sq(pos, last_skid_pos_[ci]) >= (2.6F * 2.6F);
                 if (far_enough) {
-                    const wope::Color skid_col = phys.surface == SurfaceType::Ice
-                                                     ? wope::Color{222U, 240U, 252U, 255U}
-                                                     : wope::Color{24U, 26U, 30U, 255U};
+                    const wope::Color skid_col =
+                        phys.surface == SurfaceType::Ice
+                            ? wope::Color{222U, 240U, 252U, 255U}
+                            : (is_rain ? wope::Color{84U, 108U, 130U, 255U}
+                                       : wope::Color{24U, 26U, 30U, 255U});
                     add_skid(state, rear_l, skid_col, 9999.0F, 2U);
                     add_skid(state, rear_r, skid_col, 9999.0F, 2U);
                     if (phys.surface == SurfaceType::Ice) {
@@ -1355,7 +1405,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                     last_skid_valid_[ci] = true;
                 }
             } else if ((phys.surface == SurfaceType::Gravel || phys.surface == SurfaceType::Grass) &&
-                       std::abs(phys.forward_speed) > 28.0F) {
+                       speed_abs > 28.0F) {
                 const wope::Color dust_col =
                     is_ice_track ? wope::Color{228U, 242U, 252U, 255U}
                                  : (phys.surface == SurfaceType::Gravel
@@ -1363,6 +1413,26 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                                         : wope::Color{96U, 144U, 72U, 255U});
                 add_fx(state, rear_l, dust_col, 0.45F, 2U);
                 add_fx(state, rear_r, dust_col, 0.45F, 2U);
+            }
+            if (is_rain && speed_abs > 38.0F &&
+                (phys.surface == SurfaceType::Asphalt || phys.surface == SurfaceType::Kerb ||
+                 phys.surface == SurfaceType::Ice)) {
+                const wope::u32 spray_roll = visual_rng_.next_u32();
+                const bool emit_spray =
+                    phys.drifting || speed_abs > 110.0F || ((spray_roll & 1U) == 0U);
+                if (emit_spray) {
+                    const wope::f32 back_spd = 18.0F + speed_abs * 0.16F;
+                    const wope::f32 spread = (visual_rng_.next_unit_f32() - 0.5F) * 18.0F;
+                    const wope::Vec2 spray_vel = -fwd * back_spd + right * spread;
+                    const wope::Color spray_hi =
+                        (spray_roll & 2U) == 0U ? wope::Color{210U, 238U, 255U, 255U}
+                                                : wope::Color{154U, 204U, 240U, 255U};
+                    const wope::u8 spray_sz = (phys.drifting || speed_abs > 135.0F) ? 2U : 1U;
+                    const wope::f32 spray_life = phys.drifting ? 0.34F : 0.24F;
+                    add_fx(state, rear_l - fwd * 2.0F, spray_hi, spray_life, spray_sz, spray_vel);
+                    add_fx(state, rear_r - fwd * 2.0F, spray_hi, spray_life, spray_sz,
+                           -fwd * back_spd - right * spread);
+                }
             }
             if (phys.ers_active) {
                 const wope::Color spark =
@@ -1586,8 +1656,11 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
     }
 
     const auto& state = registry.get<RaceStateComponent>(state_entity_);
+    const WeatherParams wp = get_weather_params(state.weather);
+    const bool is_sunny = (state.weather == WeatherType::Sunshine);
+    const bool is_rain = (state.weather == WeatherType::Rain);
 
-    // Animated world map tiles (swaying grass blades / flowers & shimmering harbor water).
+    // Animated world map tiles (swaying grass blades / flowers, shimmering water, & weather ground cues).
     if (!track_->samples.empty()) {
         constexpr wope::i32 kTile = 16;
         const wope::i32 min_tx =
@@ -1605,14 +1678,17 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
 
         const auto& pal = track_->palette;
         const wope::Color blade_hi{
-            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.r) + 28)),
-            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.g) + 34)),
-            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.b) + 18)), 255U};
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.r) + (is_rain ? 8 : 28))),
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.g) + (is_rain ? 14 : 34))),
+            static_cast<wope::u8>(std::min(255, static_cast<int>(pal.turf_a.b) + (is_rain ? 16 : 18))), 255U};
         const wope::Color blade_lo{
             static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.r) - 18)),
             static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.g) - 18)),
             static_cast<wope::u8>(std::max(0, static_cast<int>(pal.turf_b.b) - 14)), 255U};
-        const wope::Color water_glint{188U, 232U, 248U, 255U};
+        const wope::Color water_glint =
+            is_rain ? wope::Color{146U, 198U, 232U, 255U}
+                    : (is_sunny ? wope::Color{216U, 246U, 255U, 255U}
+                                : wope::Color{170U, 212U, 230U, 255U});
 
         for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
             for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
@@ -1621,6 +1697,53 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 const wope::f32 wx = static_cast<wope::f32>(tx * kTile) + 8.0F;
                 const wope::f32 wy = static_cast<wope::f32>(ty * kTile) + 8.0F;
                 const TrackQueryResult q = track_->sample_at({wx, wy});
+                if (is_rain &&
+                    (q.surface == SurfaceType::Asphalt || q.surface == SurfaceType::Ice)) {
+                    // Animated raindrop splash ripples popping on the wet racing surface.
+                    if ((h & 3U) == 0U) {
+                        const wope::f32 phase =
+                            std::fmod(state.visual_clock * 3.4F + static_cast<wope::f32>(h & 31U) * 0.21F,
+                                      1.0F);
+                        if (phase < 0.42F) {
+                            const wope::f32 ox = static_cast<wope::f32>((h >> 5U) % 12U) + 2.0F;
+                            const wope::f32 oy = static_cast<wope::f32>((h >> 9U) % 12U) + 2.0F;
+                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
+                                {static_cast<wope::f32>(tx * kTile) + ox,
+                                 static_cast<wope::f32>(ty * kTile) + oy},
+                                frame.world_origin);
+                            const wope::Color splash_col =
+                                phase < 0.18F ? wope::Color{202U, 234U, 255U, 255U}
+                                              : wope::Color{126U, 174U, 214U, 255U};
+                            if (phase < 0.16F) {
+                                renderer_.draw_point(cp, splash_col);
+                            } else {
+                                renderer_.draw_point({cp.x - 1.0F, cp.y}, splash_col);
+                                renderer_.draw_point({cp.x + 1.0F, cp.y}, splash_col);
+                                renderer_.draw_point({cp.x, cp.y - 1.0F}, splash_col);
+                                renderer_.draw_point({cp.x, cp.y + 1.0F}, splash_col);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (is_sunny && q.surface == SurfaceType::Asphalt) {
+                    // Crisp warm sunlit asphalt heat glints on dry racing line.
+                    if ((h & 15U) == 0U) {
+                        const wope::f32 shimmer = std::sin(
+                            state.visual_clock * 3.2F + static_cast<wope::f32>(tx * 5 + ty * 3) * 0.45F);
+                        if (shimmer > 0.80F) {
+                            const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 10U) + 2.0F;
+                            const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 10U) + 2.0F;
+                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
+                                {static_cast<wope::f32>(tx * kTile) + ox,
+                                 static_cast<wope::f32>(ty * kTile) + oy},
+                                frame.world_origin);
+                            renderer_.draw_rect_filled({cp.x, cp.y, 2.0F, 1.0F},
+                                                       {250U, 232U, 152U, 255U});
+                        }
+                    }
+                    continue;
+                }
                 if (pal.is_ice_track && q.surface == SurfaceType::Ice) {
                     if ((h & 7U) == 0U) {
                         const wope::f32 shimmer = std::sin(
@@ -1649,9 +1772,12 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                     if (std::abs(q.signed_offset) > track_->corridor_half_width + 30.0F &&
                         (h & 3U) == 0U) {
                         const wope::f32 drift = std::fmod(
-                            state.visual_clock * 14.0F + static_cast<wope::f32>(h & 15U), 12.0F);
+                            state.visual_clock * 14.0F * wp.wind_speed_mult +
+                                static_cast<wope::f32>(h & 15U),
+                            12.0F);
                         const wope::f32 pulse = std::sin(
-                            state.visual_clock * 3.2F + static_cast<wope::f32>(tx + ty) * 0.7F);
+                            state.visual_clock * 3.2F * wp.wind_speed_mult +
+                            static_cast<wope::f32>(tx + ty) * 0.7F);
                         if (pulse > 0.25F) {
                             const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
                                 {static_cast<wope::f32>(tx * kTile) + 2.0F + drift * 0.65F, wy},
@@ -1672,7 +1798,9 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                                                      static_cast<wope::f32>(tx) * 0.61F +
                                                      static_cast<wope::f32>(ty) * 0.37F);
                     const wope::f32 drift =
-                        std::fmod(state.visual_clock * 7.0F + static_cast<wope::f32>(h & 15U), 12.0F);
+                        std::fmod(state.visual_clock * 7.0F * wp.wind_speed_mult +
+                                      static_cast<wope::f32>(h & 15U),
+                                  12.0F);
                     const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 9U) + 2.0F;
                     const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 9U) + 2.0F;
                     const wope::Vec2 base = wope::components::snap_to_canvas_grid(
@@ -1706,7 +1834,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                      static_cast<wope::f32>(ty * kTile) + oy},
                     frame.world_origin);
 
-                const wope::f32 wave = std::sin(state.visual_clock * 3.0F +
+                const wope::f32 wave = std::sin(state.visual_clock * (3.0F * wp.wind_speed_mult) +
                                                 static_cast<wope::f32>(tx) * 0.48F +
                                                 static_cast<wope::f32>(ty) * 0.26F);
                 const wope::f32 sway = wave > 0.35F ? 1.0F : (wave < -0.35F ? -1.0F : 0.0F);
@@ -1899,10 +2027,17 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 if (sp.winter_gear != 0U) {
                     renderer_.draw_point({cp.x, cp.y - 5.0F + bob}, {244U, 250U, 255U, 255U});
                 }
-                // Optional waving spectator flag.
-                if (sp.has_flag) {
-                    const wope::f32 wave =
-                        std::sin(state.visual_clock * (goal_excited ? 12.0F : 5.0F) + sp.phase);
+                // Optional waving spectator flag (or colorful umbrella in Rain).
+                if (is_rain) {
+                    const wope::f32 uy = cp.y - 6.0F + bob;
+                    renderer_.draw_rect_filled({cp.x - 2.0F, uy + 1.0F, 5.0F, 1.0F},
+                                               sp.accent_color);
+                    renderer_.draw_rect_filled({cp.x - 1.0F, uy, 3.0F, 1.0F}, sp.shirt_color);
+                    renderer_.draw_point({cp.x, uy - 1.0F}, {228U, 236U, 244U, 255U});
+                } else if (sp.has_flag) {
+                    const wope::f32 wave = std::sin(
+                        state.visual_clock * ((goal_excited ? 12.0F : 5.0F) * wp.wind_speed_mult) +
+                        sp.phase);
                     const wope::f32 fx = cp.x + 3.0F;
                     const wope::f32 fy = cp.y - 4.0F + bob;
                     renderer_.draw_rect_filled({cp.x + 2.0F, fy, 1.0F, 4.0F},
@@ -2139,6 +2274,136 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         renderer_.draw_point({bp.x - 2.0F, bp.y + wy}, wing);
         renderer_.draw_point({bp.x + 1.0F, bp.y + wy}, wing);
         renderer_.draw_point({bp.x + 2.0F, bp.y + wy}, wing);
+    }
+
+    // World-space overhead weather atmosphere (100% cutout-safe pixel art & dithering).
+    if (state.weather == WeatherType::Rain) {
+        // Multi-layer diagonal falling rain streaks across the visible world canvas.
+        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
+        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
+        constexpr wope::u32 kRainDrops = 78U;
+        for (wope::u32 i = 0U; i < kRainDrops; ++i) {
+            const wope::u32 h = wope::hash_2d(i, 7919U, 31U);
+            const bool foreground = (i % 3U) == 0U;
+            const wope::f32 fall_speed = foreground ? 265.0F : 190.0F;
+            const wope::f32 wind_speed = foreground ? -68.0F : -48.0F;
+            const wope::f32 base_x = static_cast<wope::f32>(h % kWorldCanvasWidth);
+            const wope::f32 base_y = static_cast<wope::f32>((h >> 9U) % kWorldCanvasHeight);
+
+            wope::f32 rx =
+                std::fmod(base_x - frame.world_origin.x * (foreground ? 1.12F : 0.88F) +
+                              state.visual_clock * wind_speed,
+                          cw);
+            if (rx < 0.0F) {
+                rx += cw;
+            }
+            wope::f32 ry =
+                std::fmod(base_y - frame.world_origin.y * (foreground ? 1.12F : 0.88F) +
+                              state.visual_clock * fall_speed,
+                          ch);
+            if (ry < 0.0F) {
+                ry += ch;
+            }
+
+            const wope::f32 dx = foreground ? -3.0F : -2.0F;
+            const wope::f32 dy = foreground ? 9.0F : 6.0F;
+            const wope::Color drop_col =
+                foreground ? wope::Color{194U, 232U, 255U, 255U}
+                           : wope::Color{122U, 174U, 220U, 255U};
+            renderer_.draw_line({rx, ry}, {rx + dx, ry + dy}, drop_col);
+        }
+    } else if (state.weather == WeatherType::Cloudy) {
+        // Large drifting dithered cloud shadow patches sweeping over track & cars.
+        constexpr wope::u32 kCloudCount = 5U;
+        const wope::f32 wrap_w = static_cast<wope::f32>(kTrackWidth) + 280.0F;
+        const wope::f32 wrap_h = static_cast<wope::f32>(kTrackHeight) + 220.0F;
+        const wope::Color shadow_col{18U, 24U, 34U, 255U};
+        for (wope::u32 ci = 0U; ci < kCloudCount; ++ci) {
+            const wope::u32 h = wope::hash_2d(ci, 4099U, 17U);
+            const wope::f32 sx = static_cast<wope::f32>(h % 900U);
+            const wope::f32 sy = static_cast<wope::f32>((h >> 10U) % 700U);
+            const wope::f32 drift_x = 18.0F + static_cast<wope::f32>(ci) * 3.2F;
+            const wope::f32 drift_y = 6.0F + static_cast<wope::f32>(ci & 1U) * 3.0F;
+            const wope::f32 wx =
+                std::fmod(sx + state.visual_clock * drift_x, wrap_w) - 140.0F;
+            const wope::f32 wy =
+                std::fmod(sy + state.visual_clock * drift_y, wrap_h) - 110.0F;
+
+            const wope::Vec2 cp = wope::components::snap_to_canvas_grid({wx, wy}, frame.world_origin);
+            if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 96.0F)) {
+                continue;
+            }
+            const wope::f32 rw = 64.0F + static_cast<wope::f32>((h >> 4U) % 34U);
+            const wope::f32 rh = 34.0F + static_cast<wope::f32>((h >> 7U) % 20U);
+            // Organic multi-triangle cloud shadow silhouette using cutout dithering.
+            const wope::Vec2 p0{cp.x - rw, cp.y + rh * 0.25F};
+            const wope::Vec2 p1{cp.x - rw * 0.35F, cp.y - rh};
+            const wope::Vec2 p2{cp.x + rw * 0.45F, cp.y - rh * 0.85F};
+            const wope::Vec2 p3{cp.x + rw, cp.y + rh * 0.15F};
+            const wope::Vec2 p4{cp.x + rw * 0.30F, cp.y + rh * 0.90F};
+            const wope::Vec2 p5{cp.x - rw * 0.50F, cp.y + rh * 0.80F};
+            renderer_.draw_dithered_triangle(p0, p1, p5, shadow_col, 4U);
+            renderer_.draw_dithered_triangle(p1, p2, p5, shadow_col, 4U);
+            renderer_.draw_dithered_triangle(p2, p4, p5, shadow_col, 4U);
+            renderer_.draw_dithered_triangle(p2, p3, p4, shadow_col, 4U);
+        }
+
+        // Brisk overcast wind-gust streaks drifting across the playfield.
+        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
+        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
+        for (wope::u32 wi = 0U; wi < 12U; ++wi) {
+            const wope::u32 h = wope::hash_2d(wi, 613U, 9U);
+            const wope::f32 spd = 88.0F + static_cast<wope::f32>(h % 45U);
+            wope::f32 gx =
+                std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) + state.visual_clock * spd -
+                              frame.world_origin.x * 0.65F,
+                          cw);
+            if (gx < 0.0F) {
+                gx += cw;
+            }
+            wope::f32 gy =
+                std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) +
+                              state.visual_clock * 14.0F - frame.world_origin.y * 0.65F,
+                          ch);
+            if (gy < 0.0F) {
+                gy += ch;
+            }
+            const wope::f32 pulse = std::sin(state.visual_clock * 2.4F + static_cast<wope::f32>(wi) * 1.1F);
+            if (pulse > 0.25F) {
+                const wope::f32 len = 7.0F + (pulse - 0.25F) * 10.0F;
+                renderer_.draw_line({gx, gy}, {gx + len, gy + 1.5F}, {198U, 214U, 230U, 255U});
+            }
+        }
+    } else {
+        // WeatherType::Sunshine: drifting warm golden sunlit motes in clear air.
+        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
+        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
+        for (wope::u32 si = 0U; si < 18U; ++si) {
+            const wope::u32 h = wope::hash_2d(si, 2029U, 5U);
+            wope::f32 mx = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) +
+                                         state.visual_clock * 11.0F - frame.world_origin.x * 0.75F,
+                                     cw);
+            if (mx < 0.0F) {
+                mx += cw;
+            }
+            wope::f32 my = std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) +
+                                         std::sin(state.visual_clock * 1.6F +
+                                                  static_cast<wope::f32>(si)) *
+                                             5.0F -
+                                         frame.world_origin.y * 0.75F,
+                                     ch);
+            if (my < 0.0F) {
+                my += ch;
+            }
+            const wope::f32 twinkle =
+                std::sin(state.visual_clock * 3.8F + static_cast<wope::f32>(si) * 0.9F);
+            if (twinkle > 0.15F) {
+                const wope::Color mote_col =
+                    twinkle > 0.72F ? wope::Color{255U, 248U, 192U, 255U}
+                                    : wope::Color{252U, 218U, 96U, 255U};
+                renderer_.draw_point({mx, my}, mote_col);
+            }
+        }
     }
 
     if (state.show_debug) {

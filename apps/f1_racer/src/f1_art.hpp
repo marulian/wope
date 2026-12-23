@@ -12,7 +12,10 @@ inline constexpr wope::u32 kCarTireAnimFrames = 2U;
 inline constexpr wope::u32 kCarSheetWidth = kCarAngleCount * kCarSpriteSize;
 inline constexpr wope::u32 kCarSheetHeight = kCarCount * kCarTireAnimFrames * kCarSpriteSize;
 
-[[nodiscard]] std::vector<wope::u8> build_track_texture_rgba(const TrackData& track);
+[[nodiscard]] wope::Color weather_clear_color(const TrackPalette& palette,
+                                              WeatherType weather) noexcept;
+[[nodiscard]] std::vector<wope::u8> build_track_texture_rgba(
+    const TrackData& track, WeatherType weather = WeatherType::Sunshine);
 [[nodiscard]] std::vector<wope::u8> build_car_sheet_rgba();
 
 }  // namespace f1_racer

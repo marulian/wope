@@ -59,6 +59,141 @@ enum class SurfaceType : wope::u8 {
     Ice = 5
 };
 
+enum class WeatherType : wope::u8 {
+    Sunshine = 0,
+    Cloudy = 1,
+    Rain = 2,
+    Count = 3
+};
+
+struct WeatherParams {
+    WeatherType type{WeatherType::Sunshine};
+    const char* name{"SUNSHINE"};
+    const char* short_name{"SUN"};
+    const char* hud_hint{"DRY TRACK - HIGH GRIP"};
+    wope::Color badge_color{250U, 206U, 52U, 255U};
+    wope::f32 max_speed_mult{1.02F};
+    wope::f32 accel_mult{1.02F};
+    wope::f32 lateral_grip_mult{1.00F};
+    wope::f32 ice_lateral_grip_mult{1.00F};
+    wope::f32 drag_mult{1.00F};
+    wope::f32 brake_mult{1.00F};
+    wope::f32 drift_threshold{22.0F};
+    wope::f32 ers_drain_mult{1.08F};
+    wope::f32 ers_recharge_mult{0.86F};
+    wope::f32 slipstream_mult{1.00F};
+    wope::f32 ai_corner_mult{1.00F};
+    wope::f32 ai_brake_mult{1.00F};
+    wope::f32 ai_slip_comp{0.15F};
+    wope::f32 ai_ers_lat_limit{45.0F};
+    wope::f32 wind_speed_mult{0.85F};
+    wope::u32 perched_bird_count{10U};
+    wope::u32 sky_bird_count{4U};
+};
+
+[[nodiscard]] constexpr WeatherParams get_weather_params(WeatherType weather) noexcept {
+    switch (weather) {
+        case WeatherType::Sunshine:
+            return WeatherParams{
+                .type = WeatherType::Sunshine,
+                .name = "SUNSHINE",
+                .short_name = "SUN",
+                .hud_hint = "DRY TRACK - HIGH GRIP",
+                .badge_color = {250U, 206U, 52U, 255U},
+                .max_speed_mult = 1.02F,
+                .accel_mult = 1.02F,
+                .lateral_grip_mult = 1.00F,
+                .ice_lateral_grip_mult = 1.00F,
+                .drag_mult = 1.00F,
+                .brake_mult = 1.00F,
+                .drift_threshold = 22.0F,
+                .ers_drain_mult = 1.08F,
+                .ers_recharge_mult = 0.86F,
+                .slipstream_mult = 1.00F,
+                .ai_corner_mult = 1.00F,
+                .ai_brake_mult = 1.00F,
+                .ai_slip_comp = 0.15F,
+                .ai_ers_lat_limit = 45.0F,
+                .wind_speed_mult = 0.85F,
+                .perched_bird_count = 10U,
+                .sky_bird_count = 4U,
+            };
+        case WeatherType::Cloudy:
+            return WeatherParams{
+                .type = WeatherType::Cloudy,
+                .name = "CLOUDY",
+                .short_name = "CLOUDY",
+                .hud_hint = "COOL AIR - FAST ERS",
+                .badge_color = {168U, 198U, 224U, 255U},
+                .max_speed_mult = 1.00F,
+                .accel_mult = 0.99F,
+                .lateral_grip_mult = 0.86F,
+                .ice_lateral_grip_mult = 0.92F,
+                .drag_mult = 0.96F,
+                .brake_mult = 0.94F,
+                .drift_threshold = 19.0F,
+                .ers_drain_mult = 0.86F,
+                .ers_recharge_mult = 1.32F,
+                .slipstream_mult = 1.22F,
+                .ai_corner_mult = 0.96F,
+                .ai_brake_mult = 0.94F,
+                .ai_slip_comp = 0.20F,
+                .ai_ers_lat_limit = 40.0F,
+                .wind_speed_mult = 1.55F,
+                .perched_bird_count = 4U,
+                .sky_bird_count = 2U,
+            };
+        case WeatherType::Rain:
+            return WeatherParams{
+                .type = WeatherType::Rain,
+                .name = "RAIN",
+                .short_name = "RAIN",
+                .hud_hint = "WET TRACK - LOW GRIP",
+                .badge_color = {88U, 186U, 255U, 255U},
+                .max_speed_mult = 0.93F,
+                .accel_mult = 0.88F,
+                .lateral_grip_mult = 0.42F,
+                .ice_lateral_grip_mult = 0.72F,
+                .drag_mult = 1.16F,
+                .brake_mult = 0.72F,
+                .drift_threshold = 13.5F,
+                .ers_drain_mult = 0.94F,
+                .ers_recharge_mult = 1.15F,
+                .slipstream_mult = 0.80F,
+                .ai_corner_mult = 0.82F,
+                .ai_brake_mult = 0.70F,
+                .ai_slip_comp = 0.36F,
+                .ai_ers_lat_limit = 20.0F,
+                .wind_speed_mult = 2.15F,
+                .perched_bird_count = 0U,
+                .sky_bird_count = 0U,
+            };
+        case WeatherType::Count:
+        default:
+            return get_weather_params(WeatherType::Sunshine);
+    }
+}
+
+[[nodiscard]] constexpr WeatherType pick_random_weather(
+    wope::u32 random_value, bool avoid_previous = false,
+    WeatherType previous = WeatherType::Sunshine) noexcept {
+    constexpr wope::u32 kCount = static_cast<wope::u32>(WeatherType::Count);
+    if (!avoid_previous) {
+        return static_cast<WeatherType>(random_value % kCount);
+    }
+    const wope::u32 prev_idx = static_cast<wope::u32>(previous) % kCount;
+    const wope::u32 step = 1U + (random_value % (kCount - 1U));
+    return static_cast<WeatherType>((prev_idx + step) % kCount);
+}
+
+[[nodiscard]] constexpr WeatherType decode_match_weather(wope::u64 match_seed) noexcept {
+    wope::u64 z = (match_seed >> 8U) + 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+    z = z ^ (z >> 31U);
+    return static_cast<WeatherType>(z % static_cast<wope::u64>(WeatherType::Count));
+}
+
 enum class RacePhase : wope::u8 {
     CircuitSelect = 0,
     GridCountdown = 1,
@@ -104,7 +239,11 @@ enum class SfxId : wope::u8 {
     MenuTick = 8,
     EnginePulse = 9,
     Explosion = 10,
-    PropBreak = 11
+    PropBreak = 11,
+    RainAmbience = 12,
+    Thunder = 13,
+    WindGust = 14,
+    WaterSpray = 15
 };
 
 struct DriverProfile {
