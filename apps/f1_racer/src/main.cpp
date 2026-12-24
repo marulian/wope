@@ -654,7 +654,7 @@ private:
         switch (desired) {
             case AmbientWeatherMode::Rain:
                 audio_.set_ambient_noise(wope::AmbientNoiseParams{
-                    .volume = 0.14F,
+                    .volume = 0.095F,
                     .lowpass_hz = 2250.0F,
                     .highpass_hz = 380.0F,
                     .modulation_hz = 0.16F,
@@ -664,7 +664,7 @@ private:
                 break;
             case AmbientWeatherMode::Cloudy:
                 audio_.set_ambient_noise(wope::AmbientNoiseParams{
-                    .volume = 0.055F,
+                    .volume = 0.040F,
                     .lowpass_hz = 560.0F,
                     .highpass_hz = 160.0F,
                     .modulation_hz = 0.12F,
@@ -902,11 +902,7 @@ private:
                                   .delay_sec = 0.14F});
                 break;
             case f1_racer::SfxId::WaterSpray:
-                audio_.play_tone({.freq_start_hz = 1250.0F * event.pitch_hint,
-                                  .freq_end_hz = 520.0F,
-                                  .duration_sec = 0.11F,
-                                  .volume = 0.036F,
-                                  .waveform = SynthWaveform::Noise});
+                // Turned off: wet-corner spray buzz is muted so rain cornering stays clean.
                 break;
         }
     }
