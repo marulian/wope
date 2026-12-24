@@ -36,7 +36,8 @@ public:
 
     void emit(const Particle& particle);
     void update(f32 dt, f32 drag_rate = 0.0F);
-    void render(Renderer& renderer, const Vec2& world_origin, const Vec2& canvas_size) const;
+    void render(Renderer& renderer, const Vec2& world_origin, const Vec2& canvas_size,
+                f32 pixels_per_unit = 1.0F) const;
 
     [[nodiscard]] usize size() const noexcept { return count_; }
     [[nodiscard]] usize capacity() const noexcept { return capacity_; }

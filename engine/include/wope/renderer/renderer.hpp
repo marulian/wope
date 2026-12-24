@@ -41,7 +41,8 @@ public:
         u32 width, u32 height, const u8* rgba_pixels,
         TextureAlphaMode alpha_mode = TextureAlphaMode::Cutout);
     [[nodiscard]] TextureHandle create_render_target(
-        u32 width, u32 height, ScaleMode scale_mode = ScaleMode::PixelArt);
+        u32 width, u32 height, ScaleMode scale_mode = ScaleMode::PixelArt,
+        TextureAlphaMode alpha_mode = TextureAlphaMode::Opaque);
     void set_render_target(TextureHandle target);
     void destroy_texture(TextureHandle handle);
 

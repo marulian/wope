@@ -97,15 +97,16 @@ void ParticleBuffer::update(f32 dt, f32 drag_rate) {
 }
 
 void ParticleBuffer::render(Renderer& renderer, const Vec2& world_origin,
-                            const Vec2& canvas_size) const {
+                            const Vec2& canvas_size, f32 pixels_per_unit) const {
     if (count_ == 0U) {
         return;
     }
+    const f32 ppu = pixels_per_unit > 0.0F ? pixels_per_unit : 1.0F;
     const usize cap = items_.size();
     for (usize i = 0U; i < count_; ++i) {
         const Particle& p = items_[(head_ + i) % cap];
-        const Vec2 cp = components::snap_to_canvas_grid(p.pos, world_origin);
-        const f32 sz = static_cast<f32>(p.size);
+        const Vec2 cp = components::snap_to_canvas_grid(p.pos * ppu, world_origin);
+        const f32 sz = std::max(1.0F, std::round(static_cast<f32>(p.size) * ppu));
         if (!components::is_visible_on_canvas(cp, {sz, sz}, canvas_size)) {
             continue;
         }

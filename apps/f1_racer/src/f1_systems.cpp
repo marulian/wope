@@ -1661,6 +1661,11 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
         return;
     }
 
+    constexpr wope::f32 kS = kWorldArtScaleF;
+    auto to_canvas = [&](wope::Vec2 world_pos) noexcept -> wope::Vec2 {
+        return wope::components::snap_to_canvas_grid(world_pos * kS, frame.world_origin);
+    };
+
     const auto& state = registry.get<RaceStateComponent>(state_entity_);
     const WeatherParams wp = get_weather_params(state.weather);
     const bool is_sunny = (state.weather == WeatherType::Sunshine);
@@ -1669,18 +1674,19 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
     // Animated world map tiles (swaying grass blades / flowers, shimmering water, & weather ground cues).
     if (!track_->samples.empty()) {
         constexpr wope::i32 kTile = 16;
-        const wope::i32 min_tx =
-            std::max(0, static_cast<wope::i32>(std::floor((frame.world_origin.x - 16.0F) / 16.0F)));
+        constexpr wope::f32 kTilePx = static_cast<wope::f32>(kTile) * kS;
+        const wope::i32 min_tx = std::max(
+            0, static_cast<wope::i32>(std::floor((frame.world_origin.x - kTilePx) / kTilePx)));
         const wope::i32 max_tx = std::min(
             static_cast<wope::i32>(kTrackWidth / 16U) - 1,
             static_cast<wope::i32>(
-                std::ceil((frame.world_origin.x + frame.canvas_src.w + 16.0F) / 16.0F)));
-        const wope::i32 min_ty =
-            std::max(0, static_cast<wope::i32>(std::floor((frame.world_origin.y - 16.0F) / 16.0F)));
+                std::ceil((frame.world_origin.x + frame.canvas_src.w + kTilePx) / kTilePx)));
+        const wope::i32 min_ty = std::max(
+            0, static_cast<wope::i32>(std::floor((frame.world_origin.y - kTilePx) / kTilePx)));
         const wope::i32 max_ty = std::min(
             static_cast<wope::i32>(kTrackHeight / 16U) - 1,
             static_cast<wope::i32>(
-                std::ceil((frame.world_origin.y + frame.canvas_src.h + 16.0F) / 16.0F)));
+                std::ceil((frame.world_origin.y + frame.canvas_src.h + kTilePx) / kTilePx)));
 
         const auto& pal = track_->palette;
         const int blade_dr = is_rain ? 8 : (is_sunny ? 28 : 14);
@@ -1708,7 +1714,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 const TrackQueryResult q = track_->sample_at({wx, wy});
                 if (is_rain &&
                     (q.surface == SurfaceType::Asphalt || q.surface == SurfaceType::Ice)) {
-                    // Animated raindrop splash ripples popping on the wet racing surface.
+                    // Animated crisp raindrop splash ripples popping on the wet racing surface.
                     if ((h & 3U) == 0U) {
                         const wope::f32 phase =
                             std::fmod(state.visual_clock * 3.4F + static_cast<wope::f32>(h & 31U) * 0.21F,
@@ -1716,20 +1722,18 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                         if (phase < 0.42F) {
                             const wope::f32 ox = static_cast<wope::f32>((h >> 5U) % 12U) + 2.0F;
                             const wope::f32 oy = static_cast<wope::f32>((h >> 9U) % 12U) + 2.0F;
-                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
+                            const wope::Vec2 cp = to_canvas(
                                 {static_cast<wope::f32>(tx * kTile) + ox,
-                                 static_cast<wope::f32>(ty * kTile) + oy},
-                                frame.world_origin);
+                                 static_cast<wope::f32>(ty * kTile) + oy});
                             const wope::Color splash_col =
                                 phase < 0.18F ? wope::Color{202U, 234U, 255U, 255U}
                                               : wope::Color{126U, 174U, 214U, 255U};
-                            if (phase < 0.16F) {
+                            if (phase < 0.14F) {
                                 renderer_.draw_point(cp, splash_col);
+                            } else if (phase < 0.28F) {
+                                renderer_.draw_circle_outline(cp, 2, splash_col);
                             } else {
-                                renderer_.draw_point({cp.x - 1.0F, cp.y}, splash_col);
-                                renderer_.draw_point({cp.x + 1.0F, cp.y}, splash_col);
-                                renderer_.draw_point({cp.x, cp.y - 1.0F}, splash_col);
-                                renderer_.draw_point({cp.x, cp.y + 1.0F}, splash_col);
+                                renderer_.draw_circle_outline(cp, 3, splash_col);
                             }
                         }
                     }
@@ -1743,11 +1747,10 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                         if (shimmer > 0.80F) {
                             const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 10U) + 2.0F;
                             const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 10U) + 2.0F;
-                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
+                            const wope::Vec2 cp = to_canvas(
                                 {static_cast<wope::f32>(tx * kTile) + ox,
-                                 static_cast<wope::f32>(ty * kTile) + oy},
-                                frame.world_origin);
-                            renderer_.draw_rect_filled({cp.x, cp.y, 2.0F, 1.0F},
+                                 static_cast<wope::f32>(ty * kTile) + oy});
+                            renderer_.draw_rect_filled({cp.x, cp.y, 3.0F, 1.0F},
                                                        {250U, 232U, 152U, 255U});
                         }
                     }
@@ -1760,11 +1763,10 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                         if (shimmer > 0.72F) {
                             const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 10U) + 2.0F;
                             const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 10U) + 2.0F;
-                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
+                            const wope::Vec2 cp = to_canvas(
                                 {static_cast<wope::f32>(tx * kTile) + ox,
-                                 static_cast<wope::f32>(ty * kTile) + oy},
-                                frame.world_origin);
-                            const wope::f32 len = shimmer > 0.88F ? 3.0F : 2.0F;
+                                 static_cast<wope::f32>(ty * kTile) + oy});
+                            const wope::f32 len = shimmer > 0.88F ? 5.0F : 3.0F;
                             renderer_.draw_rect_filled({cp.x, cp.y, len, 1.0F},
                                                        {236U, 250U, 255U, 255U});
                         }
@@ -1788,10 +1790,9 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                             state.visual_clock * 3.2F * wp.wind_speed_mult +
                             static_cast<wope::f32>(tx + ty) * 0.7F);
                         if (pulse > 0.25F) {
-                            const wope::Vec2 cp = wope::components::snap_to_canvas_grid(
-                                {static_cast<wope::f32>(tx * kTile) + 2.0F + drift * 0.65F, wy},
-                                frame.world_origin);
-                            const wope::f32 len = pulse > 0.65F ? 5.0F : 3.0F;
+                            const wope::Vec2 cp = to_canvas(
+                                {static_cast<wope::f32>(tx * kTile) + 2.0F + drift * 0.65F, wy});
+                            const wope::f32 len = pulse > 0.65F ? 8.0F : 5.0F;
                             renderer_.draw_rect_filled({cp.x, cp.y, len, 1.0F}, water_glint);
                         }
                     }
@@ -1812,22 +1813,22 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                                   12.0F);
                     const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 9U) + 2.0F;
                     const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 9U) + 2.0F;
-                    const wope::Vec2 base = wope::components::snap_to_canvas_grid(
+                    const wope::Vec2 base = to_canvas(
                         {static_cast<wope::f32>(tx * kTile) + ox,
-                         static_cast<wope::f32>(ty * kTile) + oy},
-                        frame.world_origin);
+                         static_cast<wope::f32>(ty * kTile) + oy});
                     if (glint > 0.30F) {
-                        renderer_.draw_point(base, {244U, 250U, 255U, 255U});
+                        renderer_.draw_rect_filled({base.x, base.y, 2.0F, 1.0F},
+                                                   {244U, 250U, 255U, 255U});
                         if (glint > 0.72F) {
-                            renderer_.draw_point({base.x + 1.0F, base.y}, {176U, 214U, 242U, 255U});
+                            renderer_.draw_point({base.x + 2.0F, base.y}, {176U, 214U, 242U, 255U});
                         }
                     }
                     if ((h & 15U) == 0U) {
-                        const wope::Vec2 fleck = wope::components::snap_to_canvas_grid(
+                        const wope::Vec2 fleck = to_canvas(
                             {static_cast<wope::f32>(tx * kTile) + drift,
-                             static_cast<wope::f32>(ty * kTile) + std::fmod(oy + drift * 0.4F, 14.0F)},
-                            frame.world_origin);
-                        renderer_.draw_point(fleck, {244U, 250U, 255U, 255U});
+                             static_cast<wope::f32>(ty * kTile) + std::fmod(oy + drift * 0.4F, 14.0F)});
+                        renderer_.draw_rect_filled({fleck.x, fleck.y, 2.0F, 1.0F},
+                                                   {244U, 250U, 255U, 255U});
                     }
                     continue;
                 }
@@ -1838,27 +1839,27 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 }
                 const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 9U) + 3.0F;
                 const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 7U) + 5.0F;
-                const wope::Vec2 base = wope::components::snap_to_canvas_grid(
+                const wope::Vec2 base = to_canvas(
                     {static_cast<wope::f32>(tx * kTile) + ox,
-                     static_cast<wope::f32>(ty * kTile) + oy},
-                    frame.world_origin);
+                     static_cast<wope::f32>(ty * kTile) + oy});
 
                 const wope::f32 wave = std::sin(state.visual_clock * (3.0F * wp.wind_speed_mult) +
                                                 static_cast<wope::f32>(tx) * 0.48F +
                                                 static_cast<wope::f32>(ty) * 0.26F);
-                const wope::f32 sway = wave > 0.35F ? 1.0F : (wave < -0.35F ? -1.0F : 0.0F);
+                const wope::f32 sway = wave > 0.35F ? 2.0F : (wave < -0.35F ? -2.0F : 0.0F);
 
-                // Root shadow pixel + 2 swaying blades.
-                renderer_.draw_rect_filled({base.x - 1.0F, base.y, 4.0F, 1.0F}, blade_lo);
-                renderer_.draw_point({base.x, base.y - 1.0F}, blade_hi);
-                renderer_.draw_point({base.x + sway, base.y - 2.0F}, blade_hi);
-                renderer_.draw_point({base.x + 2.0F, base.y - 1.0F}, blade_hi);
-                renderer_.draw_point({base.x + 2.0F + sway, base.y - 2.0F}, blade_hi);
+                // Root shadow + crisp high-res swaying blades.
+                renderer_.draw_rect_filled({base.x - 2.0F, base.y, 7.0F, 2.0F}, blade_lo);
+                renderer_.draw_line({base.x, base.y - 1.0F}, {base.x + sway, base.y - 4.0F},
+                                    blade_hi);
+                renderer_.draw_line({base.x + 3.0F, base.y - 1.0F},
+                                    {base.x + 3.0F + sway, base.y - 4.0F}, blade_hi);
                 if ((h & 15U) == 0U) {
                     // Occasional tiny wildflower speck bobbing with the wind.
                     const wope::Color petal = (h & 16U) == 0U ? wope::Color{246U, 232U, 96U, 255U}
                                                               : wope::Color{246U, 248U, 250U, 255U};
-                    renderer_.draw_point({base.x + 1.0F + sway, base.y - 3.0F}, petal);
+                    renderer_.draw_rect_filled({base.x + 1.0F + sway, base.y - 6.0F, 2.0F, 2.0F},
+                                               petal);
                 }
             }
         }
@@ -1867,7 +1868,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
     // Permanent tire marks culled strictly to the visible world canvas.
     constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
                                      static_cast<wope::f32>(kWorldCanvasHeight)};
-    state.skids.render(renderer_, frame.world_origin, kCanvasSize);
+    state.skids.render(renderer_, frame.world_origin, kCanvasSize, kS);
 
     // Destructible trackside props (intact sprites or scattered broken rubble) beneath cars.
     const bool is_ice_track = track_->palette.is_ice_track;
@@ -1875,61 +1876,94 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
         const auto& prop = track_->destructibles[pi];
         const bool broken = (pi < state.destructibles_broken.size() &&
                              state.destructibles_broken[pi] != 0U);
-        const wope::Vec2 cp = wope::components::snap_to_canvas_grid(prop.pos, frame.world_origin);
-        if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 16.0F)) {
+        const wope::Vec2 cp = to_canvas(prop.pos);
+        if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 16.0F * kS)) {
             continue;
         }
         if (broken) {
             if (prop.kind == 0U) {
-                renderer_.draw_rect_filled({cp.x - 3.0F, cp.y, 2.0F, 2.0F}, {255U, 128U, 24U, 255U});
-                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y - 2.0F, 2.0F, 1.0F}, {242U, 244U, 246U, 255U});
-                renderer_.draw_point({cp.x, cp.y + 2.0F}, {28U, 28U, 32U, 255U});
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
+                                           {255U, 128U, 24U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, 2.0F * kS, kS},
+                                           {242U, 244U, 246U, 255U});
+                renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS}, {28U, 28U, 32U, 255U});
             } else if (prop.kind == 1U) {
-                renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 1.0F, 3.0F, 2.0F}, {224U, 46U, 38U, 255U});
-                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y + 1.0F, 3.0F, 1.0F}, {242U, 244U, 246U, 255U});
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
+                                           {224U, 46U, 38U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
+                                           {242U, 244U, 246U, 255U});
             } else if (prop.kind == 2U) {
-                renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 1.0F, 4.0F, 2.0F}, {132U, 90U, 48U, 255U});
-                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y + 1.0F, 3.0F, 2.0F}, {168U, 118U, 64U, 255U});
-                renderer_.draw_point({cp.x - 1.0F, cp.y + 3.0F}, {92U, 60U, 32U, 255U});
+                renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
+                                           {132U, 90U, 48U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, 2.0F * kS},
+                                           {168U, 118U, 64U, 255U});
+                renderer_.draw_rect_filled({cp.x - kS, cp.y + 3.0F * kS, kS, kS},
+                                           {92U, 60U, 32U, 255U});
             } else if (is_ice_track) {
-                renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 1.0F, 2.0F, 2.0F}, {244U, 250U, 255U, 255U});
-                renderer_.draw_rect_filled({cp.x + 1.0F, cp.y + 1.0F, 3.0F, 1.0F}, {142U, 202U, 240U, 255U});
-                renderer_.draw_point({cp.x, cp.y - 2.0F}, {210U, 232U, 248U, 255U});
-                renderer_.draw_point({cp.x + 3.0F, cp.y - 1.0F}, {244U, 250U, 255U, 255U});
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                           {244U, 250U, 255U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
+                                           {142U, 202U, 240U, 255U});
+                renderer_.draw_rect_filled({cp.x, cp.y - 2.0F * kS, kS, kS},
+                                           {210U, 232U, 248U, 255U});
+                renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y - kS, kS, kS},
+                                           {244U, 250U, 255U, 255U});
             } else {
-                renderer_.draw_point({cp.x - 3.0F, cp.y - 1.0F}, {246U, 224U, 68U, 255U});
-                renderer_.draw_point({cp.x + 2.0F, cp.y - 2.0F}, {236U, 98U, 146U, 255U});
-                renderer_.draw_point({cp.x, cp.y + 2.0F}, {84U, 148U, 64U, 255U});
-                renderer_.draw_point({cp.x + 3.0F, cp.y + 1.0F}, {248U, 248U, 250U, 255U});
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, kS, kS},
+                                           {246U, 224U, 68U, 255U});
+                renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - 2.0F * kS, kS, kS},
+                                           {236U, 98U, 146U, 255U});
+                renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS},
+                                           {84U, 148U, 64U, 255U});
+                renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y + kS, kS, kS},
+                                           {248U, 248U, 250U, 255U});
             }
             continue;
         }
         if (prop.kind == 0U) {
-            renderer_.draw_rect_filled({cp.x - 2.0F, cp.y - 1.0F, 5.0F, 4.0F}, {30U, 30U, 34U, 255U});
-            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 2.0F, 3.0F, 4.0F}, {255U, 122U, 22U, 255U});
-            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F, 3.0F, 1.0F}, {246U, 248U, 250U, 255U});
-            renderer_.draw_point({cp.x, cp.y - 3.0F}, {255U, 138U, 28U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 5.0F * kS, 4.0F * kS},
+                                       {30U, 30U, 34U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 3.0F * kS, 4.0F * kS},
+                                       {255U, 122U, 22U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, kS},
+                                       {246U, 248U, 250U, 255U});
+            renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {255U, 138U, 28U, 255U});
         } else if (prop.kind == 1U) {
-            renderer_.draw_rect_filled({cp.x - 2.0F, cp.y - 3.0F, 5.0F, 6.0F}, {24U, 26U, 30U, 255U});
-            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 3.0F, 3.0F, 5.0F}, {226U, 42U, 34U, 255U});
-            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F, 3.0F, 2.0F}, {246U, 248U, 250U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 5.0F * kS, 6.0F * kS},
+                                       {24U, 26U, 30U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS, 3.0F * kS, 5.0F * kS},
+                                       {226U, 42U, 34U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
+                                       {246U, 248U, 250U, 255U});
         } else if (prop.kind == 2U) {
-            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 3.0F, 9.0F, 8.0F}, {36U, 26U, 18U, 255U});
-            renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 2.0F, 7.0F, 6.0F}, {168U, 118U, 64U, 255U});
-            renderer_.draw_line({cp.x - 3.0F, cp.y - 2.0F}, {cp.x + 3.0F, cp.y + 3.0F}, {112U, 74U, 36U, 255U});
-            renderer_.draw_line({cp.x - 3.0F, cp.y + 3.0F}, {cp.x + 3.0F, cp.y - 2.0F}, {112U, 74U, 36U, 255U});
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 9.0F * kS, 8.0F * kS},
+                                       {36U, 26U, 18U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 7.0F * kS, 6.0F * kS},
+                                       {168U, 118U, 64U, 255U});
+            renderer_.draw_line({cp.x - 3.0F * kS, cp.y - 2.0F * kS},
+                                {cp.x + 3.0F * kS, cp.y + 3.0F * kS}, {112U, 74U, 36U, 255U});
+            renderer_.draw_line({cp.x - 3.0F * kS, cp.y + 3.0F * kS},
+                                {cp.x + 3.0F * kS, cp.y - 2.0F * kS}, {112U, 74U, 36U, 255U});
         } else if (is_ice_track) {
             // Frosted snowdrift / ice crystal cluster on Arctic circuit.
-            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 2.0F, 8.0F, 5.0F}, {210U, 232U, 248U, 255U});
-            renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 3.0F, 6.0F, 4.0F}, {244U, 250U, 255U, 255U});
-            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 2.0F, 2.0F, 3.0F}, {142U, 202U, 240U, 255U});
-            renderer_.draw_point({cp.x + 2.0F, cp.y - 1.0F}, {142U, 202U, 240U, 255U});
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {210U, 232U, 248U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 4.0F * kS},
+                                       {244U, 250U, 255U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 2.0F * kS, 3.0F * kS},
+                                       {142U, 202U, 240U, 255U});
+            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - kS, kS, kS},
+                                       {142U, 202U, 240U, 255U});
         } else {
-            renderer_.draw_rect_filled({cp.x - 4.0F, cp.y - 3.0F, 8.0F, 6.0F}, {52U, 128U, 48U, 255U});
-            renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F}, {246U, 224U, 68U, 255U});
-            renderer_.draw_point({cp.x + 1.0F, cp.y - 2.0F}, {236U, 98U, 146U, 255U});
-            renderer_.draw_point({cp.x + 2.0F, cp.y + 1.0F}, {248U, 248U, 250U, 255U});
-            renderer_.draw_point({cp.x - 1.0F, cp.y + 1.0F}, {246U, 224U, 68U, 255U});
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
+                                       {52U, 128U, 48U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, kS, kS},
+                                       {246U, 224U, 68U, 255U});
+            renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, kS, kS},
+                                       {236U, 98U, 146U, 255U});
+            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y + kS, kS, kS},
+                                       {248U, 248U, 250U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y + kS, kS, kS}, {246U, 224U, 68U, 255U});
         }
     }
 
@@ -1938,8 +1972,8 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
         if (bird.state != BirdState::Perched) {
             continue;
         }
-        const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
-        if (!wope::components::is_visible_on_canvas(ground, {0.0F, 0.0F}, kCanvasSize, 12.0F)) {
+        const wope::Vec2 ground = to_canvas(bird.pos);
+        if (!wope::components::is_visible_on_canvas(ground, {0.0F, 0.0F}, kCanvasSize, 12.0F * kS)) {
             continue;
         }
         wope::Color body{236U, 240U, 244U, 255U};
@@ -1949,11 +1983,11 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
             body = {152U, 108U, 72U, 255U};
         }
         const bool peck = std::fmod(bird.peck_timer, 3.0F) < 0.22F;
-        renderer_.draw_rect_filled({ground.x - 1.0F, ground.y + 1.0F, 3.0F, 1.0F},
+        renderer_.draw_rect_filled({ground.x - kS, ground.y + kS, 3.0F * kS, kS},
                                    {24U, 28U, 24U, 255U});
-        renderer_.draw_rect_filled({ground.x - 1.0F, ground.y - 1.0F, 2.0F, 2.0F}, body);
-        renderer_.draw_point({ground.x + 1.0F, peck ? ground.y : ground.y - 1.0F},
-                             {242U, 192U, 52U, 255U});
+        renderer_.draw_rect_filled({ground.x - kS, ground.y - kS, 2.0F * kS, 2.0F * kS}, body);
+        renderer_.draw_rect_filled({ground.x + kS, peck ? ground.y : ground.y - kS, kS, kS},
+                                   {242U, 192U, 52U, 255U});
     }
 
     // Pixel spectators behind viewing fences flanking the start/finish line.
@@ -1982,22 +2016,26 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 if ((seg.side < 0.0F) != north_side) {
                     continue;
                 }
-                const wope::Vec2 a = wope::components::snap_to_canvas_grid(seg.start, frame.world_origin);
-                const wope::Vec2 b = wope::components::snap_to_canvas_grid(seg.end, frame.world_origin);
-                if (!wope::components::is_visible_on_canvas(a, {0.0F, 0.0F}, kCanvasSize, 24.0F) &&
-                    !wope::components::is_visible_on_canvas(b, {0.0F, 0.0F}, kCanvasSize, 24.0F)) {
+                const wope::Vec2 a = to_canvas(seg.start);
+                const wope::Vec2 b = to_canvas(seg.end);
+                if (!wope::components::is_visible_on_canvas(a, {0.0F, 0.0F}, kCanvasSize,
+                                                            24.0F * kS) &&
+                    !wope::components::is_visible_on_canvas(b, {0.0F, 0.0F}, kCanvasSize,
+                                                            24.0F * kS)) {
                     continue;
                 }
                 // Ground shadow, lower rail, and bright top rail.
-                renderer_.draw_line({a.x, a.y + 1.0F}, {b.x, b.y + 1.0F}, {20U, 24U, 28U, 255U});
+                renderer_.draw_line({a.x, a.y + kS}, {b.x, b.y + kS}, {20U, 24U, 28U, 255U});
                 renderer_.draw_line(a, b, {122U, 132U, 146U, 255U});
-                renderer_.draw_line({a.x, a.y - 2.0F}, {b.x, b.y - 2.0F}, {212U, 220U, 230U, 255U});
+                renderer_.draw_line({a.x, a.y - 2.0F * kS}, {b.x, b.y - 2.0F * kS},
+                                    {212U, 220U, 230U, 255U});
 
                 const wope::Vec2 mid{(a.x + b.x) * 0.5F, (a.y + b.y) * 0.5F};
                 for (const wope::Vec2 p : {a, mid, b}) {
-                    renderer_.draw_rect_filled({p.x - 1.0F, p.y - 3.0F, 2.0F, 5.0F},
+                    renderer_.draw_rect_filled({p.x - kS, p.y - 3.0F * kS, 2.0F * kS, 5.0F * kS},
                                                {54U, 60U, 70U, 255U});
-                    renderer_.draw_point({p.x - 1.0F, p.y - 3.0F}, {226U, 234U, 242U, 255U});
+                    renderer_.draw_rect_filled({p.x - kS, p.y - 3.0F * kS, kS, kS},
+                                               {226U, 234U, 242U, 255U});
                 }
             }
         };
@@ -2007,52 +2045,57 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                 if ((sp.side < 0.0F) != north_side) {
                     continue;
                 }
-                const wope::Vec2 cp =
-                    wope::components::snap_to_canvas_grid(sp.pos, frame.world_origin);
-                if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 12.0F)) {
+                const wope::Vec2 cp = to_canvas(sp.pos);
+                if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize,
+                                                            12.0F * kS)) {
                     continue;
                 }
                 const wope::f32 bob =
-                    goal_excited
-                        ? ((std::sin(state.visual_clock * 11.0F + sp.phase) > 0.35F) ? -1.0F : 0.0F)
-                        : ((std::sin(state.visual_clock * 2.8F + sp.phase) > 0.78F) ? -1.0F : 0.0F);
-                const wope::f32 arm_y = (goal_excited ? -2.0F : -1.0F) + bob;
+                    (goal_excited
+                         ? ((std::sin(state.visual_clock * 11.0F + sp.phase) > 0.35F) ? -1.0F : 0.0F)
+                         : ((std::sin(state.visual_clock * 2.8F + sp.phase) > 0.78F) ? -1.0F : 0.0F)) *
+                    kS;
+                const wope::f32 arm_y = (goal_excited ? -2.0F : -1.0F) * kS + bob;
 
                 // Ground shadow & legs.
-                renderer_.draw_rect_filled({cp.x - 1.0F, cp.y + 3.0F, 3.0F, 1.0F},
+                renderer_.draw_rect_filled({cp.x - kS, cp.y + 3.0F * kS, 3.0F * kS, kS},
                                            {20U, 24U, 28U, 255U});
-                renderer_.draw_rect_filled({cp.x - 1.0F, cp.y + 1.0F + bob, 3.0F, 2.0F},
+                renderer_.draw_rect_filled({cp.x - kS, cp.y + kS + bob, 3.0F * kS, 2.0F * kS},
                                            {34U, 38U, 48U, 255U});
                 // Torso & arms.
-                renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 1.0F + bob, 3.0F, 2.0F},
+                renderer_.draw_rect_filled({cp.x - kS, cp.y - kS + bob, 3.0F * kS, 2.0F * kS},
                                            sp.shirt_color);
-                renderer_.draw_point({cp.x - 2.0F, cp.y + arm_y}, sp.shirt_color);
-                renderer_.draw_point({cp.x + 2.0F, cp.y + arm_y}, sp.shirt_color);
+                renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y + arm_y, kS, kS},
+                                           sp.shirt_color);
+                renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y + arm_y, kS, kS},
+                                           sp.shirt_color);
                 // Head & hat/beanie.
-                renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 3.0F + bob, 3.0F, 2.0F},
+                renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS + bob, 3.0F * kS, 2.0F * kS},
                                            sp.head_color);
-                renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 4.0F + bob, 3.0F, 1.0F},
+                renderer_.draw_rect_filled({cp.x - kS, cp.y - 4.0F * kS + bob, 3.0F * kS, kS},
                                            sp.accent_color);
                 if (sp.winter_gear != 0U) {
-                    renderer_.draw_point({cp.x, cp.y - 5.0F + bob}, {244U, 250U, 255U, 255U});
+                    renderer_.draw_rect_filled({cp.x, cp.y - 5.0F * kS + bob, kS, kS},
+                                               {244U, 250U, 255U, 255U});
                 }
                 // Optional waving spectator flag (or colorful umbrella in Rain).
                 if (is_rain) {
-                    const wope::f32 uy = cp.y - 6.0F + bob;
-                    renderer_.draw_rect_filled({cp.x - 2.0F, uy + 1.0F, 5.0F, 1.0F},
+                    const wope::f32 uy = cp.y - 6.0F * kS + bob;
+                    renderer_.draw_rect_filled({cp.x - 2.0F * kS, uy + kS, 5.0F * kS, kS},
                                                sp.accent_color);
-                    renderer_.draw_rect_filled({cp.x - 1.0F, uy, 3.0F, 1.0F}, sp.shirt_color);
-                    renderer_.draw_point({cp.x, uy - 1.0F}, {228U, 236U, 244U, 255U});
+                    renderer_.draw_rect_filled({cp.x - kS, uy, 3.0F * kS, kS}, sp.shirt_color);
+                    renderer_.draw_rect_filled({cp.x, uy - kS, kS, kS}, {228U, 236U, 244U, 255U});
                 } else if (sp.has_flag) {
                     const wope::f32 wave = std::sin(
                         state.visual_clock * ((goal_excited ? 12.0F : 5.0F) * wp.wind_speed_mult) +
                         sp.phase);
-                    const wope::f32 fx = cp.x + 3.0F;
-                    const wope::f32 fy = cp.y - 4.0F + bob;
-                    renderer_.draw_rect_filled({cp.x + 2.0F, fy, 1.0F, 4.0F},
+                    const wope::f32 fx = cp.x + 3.0F * kS;
+                    const wope::f32 fy = cp.y - 4.0F * kS + bob;
+                    renderer_.draw_rect_filled({cp.x + 2.0F * kS, fy, kS, 4.0F * kS},
                                                {216U, 222U, 230U, 255U});
-                    renderer_.draw_rect_filled({fx + (wave > 0.0F ? 0.0F : -1.0F), fy, 2.0F, 2.0F},
-                                               sp.accent_color);
+                    renderer_.draw_rect_filled(
+                        {fx + (wave > 0.0F ? 0.0F : -kS), fy, 2.0F * kS, 2.0F * kS},
+                        sp.accent_color);
                 }
             }
         };
@@ -2072,20 +2115,24 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
             continue;
         }
         const auto& tf = crater_view.get<wope::components::TransformComponent>(entity);
-        const wope::Vec2 cp =
-            wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
-        renderer_.draw_circle_filled(cp, 15, {38U, 34U, 32U, 255U});
-        renderer_.draw_circle_filled(cp, 10, {20U, 18U, 18U, 255U});
-        renderer_.draw_rect_filled({cp.x - 7.0F, cp.y - 3.0F, 14.0F, 6.0F}, {54U, 48U, 46U, 255U});
-        renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 5.0F, 3.0F, 2.0F}, {28U, 26U, 28U, 255U});
-        renderer_.draw_rect_filled({cp.x + 3.0F, cp.y + 3.0F, 4.0F, 2.0F}, {32U, 28U, 28U, 255U});
+        const wope::Vec2 cp = to_canvas({tf.position.x, tf.position.y});
+        renderer_.draw_circle_filled(cp, 15 * static_cast<wope::i32>(kWorldArtScale),
+                                     {38U, 34U, 32U, 255U});
+        renderer_.draw_circle_filled(cp, 10 * static_cast<wope::i32>(kWorldArtScale),
+                                     {20U, 18U, 18U, 255U});
+        renderer_.draw_rect_filled({cp.x - 7.0F * kS, cp.y - 3.0F * kS, 14.0F * kS, 6.0F * kS},
+                                   {54U, 48U, 46U, 255U});
+        renderer_.draw_rect_filled({cp.x - 5.0F * kS, cp.y - 5.0F * kS, 3.0F * kS, 2.0F * kS},
+                                   {28U, 26U, 28U, 255U});
+        renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y + 3.0F * kS, 4.0F * kS, 2.0F * kS},
+                                   {32U, 28U, 28U, 255U});
         const bool ember_blink = (static_cast<wope::i32>(state.visual_clock * 10.0F) & 1) == 0;
-        renderer_.draw_point({cp.x - 2.0F, cp.y - 1.0F},
-                             ember_blink ? wope::Color{255U, 146U, 28U, 255U}
-                                         : wope::Color{216U, 56U, 22U, 255U});
-        renderer_.draw_point({cp.x + 2.0F, cp.y + 1.0F},
-                             ember_blink ? wope::Color{216U, 56U, 22U, 255U}
-                                         : wope::Color{255U, 186U, 44U, 255U});
+        renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, kS, kS},
+                                   ember_blink ? wope::Color{255U, 146U, 28U, 255U}
+                                               : wope::Color{216U, 56U, 22U, 255U});
+        renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y + kS, kS, kS},
+                                   ember_blink ? wope::Color{216U, 56U, 22U, 255U}
+                                               : wope::Color{255U, 186U, 44U, 255U});
     }
 }
 
@@ -2094,15 +2141,19 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         return;
     }
 
+    constexpr wope::f32 kS = kWorldArtScaleF;
     const auto& state = registry.get<RaceStateComponent>(state_entity_);
     const auto cam = wope::components::resolve_primary_camera(registry);
-    const auto frame =
-        wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
+    const auto frame = wope::components::compute_world_canvas_frame(
+        cam.position * kS, viewport_size_ * kS, cam.zoom);
     constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
                                      static_cast<wope::f32>(kWorldCanvasHeight)};
+    auto to_canvas = [&](wope::Vec2 world_pos) noexcept -> wope::Vec2 {
+        return wope::components::snap_to_canvas_grid(world_pos * kS, frame.world_origin);
+    };
 
     // Transient dust, sparks, smoke, and explosion debris (viewport-culled).
-    state.fx_particles.render(renderer_, frame.world_origin, kCanvasSize);
+    state.fx_particles.render(renderer_, frame.world_origin, kCanvasSize, kS);
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
     if (!track_->samples.empty()) {
@@ -2110,14 +2161,17 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         const wope::f32 half = track_->road_half_width + 7.0F;
         const wope::Vec2 p_l = s0.pos - s0.normal * half;
         const wope::Vec2 p_r = s0.pos + s0.normal * half;
-        const wope::Vec2 cl = wope::components::snap_to_canvas_grid(p_l, frame.world_origin);
-        const wope::Vec2 cr = wope::components::snap_to_canvas_grid(p_r, frame.world_origin);
+        const wope::Vec2 cl = to_canvas(p_l);
+        const wope::Vec2 cr = to_canvas(p_r);
         renderer_.draw_line(cl, cr, {36U, 40U, 48U, 255U});
-        renderer_.draw_line({cl.x, cl.y - 1.0F}, {cr.x, cr.y - 1.0F}, {225U, 28U, 32U, 255U});
+        renderer_.draw_line({cl.x, cl.y - 1.0F}, {cr.x, cr.y - 1.0F}, {36U, 40U, 48U, 255U});
+        renderer_.draw_line({cl.x, cl.y - 2.0F}, {cr.x, cr.y - 2.0F}, {225U, 28U, 32U, 255U});
         renderer_.draw_line({cl.x, cl.y + 1.0F}, {cr.x, cr.y + 1.0F}, {238U, 240U, 244U, 255U});
         // Support pillars.
-        renderer_.draw_rect_filled({cl.x - 2.0F, cl.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
-        renderer_.draw_rect_filled({cr.x - 2.0F, cr.y - 2.0F, 5.0F, 5.0F}, {22U, 24U, 30U, 255U});
+        renderer_.draw_rect_filled({cl.x - 2.0F * kS, cl.y - 2.0F * kS, 5.0F * kS, 5.0F * kS},
+                                   {22U, 24U, 30U, 255U});
+        renderer_.draw_rect_filled({cr.x - 2.0F * kS, cr.y - 2.0F * kS, 5.0F * kS, 5.0F * kS},
+                                   {22U, 24U, 30U, 255U});
     }
 
     // Crisp player indicator chevron, remote P# tag, and expanding explosion fireballs.
@@ -2128,8 +2182,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         const auto& tf = car_view.get<wope::components::TransformComponent>(entity);
         const auto& id = car_view.get<CarIdentityComponent>(entity);
         const auto& phys = car_view.get<CarPhysicsComponent>(entity);
-        const wope::Vec2 cp =
-            wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, frame.world_origin);
+        const wope::Vec2 cp = to_canvas({tf.position.x, tf.position.y});
 
         if (phys.destroyed) {
             if (phys.explosion_timer > 0.0F) {
@@ -2140,7 +2193,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                 // 1) Twin expanding shockwave rings.
                 if (t < 0.62F) {
                     const wope::f32 st = t / 0.62F;
-                    const wope::i32 shock_r = static_cast<wope::i32>(6.0F + st * 50.0F);
+                    const wope::i32 shock_r = static_cast<wope::i32>((6.0F + st * 50.0F) * kS);
                     const wope::Color shock_col =
                         st < 0.35F ? wope::Color{255U, 250U, 210U, 255U}
                                    : wope::Color{255U, 168U, 56U, 255U};
@@ -2149,15 +2202,15 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                 }
                 if (t > 0.08F && t < 0.78F) {
                     const wope::f32 st2 = (t - 0.08F) / 0.70F;
-                    const wope::i32 shock_r2 = static_cast<wope::i32>(5.0F + st2 * 38.0F);
+                    const wope::i32 shock_r2 = static_cast<wope::i32>((5.0F + st2 * 38.0F) * kS);
                     renderer_.draw_circle_outline(cp, shock_r2, {226U, 58U, 24U, 255U});
                 }
 
                 // 2) Sharp radial blast speed-lines during initial detonation.
                 if (t < 0.24F) {
                     const wope::f32 rt = t / 0.24F;
-                    const wope::f32 r_in = 8.0F + rt * 18.0F;
-                    const wope::f32 r_out = r_in + 12.0F + (1.0F - rt) * 14.0F;
+                    const wope::f32 r_in = (8.0F + rt * 18.0F) * kS;
+                    const wope::f32 r_out = r_in + (12.0F + (1.0F - rt) * 14.0F) * kS;
                     const wope::Color ray_col =
                         rt < 0.5F ? wope::Color{255U, 252U, 216U, 255U}
                                   : wope::Color{255U, 196U, 64U, 255U};
@@ -2170,8 +2223,9 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                     const wope::f32 swell =
                         ft < 0.35F ? (0.45F + (ft / 0.35F) * 0.55F)
                                    : std::max(0.0F, 1.0F - ((ft - 0.35F) / 0.65F) * 0.72F);
-                    const wope::i32 main_r = std::max(2, static_cast<wope::i32>(26.0F * swell));
-                    const wope::f32 lobe_spread = 7.0F + ease_out * 14.0F;
+                    const wope::i32 main_r =
+                        std::max(2, static_cast<wope::i32>(26.0F * swell * kS));
+                    const wope::f32 lobe_spread = (7.0F + ease_out * 14.0F) * kS;
                     const wope::fx::FireballColors colors{
                         .smoke_rim = {46U, 42U, 44U, 255U},
                         .outer = {212U, 38U, 20U, 255U},
@@ -2201,17 +2255,18 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                     }
                     const wope::f32 st = (t - sb.start_t) / (sb.end_t - sb.start_t);
                     const wope::f32 env = std::sin(st * kPi);
-                    const wope::Vec2 sc = cp + sb.offset;
-                    const wope::i32 sr = std::max(2, static_cast<wope::i32>(sb.max_r * env));
+                    const wope::Vec2 sc = cp + sb.offset * kS;
+                    const wope::i32 sr =
+                        std::max(2, static_cast<wope::i32>(sb.max_r * env * kS));
                     renderer_.draw_circle_filled(sc, sr, {226U, 46U, 20U, 255U});
-                    renderer_.draw_circle_filled(sc, std::max(1, sr - 2),
+                    renderer_.draw_circle_filled(sc, std::max(1, sr - 4),
                                                  {255U, 138U, 24U, 255U});
                     if (st < 0.55F) {
-                        renderer_.draw_circle_filled(sc, std::max(1, sr - 4),
+                        renderer_.draw_circle_filled(sc, std::max(1, sr - 8),
                                                      {255U, 246U, 152U, 255U});
                     }
                     renderer_.draw_circle_outline(
-                        sc, static_cast<wope::i32>(sr + 3 + st * 8.0F),
+                        sc, static_cast<wope::i32>(sr + (3.0F + st * 8.0F) * kS),
                         {255U, 206U, 72U, 255U});
                 }
             }
@@ -2221,30 +2276,32 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             const wope::Color marker =
                 phys.destroyed ? wope::Color{240U, 64U, 52U, 255U}
                                : wope::Color{250U, 214U, 48U, 255U};
-            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 13.0F, 3.0F, 2.0F}, marker);
-            renderer_.draw_point({cp.x, cp.y - 11.0F}, marker);
-            renderer_.draw_point({cp.x, cp.y - 14.0F}, {18U, 20U, 24U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 26.0F, 7.0F, 3.0F}, marker);
+            renderer_.draw_rect_filled({cp.x - 1.0F, cp.y - 23.0F, 3.0F, 2.0F}, marker);
+            renderer_.draw_point({cp.x, cp.y - 21.0F}, marker);
+            renderer_.draw_rect_filled({cp.x - 3.0F, cp.y - 27.0F, 7.0F, 1.0F},
+                                       {18U, 20U, 24U, 255U});
         } else if (id.is_human) {
             char tag[8]{};
             std::snprintf(tag, sizeof(tag), "P%u", id.car_index + 1U);
-            renderer_.draw_rect_filled({cp.x - 5.0F, cp.y - 17.0F, 10.0F, 7.0F},
+            renderer_.draw_rect_filled({cp.x - 6.0F, cp.y - 31.0F, 13.0F, 9.0F},
                                        {14U, 18U, 24U, 255U});
-            wope::draw_pixel_text(renderer_, {cp.x - 3.0F, cp.y - 16.0F}, tag,
+            wope::draw_pixel_text(renderer_, {cp.x - 4.0F, cp.y - 29.0F}, tag,
                                   {72U, 224U, 248U, 255U}, 1);
         } else if (state.show_debug) {
-            wope::draw_pixel_text(renderer_, {cp.x - 5.0F, cp.y - 16.0F}, roster[id.car_index].code,
+            wope::draw_pixel_text(renderer_, {cp.x - 7.0F, cp.y - 30.0F}, roster[id.car_index].code,
                                   {242U, 244U, 248U, 255U}, 1);
         }
 
         if (state.show_debug) {
-            renderer_.draw_circle_outline(cp, static_cast<wope::i32>(phys.collision_radius),
+            renderer_.draw_circle_outline(cp,
+                                          static_cast<wope::i32>(std::lround(phys.collision_radius * kS)),
                                           {64U, 255U, 128U, 255U});
             if (const auto* ai = registry.try_get<AIControllerComponent>(entity);
                 ai != nullptr && (!(id.is_human || id.is_player) || ai->autopilot_enabled)) {
-                const wope::Vec2 lt =
-                    wope::components::snap_to_canvas_grid(ai->lookahead_target, frame.world_origin);
+                const wope::Vec2 lt = to_canvas(ai->lookahead_target);
                 renderer_.draw_line(cp, lt, {255U, 224U, 64U, 255U});
-                renderer_.draw_rect_filled({lt.x - 1.0F, lt.y - 1.0F, 3.0F, 3.0F},
+                renderer_.draw_rect_filled({lt.x - 2.0F, lt.y - 2.0F, 5.0F, 5.0F},
                                            {255U, 80U, 80U, 255U});
             }
         }
@@ -2255,8 +2312,8 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         if (bird.state != BirdState::Flying) {
             continue;
         }
-        const wope::Vec2 ground = wope::components::snap_to_canvas_grid(bird.pos, frame.world_origin);
-        if (!wope::components::is_visible_on_canvas(ground, {0.0F, 0.0F}, kCanvasSize, 24.0F)) {
+        const wope::Vec2 ground = to_canvas(bird.pos);
+        if (!wope::components::is_visible_on_canvas(ground, {0.0F, 0.0F}, kCanvasSize, 24.0F * kS)) {
             continue;
         }
         wope::Color body{236U, 240U, 244U, 255U};
@@ -2269,33 +2326,29 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             wing = {112U, 76U, 48U, 255U};
         }
 
-        const wope::Vec2 bp = wope::components::snap_to_canvas_grid(
-            {bird.pos.x, bird.pos.y - bird.altitude}, frame.world_origin);
-        const wope::Vec2 sh = wope::components::snap_to_canvas_grid(
-            {bird.pos.x + bird.altitude * 0.45F, bird.pos.y + bird.altitude * 0.40F},
-            frame.world_origin);
-        renderer_.draw_rect_filled({sh.x - 1.0F, sh.y, 2.0F, 1.0F}, {20U, 24U, 22U, 255U});
+        const wope::Vec2 bp = to_canvas({bird.pos.x, bird.pos.y - bird.altitude});
+        const wope::Vec2 sh = to_canvas(
+            {bird.pos.x + bird.altitude * 0.45F, bird.pos.y + bird.altitude * 0.40F});
+        renderer_.draw_rect_filled({sh.x - kS, sh.y, 2.0F * kS, kS}, {20U, 24U, 22U, 255U});
 
         const wope::f32 wsin = std::sin(bird.flap_phase);
-        const wope::f32 wy = (wsin > 0.35F) ? -1.0F : ((wsin < -0.35F) ? 1.0F : 0.0F);
-        renderer_.draw_point(bp, body);
-        renderer_.draw_point({bp.x - 1.0F, bp.y + wy}, wing);
-        renderer_.draw_point({bp.x - 2.0F, bp.y + wy}, wing);
-        renderer_.draw_point({bp.x + 1.0F, bp.y + wy}, wing);
-        renderer_.draw_point({bp.x + 2.0F, bp.y + wy}, wing);
+        const wope::f32 wy = (wsin > 0.35F) ? -2.0F : ((wsin < -0.35F) ? 2.0F : 0.0F);
+        renderer_.draw_rect_filled({bp.x - 1.0F, bp.y - 1.0F, 2.0F, 2.0F}, body);
+        renderer_.draw_line({bp.x - 1.0F, bp.y}, {bp.x - 4.0F, bp.y + wy}, wing);
+        renderer_.draw_line({bp.x + 1.0F, bp.y}, {bp.x + 4.0F, bp.y + wy}, wing);
     }
 
     // World-space overhead weather atmosphere (100% cutout-safe pixel art & dithering).
     if (state.weather == WeatherType::Rain) {
-        // Multi-layer diagonal falling rain streaks across the visible world canvas.
+        // Multi-layer diagonal falling rain streaks across the visible high-res world canvas.
         const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
         const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        constexpr wope::u32 kRainDrops = 78U;
+        constexpr wope::u32 kRainDrops = 104U;
         for (wope::u32 i = 0U; i < kRainDrops; ++i) {
             const wope::u32 h = wope::hash_2d(i, 7919U, 31U);
             const bool foreground = (i % 3U) == 0U;
-            const wope::f32 fall_speed = foreground ? 265.0F : 190.0F;
-            const wope::f32 wind_speed = foreground ? -68.0F : -48.0F;
+            const wope::f32 fall_speed = (foreground ? 265.0F : 190.0F) * kS;
+            const wope::f32 wind_speed = (foreground ? -68.0F : -48.0F) * kS;
             const wope::f32 base_x = static_cast<wope::f32>(h % kWorldCanvasWidth);
             const wope::f32 base_y = static_cast<wope::f32>((h >> 9U) % kWorldCanvasHeight);
 
@@ -2314,8 +2367,8 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                 ry += ch;
             }
 
-            const wope::f32 dx = foreground ? -3.0F : -2.0F;
-            const wope::f32 dy = foreground ? 9.0F : 6.0F;
+            const wope::f32 dx = (foreground ? -3.0F : -2.0F) * kS;
+            const wope::f32 dy = (foreground ? 9.0F : 6.0F) * kS;
             const wope::Color drop_col =
                 foreground ? wope::Color{194U, 232U, 255U, 255U}
                            : wope::Color{122U, 174U, 220U, 255U};
@@ -2340,9 +2393,9 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                 const wope::f32 wy =
                     std::fmod(sy + state.visual_clock * drift_y, wrap_h) - 110.0F;
 
-                const wope::Vec2 cp =
-                    wope::components::snap_to_canvas_grid({wx, wy}, frame.world_origin);
-                if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 96.0F)) {
+                const wope::Vec2 cp = to_canvas({wx, wy});
+                if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize,
+                                                            96.0F * kS)) {
                     continue;
                 }
                 const wope::f32 w = static_cast<wope::f32>(kCloudShadowWidth);
@@ -2359,9 +2412,9 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         // Brisk overcast wind-gust streaks drifting across the playfield.
         const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
         const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        for (wope::u32 wi = 0U; wi < 12U; ++wi) {
+        for (wope::u32 wi = 0U; wi < 14U; ++wi) {
             const wope::u32 h = wope::hash_2d(wi, 613U, 9U);
-            const wope::f32 spd = 88.0F + static_cast<wope::f32>(h % 45U);
+            const wope::f32 spd = (88.0F + static_cast<wope::f32>(h % 45U)) * kS;
             wope::f32 gx =
                 std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) + state.visual_clock * spd -
                               frame.world_origin.x * 0.65F,
@@ -2371,25 +2424,26 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             }
             wope::f32 gy =
                 std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) +
-                              state.visual_clock * 14.0F - frame.world_origin.y * 0.65F,
+                              state.visual_clock * 14.0F * kS - frame.world_origin.y * 0.65F,
                           ch);
             if (gy < 0.0F) {
                 gy += ch;
             }
             const wope::f32 pulse = std::sin(state.visual_clock * 2.4F + static_cast<wope::f32>(wi) * 1.1F);
             if (pulse > 0.25F) {
-                const wope::f32 len = 7.0F + (pulse - 0.25F) * 10.0F;
-                renderer_.draw_line({gx, gy}, {gx + len, gy + 1.5F}, {198U, 214U, 230U, 255U});
+                const wope::f32 len = (7.0F + (pulse - 0.25F) * 10.0F) * kS;
+                renderer_.draw_line({gx, gy}, {gx + len, gy + 1.5F * kS},
+                                    {198U, 214U, 230U, 255U});
             }
         }
     } else {
         // WeatherType::Sunshine: drifting warm golden sunlit motes in clear air.
         const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
         const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        for (wope::u32 si = 0U; si < 18U; ++si) {
+        for (wope::u32 si = 0U; si < 24U; ++si) {
             const wope::u32 h = wope::hash_2d(si, 2029U, 5U);
             wope::f32 mx = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) +
-                                         state.visual_clock * 11.0F - frame.world_origin.x * 0.75F,
+                                         state.visual_clock * 11.0F * kS - frame.world_origin.x * 0.75F,
                                      cw);
             if (mx < 0.0F) {
                 mx += cw;
@@ -2397,7 +2451,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
             wope::f32 my = std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) +
                                          std::sin(state.visual_clock * 1.6F +
                                                   static_cast<wope::f32>(si)) *
-                                             5.0F -
+                                             5.0F * kS -
                                          frame.world_origin.y * 0.75F,
                                      ch);
             if (my < 0.0F) {
@@ -2409,7 +2463,7 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                 const wope::Color mote_col =
                     twinkle > 0.72F ? wope::Color{255U, 248U, 192U, 255U}
                                     : wope::Color{252U, 218U, 96U, 255U};
-                renderer_.draw_point({mx, my}, mote_col);
+                renderer_.draw_rect_filled({mx, my, 2.0F, 2.0F}, mote_col);
             }
         }
     }
@@ -2417,10 +2471,8 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
     if (state.show_debug) {
         const wope::usize n = track_->samples.size();
         for (wope::usize i = 0U; i < n; i += 2U) {
-            const wope::Vec2 a =
-                wope::components::snap_to_canvas_grid(track_->samples[i].pos, frame.world_origin);
-            const wope::Vec2 b = wope::components::snap_to_canvas_grid(
-                track_->samples[(i + 2U) % n].pos, frame.world_origin);
+            const wope::Vec2 a = to_canvas(track_->samples[i].pos);
+            const wope::Vec2 b = to_canvas(track_->samples[(i + 2U) % n].pos);
             renderer_.draw_line(a, b, {255U, 255U, 255U, 255U});
         }
     }

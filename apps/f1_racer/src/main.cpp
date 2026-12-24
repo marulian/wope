@@ -69,8 +69,11 @@ protected:
             wope::ScaleMode::PixelArt);
         hud_canvas_ = renderer().create_render_target(
             f1_racer::kScreenWidth, f1_racer::kHudHeight, wope::ScaleMode::PixelArt);
+        ui_canvas_ = renderer().create_render_target(
+            f1_racer::kScreenWidth, f1_racer::kScreenHeight, wope::ScaleMode::Nearest,
+            wope::TextureAlphaMode::Cutout);
         screen_canvas_ = renderer().create_render_target(
-            f1_racer::kScreenWidth, f1_racer::kScreenHeight, wope::ScaleMode::PixelArt);
+            f1_racer::kDisplayWidth, f1_racer::kDisplayHeight, wope::ScaleMode::PixelArt);
 
         const auto now_steady = static_cast<wope::u64>(
             std::chrono::steady_clock::now().time_since_epoch().count());
@@ -136,7 +139,7 @@ protected:
         world.add_system<wope::systems::Camera2DSystem>(wope::ecs::SystemPhase::Update);
 
         auto& render_sys = world.add_system<wope::systems::RenderSystem>(
-            wope::ecs::SystemPhase::Render, renderer(), vp);
+            wope::ecs::SystemPhase::Render, renderer(), vp, f1_racer::kWorldArtScaleF);
         overlay_system_ = &world.add_system<f1_racer::TrackOverlayRenderSystem>(
             wope::ecs::SystemPhase::Render, renderer(), vp, &track_, state_entity_);
         overlay_system_->set_cloud_shadow_texture(cloud_shadow_tex_);
@@ -501,12 +504,12 @@ protected:
         const auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
         const auto cam = wope::components::resolve_primary_camera(reg);
         const auto frame = wope::components::compute_world_canvas_frame(
-            cam.position,
-            wope::Vec2{static_cast<wope::f32>(f1_racer::kScreenWidth),
-                       static_cast<wope::f32>(f1_racer::kPlayfieldHeight)},
+            cam.position * f1_racer::kWorldArtScaleF,
+            wope::Vec2{static_cast<wope::f32>(f1_racer::kDisplayWidth),
+                       static_cast<wope::f32>(f1_racer::kDisplayPlayfieldHeight)},
             cam.zoom);
 
-        // Pass 1: Render track (-100) -> ground overlay hook -> cars (0) -> overhead overlays.
+        // Pass 1: Render 2x track (-100) -> ground overlays -> 48x48 cars (0) -> overhead overlays.
         renderer().set_render_target(world_canvas_);
         renderer().clear(f1_racer::weather_clear_color(track_.palette, state.weather));
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
@@ -515,39 +518,10 @@ protected:
         renderer().set_render_target(hud_canvas_);
         render_hud(reg, state);
 
-        // Pass 3: Composite HUD + world onto 320x240 screen canvas.
-        renderer().set_render_target(screen_canvas_);
-        renderer().clear(kBgDark);
-        renderer().draw_texture(
-            hud_canvas_,
-            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
-             static_cast<wope::f32>(f1_racer::kHudHeight)},
-            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
-             static_cast<wope::f32>(f1_racer::kHudHeight)});
-        renderer().draw_texture(
-            world_canvas_, frame.canvas_src,
-            {0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
-             static_cast<wope::f32>(f1_racer::kScreenWidth),
-             static_cast<wope::f32>(f1_racer::kPlayfieldHeight)});
+        // Pass 3: Render 320x240 cutout UI overlays & modal panels (alpha 0 or 255 only).
+        renderer().set_render_target(ui_canvas_);
+        renderer().clear({0U, 0U, 0U, 0U});
 
-        // Cutout-safe screen-space weather cues (sunbeams, overcast haze, foreground rain & lightning).
-        const wope::RectF playfield_rect{0.0F, static_cast<wope::f32>(f1_racer::kHudHeight),
-                                         static_cast<wope::f32>(f1_racer::kScreenWidth),
-                                         static_cast<wope::f32>(f1_racer::kPlayfieldHeight)};
-        render_weather_screen_fx(state, playfield_rect);
-
-        // Cutout-safe impact flash (brief warm-white pop + amber/red screen-edge blast border).
-        if (flash_timer_ > 0.095F) {
-            renderer().draw_rect_filled(playfield_rect, {255U, 248U, 212U, 255U});
-        } else if (flash_timer_ > 0.0F) {
-            const wope::Color border_col = flash_timer_ > 0.05F
-                                               ? wope::Color{255U, 152U, 36U, 255U}
-                                               : wope::Color{220U, 42U, 22U, 255U};
-            const wope::f32 thick = flash_timer_ > 0.05F ? 4.0F : 2.0F;
-            wope::ui::draw_border_flash(renderer(), playfield_rect, thick, border_col);
-        }
-
-        // Live overlays during active race phases.
         if (state.phase == f1_racer::RacePhase::Racing ||
             state.phase == f1_racer::RacePhase::GridCountdown ||
             state.phase == f1_racer::RacePhase::CheckeredFlag) {
@@ -594,18 +568,54 @@ protected:
             render_results_screen(reg, state);
         }
 
-        // Pass 4: Present letterboxed 320x240 native canvas to window.
+        // Pass 4: Composite 640x440 world + high-res weather FX + 2x HUD & cutout UI onto 640x480.
+        renderer().set_render_target(screen_canvas_);
+        renderer().clear(kBgDark);
+        const wope::RectF playfield_rect{0.0F, static_cast<wope::f32>(f1_racer::kDisplayHudHeight),
+                                         static_cast<wope::f32>(f1_racer::kDisplayWidth),
+                                         static_cast<wope::f32>(f1_racer::kDisplayPlayfieldHeight)};
+        renderer().draw_texture(world_canvas_, frame.canvas_src, playfield_rect);
+
+        // Cutout-safe screen-space weather cues at crisp 640x440 resolution.
+        render_weather_screen_fx(state, playfield_rect);
+
+        // Cutout-safe impact flash (brief warm-white pop + amber/red screen-edge blast border).
+        if (flash_timer_ > 0.095F) {
+            renderer().draw_rect_filled(playfield_rect, {255U, 248U, 212U, 255U});
+        } else if (flash_timer_ > 0.0F) {
+            const wope::Color border_col = flash_timer_ > 0.05F
+                                               ? wope::Color{255U, 152U, 36U, 255U}
+                                               : wope::Color{220U, 42U, 22U, 255U};
+            const wope::f32 thick =
+                (flash_timer_ > 0.05F ? 4.0F : 2.0F) * f1_racer::kWorldArtScaleF;
+            wope::ui::draw_border_flash(renderer(), playfield_rect, thick, border_col);
+        }
+
+        renderer().draw_texture(
+            hud_canvas_,
+            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
+             static_cast<wope::f32>(f1_racer::kHudHeight)},
+            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kDisplayWidth),
+             static_cast<wope::f32>(f1_racer::kDisplayHudHeight)});
+        renderer().draw_texture(
+            ui_canvas_,
+            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
+             static_cast<wope::f32>(f1_racer::kScreenHeight)},
+            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kDisplayWidth),
+             static_cast<wope::f32>(f1_racer::kDisplayHeight)});
+
+        // Pass 5: Present letterboxed 640x480 native canvas to window.
         renderer().set_render_target({});
         renderer().clear(kBgDark);
         const wope::RectF dst = wope::compute_letterboxed_frame(
             renderer().output_size(),
-            {static_cast<wope::f32>(f1_racer::kScreenWidth),
-             static_cast<wope::f32>(f1_racer::kScreenHeight)},
+            {static_cast<wope::f32>(f1_racer::kDisplayWidth),
+             static_cast<wope::f32>(f1_racer::kDisplayHeight)},
             false);
         renderer().draw_texture(
             screen_canvas_,
-            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kScreenWidth),
-             static_cast<wope::f32>(f1_racer::kScreenHeight)},
+            {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kDisplayWidth),
+             static_cast<wope::f32>(f1_racer::kDisplayHeight)},
             dst);
     }
 
@@ -620,12 +630,14 @@ protected:
         renderer().destroy_texture(cloud_shadow_tex_);
         renderer().destroy_texture(world_canvas_);
         renderer().destroy_texture(hud_canvas_);
+        renderer().destroy_texture(ui_canvas_);
         renderer().destroy_texture(screen_canvas_);
         track_tex_ = {};
         car_sheet_tex_ = {};
         cloud_shadow_tex_ = {};
         world_canvas_ = {};
         hud_canvas_ = {};
+        ui_canvas_ = {};
         screen_canvas_ = {};
     }
 
@@ -934,8 +946,8 @@ private:
 
         track_ = f1_racer::build_track(circuit_id);
         const auto track_rgba = f1_racer::build_track_texture_rgba(track_, weather);
-        track_tex_ = renderer().create_texture_rgba(f1_racer::kTrackWidth, f1_racer::kTrackHeight,
-                                                    track_rgba.data(),
+        track_tex_ = renderer().create_texture_rgba(f1_racer::kTrackTexWidth,
+                                                    f1_racer::kTrackTexHeight, track_rgba.data(),
                                                     wope::TextureAlphaMode::Opaque);
 
         if (overlay_system_ != nullptr) {
@@ -975,7 +987,7 @@ private:
             visual_system_->reset_transient();
         }
 
-        // Track background entity.
+        // Track background entity (2048x1536 native art pixels).
         track_entity_ = world.create_entity();
         reg.emplace<wope::components::TagComponent>(track_entity_, "TrackSurface");
         reg.emplace<wope::components::TransformComponent>(track_entity_);
@@ -983,10 +995,10 @@ private:
             track_entity_,
             wope::components::SpriteComponent{
                 .texture = track_tex_,
-                .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kTrackWidth),
-                                static_cast<wope::f32>(f1_racer::kTrackHeight)},
-                .size = {static_cast<wope::f32>(f1_racer::kTrackWidth),
-                         static_cast<wope::f32>(f1_racer::kTrackHeight)},
+                .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kTrackTexWidth),
+                                static_cast<wope::f32>(f1_racer::kTrackTexHeight)},
+                .size = {static_cast<wope::f32>(f1_racer::kTrackTexWidth),
+                         static_cast<wope::f32>(f1_racer::kTrackTexHeight)},
                 .origin = {0.0F, 0.0F},
                 .sort_layer = -100,
                 .visible = true,
@@ -1333,26 +1345,27 @@ private:
 
     void render_weather_screen_fx(const f1_racer::RaceStateComponent& state,
                                   const wope::RectF& playfield) {
+        constexpr wope::f32 kS = f1_racer::kWorldArtScaleF;
         if (state.weather == f1_racer::WeatherType::Sunshine) {
             // Warm golden cutout-dithered sunbeams slanting gently from top-right sky corner.
-            const wope::f32 sway = std::sin(state.visual_clock * 0.9F) * 6.0F;
+            const wope::f32 sway = std::sin(state.visual_clock * 0.9F) * 6.0F * kS;
             const wope::Color beam_col{255U, 240U, 162U, 255U};
             renderer().draw_dithered_triangle(
-                {playfield.x + playfield.w - 6.0F, playfield.y},
-                {playfield.x + playfield.w - 84.0F + sway, playfield.y + 84.0F},
-                {playfield.x + playfield.w - 42.0F + sway, playfield.y + 92.0F},
+                {playfield.x + playfield.w - 6.0F * kS, playfield.y},
+                {playfield.x + playfield.w - 84.0F * kS + sway, playfield.y + 84.0F * kS},
+                {playfield.x + playfield.w - 42.0F * kS + sway, playfield.y + 92.0F * kS},
                 beam_col, 6U);
             renderer().draw_dithered_triangle(
-                {playfield.x + playfield.w, playfield.y + 10.0F},
-                {playfield.x + playfield.w - 36.0F - sway * 0.5F, playfield.y + 72.0F},
-                {playfield.x + playfield.w - 8.0F - sway * 0.5F, playfield.y + 76.0F},
+                {playfield.x + playfield.w, playfield.y + 10.0F * kS},
+                {playfield.x + playfield.w - 36.0F * kS - sway * 0.5F, playfield.y + 72.0F * kS},
+                {playfield.x + playfield.w - 8.0F * kS - sway * 0.5F, playfield.y + 76.0F * kS},
                 beam_col, 6U);
         } else if (state.weather == f1_racer::WeatherType::Cloudy) {
             // Subtle cool overcast haze fringe along top playfield edge (cutout pixel dither).
             const wope::Color haze{96U, 114U, 134U, 255U};
-            const wope::i32 phase = static_cast<wope::i32>(state.visual_clock * 12.0F);
-            for (wope::i32 row = 0; row < 4; ++row) {
-                const wope::i32 stride = 3 + row * 2;
+            const wope::i32 phase = static_cast<wope::i32>(state.visual_clock * 12.0F * kS);
+            for (wope::i32 row = 0; row < 6; ++row) {
+                const wope::i32 stride = 4 + row * 2;
                 for (wope::i32 px = (phase + row * 3) % stride;
                      px < static_cast<wope::i32>(playfield.w); px += stride) {
                     renderer().draw_point({playfield.x + static_cast<wope::f32>(px),
@@ -1361,23 +1374,26 @@ private:
                 }
             }
         } else {
-            // Fast screen-space foreground rain streaks + occasional cool lightning sky flash.
-            for (wope::u32 i = 0U; i < 24U; ++i) {
+            // Fast crisp screen-space foreground rain streaks + occasional cool lightning sky flash.
+            for (wope::u32 i = 0U; i < 32U; ++i) {
                 const wope::u32 h = wope::hash_2d(i, 9973U, 41U);
                 wope::f32 rx =
-                    std::fmod(static_cast<wope::f32>(h % 320U) - state.visual_clock * 96.0F,
+                    std::fmod(static_cast<wope::f32>(h % f1_racer::kDisplayWidth) -
+                                  state.visual_clock * 96.0F * kS,
                               playfield.w);
                 if (rx < 0.0F) {
                     rx += playfield.w;
                 }
                 wope::f32 ry =
-                    std::fmod(static_cast<wope::f32>((h >> 9U) % 220U) + state.visual_clock * 320.0F,
+                    std::fmod(static_cast<wope::f32>((h >> 9U) % f1_racer::kDisplayPlayfieldHeight) +
+                                  state.visual_clock * 320.0F * kS,
                               playfield.h);
                 if (ry < 0.0F) {
                     ry += playfield.h;
                 }
                 const wope::Vec2 p0{playfield.x + rx, playfield.y + ry};
-                const wope::Vec2 p1{p0.x - 3.0F, std::min(playfield.y + playfield.h - 1.0F, p0.y + 10.0F)};
+                const wope::Vec2 p1{p0.x - 3.0F * kS,
+                                    std::min(playfield.y + playfield.h - 1.0F, p0.y + 10.0F * kS)};
                 renderer().draw_line(p0, p1, {210U, 238U, 255U, 255U});
             }
 
@@ -1385,14 +1401,14 @@ private:
                 const wope::Color bolt_col =
                     lightning_flash_timer_ > 0.09F ? wope::Color{228U, 244U, 255U, 255U}
                                                    : wope::Color{112U, 186U, 255U, 255U};
-                const wope::f32 thick = lightning_flash_timer_ > 0.09F ? 3.0F : 1.0F;
+                const wope::f32 thick = (lightning_flash_timer_ > 0.09F ? 3.0F : 1.0F) * kS;
                 wope::ui::draw_border_flash(renderer(), playfield, thick, bolt_col);
                 if (lightning_flash_timer_ > 0.105F) {
                     // Brief diagonal cutout-dithered sky flash in upper corner (never blinds center).
                     renderer().draw_dithered_triangle(
                         {playfield.x, playfield.y},
                         {playfield.x + playfield.w, playfield.y},
-                        {playfield.x + playfield.w * 0.5F, playfield.y + 44.0F},
+                        {playfield.x + playfield.w * 0.5F, playfield.y + 44.0F * kS},
                         {216U, 238U, 255U, 255U}, 4U);
                 }
             }
@@ -1753,6 +1769,7 @@ private:
 
     wope::TextureHandle world_canvas_{};
     wope::TextureHandle hud_canvas_{};
+    wope::TextureHandle ui_canvas_{};
     wope::TextureHandle screen_canvas_{};
     wope::TextureHandle track_tex_{};
     wope::TextureHandle car_sheet_tex_{};
