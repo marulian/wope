@@ -1972,5 +1972,107 @@ int main() {
         }
     }
 
+    // 92. AudioDevice::synthesize_ambient_samples: silence, gentle bounded rain bed, continuity, and lowpass shaping.
+    {
+        std::vector<wope::f32> silent_buf(512U, 1.0F);
+        wope::AudioDevice::synthesize_ambient_samples(
+            wope::AmbientNoiseParams{.volume = 0.0F}, 22050U, silent_buf.data(), silent_buf.size());
+        for (const wope::f32 s : silent_buf) {
+            if (s != 0.0F) {
+                return 92;
+            }
+        }
+
+        constexpr wope::usize kSamples = 11025U;  // 0.5 seconds at 22050 Hz.
+        std::vector<wope::f32> rain_buf(kSamples, 0.0F);
+        wope::AudioDevice::synthesize_ambient_samples(
+            wope::AmbientNoiseParams{
+                .volume = 0.14F,
+                .lowpass_hz = 2250.0F,
+                .highpass_hz = 380.0F,
+                .modulation_hz = 0.16F,
+                .modulation_depth = 0.15F,
+                .droplet_rate = 0.45F,
+            },
+            22050U, rain_buf.data(), rain_buf.size());
+
+        wope::f32 sum_sq = 0.0F;
+        wope::f32 max_abs = 0.0F;
+        wope::f32 rain_diff_sum = 0.0F;
+        for (wope::usize i = 0U; i < rain_buf.size(); ++i) {
+            const wope::f32 s = rain_buf[i];
+            if (!std::isfinite(s)) {
+                return 92;
+            }
+            const wope::f32 a = std::abs(s);
+            max_abs = std::max(max_abs, a);
+            sum_sq += s * s;
+            if (i > 0U) {
+                rain_diff_sum += std::abs(s - rain_buf[i - 1U]);
+            }
+        }
+        const wope::f32 rain_rms = std::sqrt(sum_sq / static_cast<wope::f32>(rain_buf.size()));
+        if (max_abs > 0.25F || rain_rms < 0.004F || rain_rms > 0.07F) {
+            return 92;
+        }
+
+        // Verify continuous energy across five 100ms windows (no rhythmic pulsing drop-offs).
+        constexpr wope::usize kWindows = 5U;
+        const wope::usize win_len = rain_buf.size() / kWindows;
+        wope::f32 min_win_rms = 1.0F;
+        wope::f32 max_win_rms = 0.0F;
+        for (wope::usize w = 0U; w < kWindows; ++w) {
+            wope::f32 w_sq = 0.0F;
+            for (wope::usize i = 0U; i < win_len; ++i) {
+                const wope::f32 s = rain_buf[w * win_len + i];
+                w_sq += s * s;
+            }
+            const wope::f32 w_rms = std::sqrt(w_sq / static_cast<wope::f32>(win_len));
+            min_win_rms = std::min(min_win_rms, w_rms);
+            max_win_rms = std::max(max_win_rms, w_rms);
+        }
+        if (max_win_rms <= 0.0F || (min_win_rms / max_win_rms) < 0.45F) {
+            return 92;
+        }
+
+        // Lower lowpass cutoff (soft cloudy breeze) must yield smoother sample-to-sample transitions.
+        std::vector<wope::f32> breeze_buf(kSamples, 0.0F);
+        wope::AudioDevice::synthesize_ambient_samples(
+            wope::AmbientNoiseParams{
+                .volume = 0.055F,
+                .lowpass_hz = 560.0F,
+                .highpass_hz = 160.0F,
+                .modulation_hz = 0.12F,
+                .modulation_depth = 0.28F,
+                .droplet_rate = 0.0F,
+            },
+            22050U, breeze_buf.data(), breeze_buf.size());
+
+        wope::f32 breeze_sq = 0.0F;
+        wope::f32 breeze_diff_sum = 0.0F;
+        for (wope::usize i = 0U; i < breeze_buf.size(); ++i) {
+            const wope::f32 s = breeze_buf[i];
+            if (!std::isfinite(s) || std::abs(s) > 0.20F) {
+                return 92;
+            }
+            breeze_sq += s * s;
+            if (i > 0U) {
+                breeze_diff_sum += std::abs(s - breeze_buf[i - 1U]);
+            }
+        }
+        const wope::f32 breeze_rms =
+            std::sqrt(breeze_sq / static_cast<wope::f32>(breeze_buf.size()));
+        if (breeze_rms <= 0.0005F) {
+            return 92;
+        }
+        const wope::f32 rain_roughness =
+            (rain_diff_sum / static_cast<wope::f32>(rain_buf.size() - 1U)) / rain_rms;
+        const wope::f32 breeze_roughness =
+            (breeze_diff_sum / static_cast<wope::f32>(breeze_buf.size() - 1U)) / breeze_rms;
+        if (breeze_roughness >= rain_roughness) {
+            return 92;
+        }
+    }
+
     return 0;
 }

@@ -26,6 +26,15 @@ struct ToneParams {
     f32 delay_sec{0.0F};
 };
 
+struct AmbientNoiseParams {
+    f32 volume{0.0F};
+    f32 lowpass_hz{2200.0F};
+    f32 highpass_hz{360.0F};
+    f32 modulation_hz{0.16F};
+    f32 modulation_depth{0.15F};
+    f32 droplet_rate{0.0F};
+};
+
 class AudioDevice : NonCopyable {
 public:
     AudioDevice();
@@ -39,9 +48,12 @@ public:
     [[nodiscard]] bool is_muted() const noexcept;
 
     void play_tone(const ToneParams& params);
+    void set_ambient_noise(const AmbientNoiseParams& params) noexcept;
 
     static void synthesize_tone_samples(const ToneParams& params, u32 sample_rate,
                                         f32* out_samples, usize sample_count) noexcept;
+    static void synthesize_ambient_samples(const AmbientNoiseParams& params, u32 sample_rate,
+                                           f32* out_samples, usize sample_count) noexcept;
 
 private:
     struct Impl;
