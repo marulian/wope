@@ -940,7 +940,10 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::f32 effective_throttle = input.ers ? 1.0F : input.throttle;
 
         // ERS boost energy & recharge (cooler Cloudy/Rain air improves MGU-K cooling).
-        const bool want_ers = input.ers && effective_throttle > 0.2F && phys.ers_energy > 0.05F;
+        // Holding ERS drains smoothly to empty and blocks recharging until released.
+        const bool can_boost =
+            phys.ers_active ? (phys.ers_energy > 0.0F) : (phys.ers_energy > 0.05F);
+        const bool want_ers = input.ers && effective_throttle > 0.2F && can_boost;
         if (want_ers) {
             const bool just_activated = !phys.ers_active;
             phys.ers_active = true;
@@ -951,8 +954,10 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             }
         } else {
             phys.ers_active = false;
-            const wope::f32 recharge = (0.10F + input.brake * 0.28F) * wp.ers_recharge_mult;
-            phys.ers_energy = std::min(1.0F, phys.ers_energy + recharge * dt);
+            if (!input.ers) {
+                const wope::f32 recharge = (0.10F + input.brake * 0.28F) * wp.ers_recharge_mult;
+                phys.ers_energy = std::min(1.0F, phys.ers_energy + recharge * dt);
+            }
         }
 
         // Decompose velocity into forward & lateral components.
