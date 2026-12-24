@@ -92,9 +92,22 @@ jobs:
   web-build-and-test:
     name: WebAssembly Build & Smoke Test
     runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.meta.outputs.channel }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Record branch channel metadata
+        id: meta
+        run: |
+          if [ "${{ github.ref }}" = "refs/heads/dev" ]; then
+            echo "channel=dev" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=master" >> "$GITHUB_OUTPUT"
+          fi
+          echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install Ninja
         run: |
@@ -112,29 +125,26 @@ jobs:
       - name: Build WebAssembly targets
         run: cmake --build --preset web-release
 
-      - name: Assemble GitHub Pages site bundle
+      - name: Assemble WebAssembly site bundle
         run: |
           rm -rf site
-          mkdir -p site/sandbox site/tank_u site/metal_gear_gb site/f1_racer
+          mkdir -p site
           touch site/.nojekyll
-          cp web/index.html site/index.html
-          cp web/mobile-controls.css site/mobile-controls.css
-          cp web/mobile-controls.js site/mobile-controls.js
-          cp web/net-transport.js site/net-transport.js
-          cp web/mp-drawer.css site/mp-drawer.css
-          cp web/mp-drawer.js site/mp-drawer.js
-          cp build/web-release/apps/sandbox/wope_sandbox.html site/sandbox/index.html
-          cp build/web-release/apps/sandbox/wope_sandbox.js site/sandbox/
-          cp build/web-release/apps/sandbox/wope_sandbox.wasm site/sandbox/
-          cp build/web-release/apps/tank_u/wope_tank_u.html site/tank_u/index.html
-          cp build/web-release/apps/tank_u/wope_tank_u.js site/tank_u/
-          cp build/web-release/apps/tank_u/wope_tank_u.wasm site/tank_u/
-          cp build/web-release/apps/metal_gear_gb/wope_metal_gear.html site/metal_gear_gb/index.html
-          cp build/web-release/apps/metal_gear_gb/wope_metal_gear.js site/metal_gear_gb/
-          cp build/web-release/apps/metal_gear_gb/wope_metal_gear.wasm site/metal_gear_gb/
-          cp build/web-release/apps/f1_racer/wope_f1_racer.html site/f1_racer/index.html
-          cp build/web-release/apps/f1_racer/wope_f1_racer.js site/f1_racer/
-          cp build/web-release/apps/f1_racer/wope_f1_racer.wasm site/f1_racer/
+          for asset in index.html mobile-controls.css mobile-controls.js net-transport.js mp-drawer.css mp-drawer.js; do
+            if [ -f "web/${asset}" ]; then
+              cp "web/${asset}" "site/${asset}"
+            fi
+          done
+          for entry in sandbox:wope_sandbox tank_u:wope_tank_u metal_gear_gb:wope_metal_gear f1_racer:wope_f1_racer; do
+            app="${entry%%:*}"
+            bin="${entry##*:}"
+            if [ -f "build/web-release/apps/${app}/${bin}.html" ]; then
+              mkdir -p "site/${app}"
+              cp "build/web-release/apps/${app}/${bin}.html" "site/${app}/index.html"
+              cp "build/web-release/apps/${app}/${bin}.js" "site/${app}/"
+              cp "build/web-release/apps/${app}/${bin}.wasm" "site/${app}/"
+            fi
+          done
 
       - name: Setup Node.js for Playwright verification
         uses: actions/setup-node@v7
@@ -154,34 +164,275 @@ jobs:
           sleep 2
           node scripts/verify-web.mjs --url=http://127.0.0.1:8080
 
-      - name: Configure GitHub Pages
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
-        uses: actions/configure-pages@v6
-
-      - name: Upload GitHub Pages artifact
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-pages-artifact@v5
+      - name: Upload primary site bundle
+        if: >-
+          (github.event_name == 'push' &&
+            (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')) ||
+          github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
+          name: site-primary
           path: site
+          retention-days: 1
+          include-hidden-files: true
+
+  web-build-companion:
+    name: WebAssembly Build (Companion Channel)
+    if: >-
+      (github.event_name == 'push' &&
+        (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      companion_channel: ${{ steps.plan.outputs.companion_channel }}
+      status: ${{ steps.plan.outputs.status }}
+      short_sha: ${{ steps.plan.outputs.short_sha }}
+    steps:
+      - name: Checkout current ref to inspect companion branch
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Determine companion branch state
+        id: plan
+        run: |
+          if [ "${{ github.ref }}" = "refs/heads/dev" ]; then
+            COMPANION="master"
+          else
+            COMPANION="dev"
+          fi
+          echo "companion_channel=${COMPANION}" >> "$GITHUB_OUTPUT"
+
+          if ! git ls-remote --exit-code --heads origin "${COMPANION}" >/dev/null 2>&1; then
+            echo "status=missing" >> "$GITHUB_OUTPUT"
+            echo "short_sha=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch --depth=1 origin "${COMPANION}"
+          HEAD_TREE="$(git rev-parse HEAD^{tree})"
+          COMPANION_TREE="$(git rev-parse FETCH_HEAD^{tree})"
+          COMPANION_SHA="$(git rev-parse --short FETCH_HEAD)"
+          echo "short_sha=${COMPANION_SHA}" >> "$GITHUB_OUTPUT"
+
+          if [ "${HEAD_TREE}" = "${COMPANION_TREE}" ]; then
+            echo "status=same_tree" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=build" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout companion branch
+        if: steps.plan.outputs.status == 'build'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.plan.outputs.companion_channel }}
+          fetch-depth: 1
+
+      - name: Install Ninja
+        if: steps.plan.outputs.status == 'build'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Setup Emscripten SDK
+        if: steps.plan.outputs.status == 'build'
+        uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: latest
+
+      - name: Configure CMake (web-release)
+        if: steps.plan.outputs.status == 'build'
+        run: cmake --preset web-release
+
+      - name: Build companion WebAssembly targets
+        if: steps.plan.outputs.status == 'build'
+        run: cmake --build --preset web-release
+
+      - name: Assemble companion site bundle
+        if: steps.plan.outputs.status == 'build'
+        run: |
+          rm -rf site-companion
+          mkdir -p site-companion
+          touch site-companion/.nojekyll
+          for asset in index.html mobile-controls.css mobile-controls.js net-transport.js mp-drawer.css mp-drawer.js; do
+            if [ -f "web/${asset}" ]; then
+              cp "web/${asset}" "site-companion/${asset}"
+            fi
+          done
+          for entry in sandbox:wope_sandbox tank_u:wope_tank_u metal_gear_gb:wope_metal_gear f1_racer:wope_f1_racer; do
+            app="${entry%%:*}"
+            bin="${entry##*:}"
+            if [ -f "build/web-release/apps/${app}/${bin}.html" ]; then
+              mkdir -p "site-companion/${app}"
+              cp "build/web-release/apps/${app}/${bin}.html" "site-companion/${app}/index.html"
+              cp "build/web-release/apps/${app}/${bin}.js" "site-companion/${app}/"
+              cp "build/web-release/apps/${app}/${bin}.wasm" "site-companion/${app}/"
+            fi
+          done
+
+      - name: Upload companion site bundle
+        if: steps.plan.outputs.status == 'build'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site-companion
+          path: site-companion
+          retention-days: 1
+          include-hidden-files: true
 
   deploy-pages:
     name: Deploy to GitHub Pages
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
-    needs: [linux-build-test, windows-build-test, web-build-and-test]
+    if: >-
+      (github.event_name == 'push' &&
+        (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')) ||
+      github.event_name == 'workflow_dispatch'
+    needs: [linux-build-test, windows-build-test, web-build-and-test, web-build-companion]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.publish_urls.outputs.verify_url }}
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
+      verify_url: ${{ steps.publish_urls.outputs.verify_url }}
     steps:
+      - name: Download primary site bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: site-primary
+          path: site-primary
+
+      - name: Download companion site bundle
+        if: needs.web-build-companion.outputs.status == 'build'
+        uses: actions/download-artifact@v8
+        with:
+          name: site-companion
+          path: site-companion
+
+      - name: Compose dual-channel GitHub Pages bundle
+        env:
+          PRIMARY_CHANNEL: ${{ needs.web-build-and-test.outputs.channel }}
+          PRIMARY_SHA: ${{ needs.web-build-and-test.outputs.short_sha }}
+          COMPANION_STATUS: ${{ needs.web-build-companion.outputs.status }}
+          COMPANION_SHA: ${{ needs.web-build-companion.outputs.short_sha }}
+        run: |
+          rm -rf pages-bundle
+          mkdir -p pages-bundle
+
+          if [ "${PRIMARY_CHANNEL}" = "master" ]; then
+            cp -a site-primary/. pages-bundle/
+            MASTER_SHA="${PRIMARY_SHA}"
+            DEV_SHA=""
+            if [ "${COMPANION_STATUS}" = "build" ]; then
+              mkdir -p pages-bundle/dev
+              cp -a site-companion/. pages-bundle/dev/
+              DEV_SHA="${COMPANION_SHA}"
+            elif [ "${COMPANION_STATUS}" = "same_tree" ]; then
+              mkdir -p pages-bundle/dev
+              cp -a site-primary/. pages-bundle/dev/
+              DEV_SHA="${COMPANION_SHA:-${PRIMARY_SHA}}"
+            fi
+          else
+            DEV_SHA="${PRIMARY_SHA}"
+            MASTER_SHA=""
+            if [ "${COMPANION_STATUS}" = "build" ]; then
+              cp -a site-companion/. pages-bundle/
+              MASTER_SHA="${COMPANION_SHA}"
+            elif [ "${COMPANION_STATUS}" = "same_tree" ]; then
+              cp -a site-primary/. pages-bundle/
+              MASTER_SHA="${COMPANION_SHA:-${PRIMARY_SHA}}"
+            fi
+            mkdir -p pages-bundle/dev
+            cp -a site-primary/. pages-bundle/dev/
+          fi
+
+          touch pages-bundle/.nojekyll
+
+          export MASTER_SHA DEV_SHA
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          dev_index = Path("pages-bundle/dev/index.html")
+          master_index = Path("pages-bundle/index.html")
+          dev_sha = os.environ.get("DEV_SHA", "").strip()
+          master_sha = os.environ.get("MASTER_SHA", "").strip()
+
+          if dev_index.is_file():
+              html = dev_index.read_text(encoding="utf-8")
+              html = html.replace(
+                  "<title>WOPE Engine — Web Builds</title>",
+                  "<title>WOPE Engine — Dev Preview</title>",
+                  1,
+              )
+              badge = (
+                  '<div style="display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;'
+                  'margin-bottom:10px;padding:4px 10px;border-radius:4px;'
+                  'background:#332612;border:1px solid #e79c21;color:#f2be63;font-size:11px;'
+                  'letter-spacing:0.06em;text-transform:uppercase;">'
+                  f'<span>Dev Preview{(" &middot; " + dev_sha) if dev_sha else ""}</span>'
+                  '<a href="../" style="color:#dbe3dc;text-decoration:underline;">Stable Release &rarr;</a>'
+                  '</div>\n      '
+              )
+              if "<h1>" in html:
+                  html = html.replace("<h1>", badge + "<h1>", 1)
+              if "</footer>" in html:
+                  suffix = (
+                      f'<br>Dev branch preview{(" (" + dev_sha + ")") if dev_sha else ""} '
+                      '&middot; <a href="../" style="color:#8fa192;">Switch to stable release</a>'
+                  )
+                  html = html.replace("</footer>", suffix + "\n    </footer>", 1)
+              dev_index.write_text(html, encoding="utf-8")
+
+          if master_index.is_file() and dev_index.is_file():
+              html = master_index.read_text(encoding="utf-8")
+              if "</footer>" in html:
+                  suffix = (
+                      f'{(" &middot; Release " + master_sha) if master_sha else ""} '
+                      '&middot; <a href="./dev/" style="color:#8fa192;">Dev Preview</a>'
+                  )
+                  html = html.replace("</footer>", suffix + "\n    </footer>", 1)
+              master_index.write_text(html, encoding="utf-8")
+          PY
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: pages-bundle
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
 
+      - name: Resolve published channel URL
+        id: publish_urls
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          PRIMARY_CHANNEL: ${{ needs.web-build-and-test.outputs.channel }}
+          PRIMARY_SHA: ${{ needs.web-build-and-test.outputs.short_sha }}
+        run: |
+          BASE_URL="${PAGE_URL%/}/"
+          if [ "${PRIMARY_CHANNEL}" = "dev" ]; then
+            VERIFY_URL="${BASE_URL}dev/"
+          else
+            VERIFY_URL="${BASE_URL}"
+          fi
+          echo "verify_url=${VERIFY_URL}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### GitHub Pages Deployment (${PRIMARY_CHANNEL} @ \`${PRIMARY_SHA}\`)"
+            echo "- **Stable (\`master\`):** ${BASE_URL}"
+            echo "- **Dev preview (\`dev\`):** ${BASE_URL}dev/"
+            echo "  - F1 Racer: ${BASE_URL}dev/f1_racer/"
+            echo "  - Tank U: ${BASE_URL}dev/tank_u/"
+            echo "  - Metal Gear GB: ${BASE_URL}dev/metal_gear_gb/"
+            echo "  - Sandbox: ${BASE_URL}dev/sandbox/"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   remote-verify-pages:
     name: Remote Verify Published Pages
-    if: needs.deploy-pages.outputs.page_url != ''
+    if: needs.deploy-pages.outputs.verify_url != ''
     needs: [deploy-pages]
     runs-on: ubuntu-latest
     steps:
@@ -201,6 +452,6 @@ jobs:
       - name: Remotely verify live GitHub Pages deployment
         run: |
           node scripts/verify-web.mjs \
-            --url=${{ needs.deploy-pages.outputs.page_url }} \
+            --url=${{ needs.deploy-pages.outputs.verify_url }} \
             --retries=8 \
             --retry-delay-ms=5000
