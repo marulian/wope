@@ -249,6 +249,7 @@ protected:
         }
 
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
+        sync_weather_ambience(state);
 
         // Global toggles.
         if (input().is_key_pressed(wope::KeyCode::M)) {
@@ -438,6 +439,7 @@ protected:
                 f1_racer::finish_remaining_ai_racers(reg, track_, events());
                 state.phase = f1_racer::RacePhase::Results;
                 state.results_tab = f1_racer::ResultsTab::Leaderboard;
+                sync_weather_ambience(state);
             }
             return;
         }
@@ -449,41 +451,23 @@ protected:
             state.phase = (state.phase == f1_racer::RacePhase::Paused)
                               ? f1_racer::RacePhase::Racing
                               : f1_racer::RacePhase::Paused;
+            sync_weather_ambience(state);
             events().enqueue<f1_racer::SfxEvent>(
                 f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
             return;
         }
 
-        // Ambient weather SFX cues during active track phases (including checkered coast).
-        if (state.phase == f1_racer::RacePhase::GridCountdown ||
-            state.phase == f1_racer::RacePhase::Racing ||
-            state.phase == f1_racer::RacePhase::CheckeredFlag) {
-            if (state.weather == f1_racer::WeatherType::Rain) {
-                weather_ambience_timer_ -= dt;
-                if (weather_ambience_timer_ <= 0.0F) {
-                    events().enqueue<f1_racer::SfxEvent>(
-                        f1_racer::SfxEvent{.id = f1_racer::SfxId::RainAmbience,
-                                           .pitch_hint = 0.90F + weather_rng_.next_unit_f32() * 0.25F});
-                    weather_ambience_timer_ = 0.24F;
-                }
-                if (state.phase != f1_racer::RacePhase::CheckeredFlag) {
-                    thunder_timer_ -= dt;
-                    if (thunder_timer_ <= 0.0F) {
-                        lightning_flash_timer_ = 0.14F;
-                        events().enqueue<f1_racer::SfxEvent>(f1_racer::SfxEvent{
-                            .id = f1_racer::SfxId::Thunder,
-                            .pitch_hint = 0.85F + weather_rng_.next_unit_f32() * 0.30F});
-                        thunder_timer_ = 9.5F + weather_rng_.next_unit_f32() * 6.5F;
-                    }
-                }
-            } else if (state.weather == f1_racer::WeatherType::Cloudy) {
-                weather_ambience_timer_ -= dt;
-                if (weather_ambience_timer_ <= 0.0F) {
-                    events().enqueue<f1_racer::SfxEvent>(
-                        f1_racer::SfxEvent{.id = f1_racer::SfxId::WindGust,
-                                           .pitch_hint = 0.85F + weather_rng_.next_unit_f32() * 0.35F});
-                    weather_ambience_timer_ = 4.5F + weather_rng_.next_unit_f32() * 3.5F;
-                }
+        // Occasional distant thunder during active rain races (continuous rain/wind bed runs in AudioDevice).
+        if ((state.phase == f1_racer::RacePhase::GridCountdown ||
+             state.phase == f1_racer::RacePhase::Racing) &&
+            state.weather == f1_racer::WeatherType::Rain) {
+            thunder_timer_ -= dt;
+            if (thunder_timer_ <= 0.0F) {
+                lightning_flash_timer_ = 0.14F;
+                events().enqueue<f1_racer::SfxEvent>(f1_racer::SfxEvent{
+                    .id = f1_racer::SfxId::Thunder,
+                    .pitch_hint = 0.85F + weather_rng_.next_unit_f32() * 0.30F});
+                thunder_timer_ = 11.0F + weather_rng_.next_unit_f32() * 8.0F;
             }
         }
 
@@ -628,6 +612,7 @@ protected:
     void on_shutdown() override {
         online_.shutdown();
         events().dispatcher().sink<f1_racer::SfxEvent>().disconnect(this);
+        active_ambient_mode_ = AmbientWeatherMode::Silent;
         audio_.shutdown();
         scene_.on_unload();
         renderer().destroy_texture(track_tex_);
@@ -645,6 +630,53 @@ protected:
     }
 
 private:
+    enum class AmbientWeatherMode : wope::u8 {
+        Silent = 0,
+        Cloudy = 1,
+        Rain = 2
+    };
+
+    void sync_weather_ambience(const f1_racer::RaceStateComponent& state) {
+        AmbientWeatherMode desired = AmbientWeatherMode::Silent;
+        if (state.phase == f1_racer::RacePhase::GridCountdown ||
+            state.phase == f1_racer::RacePhase::Racing ||
+            state.phase == f1_racer::RacePhase::CheckeredFlag) {
+            if (state.weather == f1_racer::WeatherType::Rain) {
+                desired = AmbientWeatherMode::Rain;
+            } else if (state.weather == f1_racer::WeatherType::Cloudy) {
+                desired = AmbientWeatherMode::Cloudy;
+            }
+        }
+        if (desired == active_ambient_mode_) {
+            return;
+        }
+        active_ambient_mode_ = desired;
+        switch (desired) {
+            case AmbientWeatherMode::Rain:
+                audio_.set_ambient_noise(wope::AmbientNoiseParams{
+                    .volume = 0.14F,
+                    .lowpass_hz = 2250.0F,
+                    .highpass_hz = 380.0F,
+                    .modulation_hz = 0.16F,
+                    .modulation_depth = 0.15F,
+                    .droplet_rate = 0.45F,
+                });
+                break;
+            case AmbientWeatherMode::Cloudy:
+                audio_.set_ambient_noise(wope::AmbientNoiseParams{
+                    .volume = 0.055F,
+                    .lowpass_hz = 560.0F,
+                    .highpass_hz = 160.0F,
+                    .modulation_hz = 0.12F,
+                    .modulation_depth = 0.28F,
+                    .droplet_rate = 0.0F,
+                });
+                break;
+            case AmbientWeatherMode::Silent:
+                audio_.set_ambient_noise(wope::AmbientNoiseParams{.volume = 0.0F});
+                break;
+        }
+    }
     void handle_zoom_input(entt::registry& reg) {
         if (!reg.valid(camera_entity_)) {
             return;
@@ -852,38 +884,28 @@ private:
                 break;
             }
             case f1_racer::SfxId::RainAmbience:
-                audio_.play_tone({.freq_start_hz = 2600.0F * event.pitch_hint,
-                                  .freq_end_hz = 1950.0F * event.pitch_hint,
-                                  .duration_sec = 0.24F,
-                                  .volume = 0.028F,
-                                  .waveform = SynthWaveform::Noise});
+            case f1_racer::SfxId::WindGust:
+                // Continuous rain/breeze ambience is synthesized smoothly via AudioDevice::set_ambient_noise.
                 break;
             case f1_racer::SfxId::Thunder:
-                audio_.play_tone({.freq_start_hz = 130.0F * event.pitch_hint,
-                                  .freq_end_hz = 32.0F,
-                                  .duration_sec = 0.65F,
-                                  .volume = 0.16F,
+                audio_.play_tone({.freq_start_hz = 115.0F * event.pitch_hint,
+                                  .freq_end_hz = 28.0F,
+                                  .duration_sec = 0.85F,
+                                  .volume = 0.095F,
                                   .waveform = SynthWaveform::Noise,
                                   .delay_sec = 0.10F});
-                audio_.play_tone({.freq_start_hz = 64.0F * event.pitch_hint,
-                                  .freq_end_hz = 24.0F,
-                                  .duration_sec = 0.72F,
-                                  .volume = 0.12F,
+                audio_.play_tone({.freq_start_hz = 56.0F * event.pitch_hint,
+                                  .freq_end_hz = 22.0F,
+                                  .duration_sec = 0.92F,
+                                  .volume = 0.075F,
                                   .waveform = SynthWaveform::Triangle,
                                   .delay_sec = 0.14F});
                 break;
-            case f1_racer::SfxId::WindGust:
-                audio_.play_tone({.freq_start_hz = 520.0F * event.pitch_hint,
-                                  .freq_end_hz = 240.0F * event.pitch_hint,
-                                  .duration_sec = 0.42F,
-                                  .volume = 0.032F,
-                                  .waveform = SynthWaveform::Noise});
-                break;
             case f1_racer::SfxId::WaterSpray:
-                audio_.play_tone({.freq_start_hz = 1650.0F * event.pitch_hint,
-                                  .freq_end_hz = 740.0F,
-                                  .duration_sec = 0.10F,
-                                  .volume = 0.075F,
+                audio_.play_tone({.freq_start_hz = 1250.0F * event.pitch_hint,
+                                  .freq_end_hz = 520.0F,
+                                  .duration_sec = 0.11F,
+                                  .volume = 0.036F,
                                   .waveform = SynthWaveform::Noise});
                 break;
         }
@@ -948,9 +970,9 @@ private:
         state.muted = prev_state.muted;
         engine_sfx_timer_ = 0.0F;
         flash_timer_ = 0.0F;
-        weather_ambience_timer_ = 0.05F;
-        thunder_timer_ = 5.5F + weather_rng_.next_unit_f32() * 6.0F;
+        thunder_timer_ = 6.5F + weather_rng_.next_unit_f32() * 7.0F;
         lightning_flash_timer_ = 0.0F;
+        sync_weather_ambience(state);
         state.destructibles_broken.assign(track_.destructibles.size(), 0U);
         if (visual_system_ != nullptr) {
             visual_system_->set_track(&track_);
@@ -1759,7 +1781,7 @@ private:
     wope::DeterministicRng weather_rng_{0xF1C4AE74ULL};
     bool has_last_weather_{false};
     f1_racer::WeatherType last_weather_{f1_racer::WeatherType::Sunshine};
-    wope::f32 weather_ambience_timer_{0.0F};
+    AmbientWeatherMode active_ambient_mode_{AmbientWeatherMode::Silent};
     wope::f32 thunder_timer_{0.0F};
     wope::f32 lightning_flash_timer_{0.0F};
 };
