@@ -257,6 +257,7 @@ void F1Simulation::save_state(wope::net::ByteWriter& writer) const {
     const auto& state = registry_.get<RaceStateComponent>(state_entity_);
 
     writer.write_u8(static_cast<wope::u8>(state.circuit_id));
+    writer.write_u8(static_cast<wope::u8>(state.weather));
     writer.write_u8(static_cast<wope::u8>(state.phase));
     writer.write_u32(state.total_laps);
     writer.write_f32(state.race_clock);
@@ -361,6 +362,11 @@ bool F1Simulation::load_state(wope::net::ByteReader& reader) {
     auto& state = registry_.get<RaceStateComponent>(state_entity_);
 
     state.circuit_id = static_cast<CircuitId>(reader.read_u8());
+    const wope::u8 raw_weather = reader.read_u8();
+    if (!reader.ok() || raw_weather >= static_cast<wope::u8>(WeatherType::Count)) {
+        return false;
+    }
+    state.weather = static_cast<WeatherType>(raw_weather);
     state.phase = static_cast<RacePhase>(reader.read_u8());
     state.total_laps = reader.read_u32();
     state.race_clock = reader.read_f32();

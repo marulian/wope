@@ -1442,6 +1442,447 @@ int test_world_effects() {
     return 0;
 }
 
+int test_weather_system() {
+    // 1) Random weather rotation covers Sunshine, Cloudy, and Rain without repeating back-to-back.
+    wope::DeterministicRng rng{0x13572468ULL};
+    std::array<wope::u32, 3> counts{0U, 0U, 0U};
+    f1_racer::WeatherType prev = f1_racer::pick_random_weather(rng.next_u32(), false);
+    ++counts[static_cast<wope::usize>(prev)];
+    for (int i = 0; i < 60; ++i) {
+        const f1_racer::WeatherType next =
+            f1_racer::pick_random_weather(rng.next_u32(), true, prev);
+        if (next == prev ||
+            static_cast<wope::u8>(next) >= static_cast<wope::u8>(f1_racer::WeatherType::Count)) {
+            return 130;
+        }
+        ++counts[static_cast<wope::usize>(next)];
+        prev = next;
+    }
+    if (counts[0] == 0U || counts[1] == 0U || counts[2] == 0U) {
+        return 131;
+    }
+
+    // Match seed weather decoding is deterministic and spans all 3 weathers.
+    std::array<wope::u32, 3> seed_counts{0U, 0U, 0U};
+    for (wope::u64 s = 1U; s <= 40U; ++s) {
+        const wope::u64 encoded = f1_racer::encode_match_seed(f1_racer::CircuitId::Monza, s << 8U);
+        const f1_racer::WeatherType w0 = f1_racer::decode_match_weather(encoded);
+        const f1_racer::WeatherType w1 = f1_racer::decode_match_weather(encoded);
+        if (w0 != w1) {
+            return 132;
+        }
+        ++seed_counts[static_cast<wope::usize>(w0)];
+    }
+    if (seed_counts[0] == 0U || seed_counts[1] == 0U || seed_counts[2] == 0U) {
+        return 133;
+    }
+
+    // 2) Physics differences across Sunshine, Cloudy, and Rain.
+    auto run_weather_phys = [](f1_racer::CircuitId cid, f1_racer::WeatherType weather,
+                               wope::f32 init_speed, wope::f32 init_ers,
+                               const f1_racer::CarInputComponent& input, int ticks,
+                               bool* out_saw_spray = nullptr) -> f1_racer::CarPhysicsComponent {
+        struct SprayRec {
+            bool saw{false};
+            void on_sfx(const f1_racer::SfxEvent& ev) {
+                if (ev.id == f1_racer::SfxId::WaterSpray) {
+                    saw = true;
+                }
+            }
+        };
+        const auto track = f1_racer::build_track(cid);
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        SprayRec rec{};
+        events.dispatcher().sink<f1_racer::SfxEvent>().connect<&SprayRec::on_sfx>(&rec);
+        auto& reg = world.registry();
+        const auto state_e = world.create_entity();
+        reg.emplace<f1_racer::RaceStateComponent>(state_e).weather = weather;
+        world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track,
+                                                     events);
+
+        const auto s0 = track.sample_at_distance(0.0F);
+        const auto car = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            car, wope::components::TransformComponent{.position = {s0.pos.x, s0.pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(
+            car,
+            f1_racer::CarIdentityComponent{.car_index = 0U, .livery_index = 0U, .is_player = true});
+        reg.emplace<f1_racer::CarInputComponent>(car, input);
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car, f1_racer::CarPhysicsComponent{
+                     .heading = std::atan2(s0.tangent.y, s0.tangent.x),
+                     .velocity = s0.tangent * init_speed,
+                     .forward_speed = init_speed,
+                     .ers_energy = init_ers,
+                 });
+
+        constexpr wope::f32 kDt = 1.0F / 60.0F;
+        for (int i = 0; i < ticks; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+            events.flush();
+        }
+        if (out_saw_spray != nullptr) {
+            *out_saw_spray = rec.saw;
+        }
+        return reg.get<f1_racer::CarPhysicsComponent>(car);
+    };
+
+    // Cornering grip: Rain is substantially slipperier than Cloudy and Sunshine, emitting WaterSpray SFX.
+    const f1_racer::CarInputComponent turn_in{
+        .throttle = 0.6F, .brake = 0.0F, .steer = 1.0F, .ers = false};
+    const auto sun_turn =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine, 150.0F, 1.0F,
+                         turn_in, 18);
+    const auto cld_turn =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Cloudy, 150.0F, 1.0F,
+                         turn_in, 18);
+    bool saw_water_spray_sfx = false;
+    const auto rain_turn =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Rain, 150.0F, 1.0F,
+                         turn_in, 18, &saw_water_spray_sfx);
+    if (std::abs(cld_turn.lateral_speed) <= std::abs(sun_turn.lateral_speed) ||
+        std::abs(rain_turn.lateral_speed) <= std::abs(cld_turn.lateral_speed) * 1.4F ||
+        !rain_turn.drifting || !saw_water_spray_sfx) {
+        std::fprintf(stderr,
+                     "Weather corner slip mismatch: sun=%.2f cld=%.2f rain=%.2f drift=%d sfx=%d\n",
+                     sun_turn.lateral_speed, cld_turn.lateral_speed, rain_turn.lateral_speed,
+                     rain_turn.drifting ? 1 : 0, saw_water_spray_sfx ? 1 : 0);
+        return 134;
+    }
+
+    // Braking: Rain retains more speed over the same braking window than Sunshine.
+    const f1_racer::CarInputComponent brake_in{
+        .throttle = 0.0F, .brake = 1.0F, .steer = 0.0F, .ers = false};
+    const auto sun_brake =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine, 150.0F, 0.2F,
+                         brake_in, 20);
+    const auto rain_brake =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Rain, 150.0F, 0.2F,
+                         brake_in, 20);
+    if (rain_brake.forward_speed <= sun_brake.forward_speed + 12.0F) {
+        return 135;
+    }
+
+    // ERS cooling: Cloudy recharges faster & drains slower than hot Sunshine.
+    const auto cld_recharge =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Cloudy, 150.0F, 0.2F,
+                         brake_in, 20);
+    if (cld_recharge.ers_energy <= sun_brake.ers_energy + 0.02F) {
+        return 136;
+    }
+    const f1_racer::CarInputComponent ers_in{
+        .throttle = 1.0F, .brake = 0.0F, .steer = 0.0F, .ers = true};
+    const auto sun_ers =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine, 120.0F, 1.0F,
+                         ers_in, 40);
+    const auto cld_ers =
+        run_weather_phys(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Cloudy, 120.0F, 1.0F,
+                         ers_in, 40);
+    if (cld_ers.ers_energy <= sun_ers.ers_energy + 0.03F) {
+        return 137;
+    }
+
+    // Arctic + Rain is even slipperier than Arctic + Sunshine.
+    const auto arctic_sun =
+        run_weather_phys(f1_racer::CircuitId::Arctic, f1_racer::WeatherType::Sunshine, 140.0F, 1.0F,
+                         turn_in, 18);
+    const auto arctic_rain =
+        run_weather_phys(f1_racer::CircuitId::Arctic, f1_racer::WeatherType::Rain, 140.0F, 1.0F,
+                         turn_in, 18);
+    if (std::abs(arctic_rain.lateral_speed) <= std::abs(arctic_sun.lateral_speed)) {
+        return 138;
+    }
+
+    // 3) Weather-tinted track textures are valid opaque buffers and visibly distinct across weathers.
+    const auto monza = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    const auto tex_sun = f1_racer::build_track_texture_rgba(monza, f1_racer::WeatherType::Sunshine);
+    const auto tex_cld = f1_racer::build_track_texture_rgba(monza, f1_racer::WeatherType::Cloudy);
+    const auto tex_rain = f1_racer::build_track_texture_rgba(monza, f1_racer::WeatherType::Rain);
+    if (tex_sun.size() != tex_cld.size() || tex_sun.size() != tex_rain.size() ||
+        tex_sun == tex_cld || tex_sun == tex_rain || tex_cld == tex_rain) {
+        return 139;
+    }
+
+    // 4) Visual sync: Rain emits roostertail water spray for straight driving and shelters birds.
+    auto check_visuals = [&](f1_racer::WeatherType weather, wope::usize& out_fx,
+                             wope::usize& out_birds) {
+        wope::ecs::World w{};
+        auto& r = w.registry();
+        const auto se = w.create_entity();
+        r.emplace<f1_racer::RaceStateComponent>(se).weather = weather;
+        f1_racer::CarVisualSyncSystem vis{se, entt::null};
+        vis.set_track(&monza);
+        const auto s0 = monza.sample_at_distance(0.0F);
+        const auto c = w.create_entity();
+        r.emplace<wope::components::TransformComponent>(
+            c, wope::components::TransformComponent{.position = {s0.pos.x, s0.pos.y, 0.0F}});
+        r.emplace<wope::components::SpriteComponent>(c);
+        r.emplace<f1_racer::CarIdentityComponent>(
+            c, f1_racer::CarIdentityComponent{.car_index = 0U, .livery_index = 0U, .is_player = true});
+        r.emplace<f1_racer::CarPhysicsComponent>(
+            c, f1_racer::CarPhysicsComponent{.heading = 0.0F,
+                                             .forward_speed = 145.0F,
+                                             .surface = f1_racer::SurfaceType::Asphalt,
+                                             .drifting = false,
+                                             .health = 100.0F});
+        for (int i = 0; i < 12; ++i) {
+            vis.update(r, 1.0F / 60.0F);
+        }
+        const auto& st = r.get<f1_racer::RaceStateComponent>(se);
+        out_fx = st.fx_particles.size();
+        out_birds = st.birds.size();
+    };
+    wope::usize sun_fx = 0U, sun_birds = 0U;
+    wope::usize cld_fx = 0U, cld_birds = 0U;
+    wope::usize rain_fx = 0U, rain_birds = 0U;
+    check_visuals(f1_racer::WeatherType::Sunshine, sun_fx, sun_birds);
+    check_visuals(f1_racer::WeatherType::Cloudy, cld_fx, cld_birds);
+    check_visuals(f1_racer::WeatherType::Rain, rain_fx, rain_birds);
+    if (sun_fx != 0U || rain_fx < 10U || sun_birds < 12U || cld_birds == 0U ||
+        cld_birds >= sun_birds || rain_birds != 0U) {
+        std::fprintf(stderr,
+                     "Weather visual mismatch: fx(sun=%zu rain=%zu) birds(sun=%zu cld=%zu rain=%zu)\n",
+                     sun_fx, rain_fx, sun_birds, cld_birds, rain_birds);
+        return 140;
+    }
+
+    // 5) Full 3-lap AI races finish cleanly under Cloudy & Rain (including tight Monaco & icy Arctic).
+    const std::array<std::pair<f1_racer::CircuitId, f1_racer::WeatherType>, 4> weather_races = {{
+        {f1_racer::CircuitId::Monza, f1_racer::WeatherType::Rain},
+        {f1_racer::CircuitId::Monaco, f1_racer::WeatherType::Rain},
+        {f1_racer::CircuitId::Suzuka, f1_racer::WeatherType::Cloudy},
+        {f1_racer::CircuitId::Arctic, f1_racer::WeatherType::Rain},
+    }};
+    for (const auto& [cid, weather] : weather_races) {
+        const auto track = f1_racer::build_track(cid);
+        wope::ecs::World w{};
+        wope::EventBus ev{};
+        auto& r = w.registry();
+        const auto se = w.create_entity();
+        r.emplace<f1_racer::RaceStateComponent>(se).weather = weather;
+        w.add_system<f1_racer::AIRacerSystem>(wope::ecs::SystemPhase::Update, &track);
+        w.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track, ev);
+        w.add_system<f1_racer::RaceTimingSystem>(wope::ecs::SystemPhase::Update, &track, ev, se);
+
+        std::array<entt::entity, f1_racer::kCarCount> cars{};
+        spawn_cars(w, track, true, cars);
+        for (wope::u32 tick = 0U; tick < 15000U; ++tick) {
+            w.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+            ev.flush();
+            bool all_done = true;
+            for (auto c : cars) {
+                if (!r.get<f1_racer::RacerTimingComponent>(c).finished) {
+                    all_done = false;
+                    break;
+                }
+            }
+            if (all_done) {
+                break;
+            }
+        }
+        for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
+            const auto& t = r.get<f1_racer::RacerTimingComponent>(cars[i]);
+            if (!t.finished || t.dnf || t.laps_completed != f1_racer::kTotalLaps) {
+                std::fprintf(stderr,
+                             "Weather AI race failed: circuit=%s weather=%u car=%u finished=%d dnf=%d laps=%u\n",
+                             track.short_name, static_cast<unsigned>(weather), i,
+                             t.finished ? 1 : 0, t.dnf ? 1 : 0, t.laps_completed);
+                return 141;
+            }
+        }
+    }
+
+    // 6) Snapshot roundtrip preserves RaceStateComponent::weather deterministically.
+    wope::ecs::World mp_world{};
+    wope::EventBus mp_events{};
+    auto& mp_reg = mp_world.registry();
+    const auto mp_state_e = mp_world.create_entity();
+    auto& mp_state = mp_reg.emplace<f1_racer::RaceStateComponent>(mp_state_e);
+    mp_state.circuit_id = f1_racer::CircuitId::Monza;
+    mp_state.weather = f1_racer::WeatherType::Rain;
+    mp_state.phase = f1_racer::RacePhase::Racing;
+    mp_state.is_multiplayer = true;
+    mp_state.human_count = 2U;
+    mp_state.local_car_index = 0U;
+    std::array<entt::entity, f1_racer::kCarCount> mp_cars{};
+    spawn_mp_cars(mp_world, monza, mp_state, 2U, 0U, mp_cars);
+    f1_racer::F1Simulation sim{mp_reg, mp_events};
+    sim.reset(
+        f1_racer::F1SimConfig{
+            .circuit_id = f1_racer::CircuitId::Monza,
+            .match_seed = 0x55AA1200ULL,
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .total_laps = f1_racer::kTotalLaps,
+        },
+        &monza, mp_state_e, mp_cars);
+    std::vector<wope::u8> snap{};
+    wope::net::ByteWriter writer{snap};
+    sim.save_state(writer);
+    const wope::u64 expected_hash = wope::net::compute_simulation_hash(sim);
+    mp_state.weather = f1_racer::WeatherType::Sunshine;
+    wope::net::ByteReader reader{snap};
+    if (!sim.load_state(reader) || mp_state.weather != f1_racer::WeatherType::Rain ||
+        wope::net::compute_simulation_hash(sim) != expected_hash) {
+        return 142;
+    }
+
+    // Corrupt weather byte in snapshot must be rejected cleanly by load_state.
+    std::vector<wope::u8> bad_snap = snap;
+    if (bad_snap.size() < 2U) {
+        return 143;
+    }
+    bad_snap[1] = static_cast<wope::u8>(f1_racer::WeatherType::Count);
+    wope::net::ByteReader bad_reader{bad_snap};
+    if (sim.load_state(bad_reader)) {
+        return 144;
+    }
+
+    // 7) Cutout-dithered cloud shadow texture adheres strictly to Cutout alpha (0 or 255).
+    const auto cloud_rgba = f1_racer::build_cloud_shadow_rgba();
+    const wope::usize expected_cloud_bytes =
+        static_cast<wope::usize>(f1_racer::kCloudShadowWidth) *
+        static_cast<wope::usize>(f1_racer::kCloudShadowHeight) * 4U;
+    if (cloud_rgba.size() != expected_cloud_bytes) {
+        return 145;
+    }
+    bool cloud_has_transparent = false;
+    bool cloud_has_opaque = false;
+    for (wope::usize i = 3U; i < cloud_rgba.size(); i += 4U) {
+        if (cloud_rgba[i] == 0U) {
+            cloud_has_transparent = true;
+        } else if (cloud_rgba[i] == 255U) {
+            cloud_has_opaque = true;
+        } else {
+            return 146;  // Cutout-only transparency violated.
+        }
+    }
+    if (!cloud_has_transparent || !cloud_has_opaque) {
+        return 147;
+    }
+
+    // 8) Multi-peer GGPO rollback race under Rain produces zero desyncs & identical final hashes.
+    {
+        constexpr wope::u32 kRainPeers = 2U;
+        constexpr wope::u32 kRainTicks = 360U;
+        const std::array<wope::net::PeerId, kRainPeers> pids = {100U, 200U};
+        wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 55U,
+            .jitter_ms = 18U,
+            .packet_loss_rate = 0.10F,
+            .rng_seed = 0x7A12026ULL,
+        }};
+        wope::net::RollbackConfig base_cfg{};
+        base_cfg.player_count = kRainPeers;
+        base_cfg.player_peers = {100U, 200U};
+        base_cfg.host_peer = 100U;
+        base_cfg.input_delay = 2U;
+        base_cfg.max_rollback_frames = 12U;
+        base_cfg.checksum_interval = 30U;
+
+        struct RainRig {
+            wope::ecs::World world{};
+            wope::EventBus events{};
+            entt::entity state_e{entt::null};
+            std::array<entt::entity, f1_racer::kCarCount> cars{
+                entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};
+            std::unique_ptr<wope::net::LoopbackTransport> tp{};
+            std::unique_ptr<f1_racer::F1Simulation> sim{};
+            std::unique_ptr<wope::net::RollbackSession> rb{};
+        };
+        std::array<std::unique_ptr<RainRig>, kRainPeers> rigs{};
+        for (wope::u32 p = 0U; p < kRainPeers; ++p) {
+            auto rig = std::make_unique<RainRig>();
+            rig->state_e = rig->world.create_entity();
+            auto& st = rig->world.registry().emplace<f1_racer::RaceStateComponent>(rig->state_e);
+            st.circuit_id = f1_racer::CircuitId::Monza;
+            st.weather = f1_racer::WeatherType::Rain;
+            st.phase = f1_racer::RacePhase::GridCountdown;
+            st.is_multiplayer = true;
+            st.human_count = kRainPeers;
+            st.local_car_index = p;
+            st.rng = wope::DeterministicRng{0x99887766ULL};
+            spawn_mp_cars(rig->world, monza, st, kRainPeers, p, rig->cars);
+            rig->tp = std::make_unique<wope::net::LoopbackTransport>(net, pids[p]);
+            rig->sim = std::make_unique<f1_racer::F1Simulation>(rig->world.registry(), rig->events);
+            rig->sim->reset(
+                f1_racer::F1SimConfig{
+                    .circuit_id = f1_racer::CircuitId::Monza,
+                    .match_seed = 0x99887700ULL,
+                    .is_multiplayer = true,
+                    .human_count = kRainPeers,
+                    .local_player_slot = p,
+                    .total_laps = f1_racer::kTotalLaps,
+                },
+                &monza, rig->state_e, rig->cars);
+            wope::net::RollbackConfig cfg = base_cfg;
+            cfg.local_player_index = p;
+            rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *rig->tp, cfg);
+            rigs[p] = std::move(rig);
+        }
+
+        for (wope::u32 iter = 0U; iter < 1600U; ++iter) {
+            net.advance_time_ms(16U);
+            bool done = true;
+            for (wope::u32 p = 0U; p < kRainPeers; ++p) {
+                const wope::u32 cur = rigs[p]->rb->stats().current_tick;
+                if (cur < kRainTicks) {
+                    done = false;
+                    (void)rigs[p]->rb->advance_frame(make_test_driver_input(p, cur));
+                } else {
+                    rigs[p]->rb->poll_network();
+                }
+            }
+            if (done) {
+                break;
+            }
+        }
+        for (wope::u32 flush = 0U; flush < 30U; ++flush) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < kRainPeers; ++p) {
+                rigs[p]->rb->poll_network();
+            }
+        }
+        const wope::u32 rb_sum =
+            rigs[0]->rb->stats().rollback_count + rigs[1]->rb->stats().rollback_count;
+        if (rigs[0]->rb->stats().current_tick != kRainTicks ||
+            rigs[1]->rb->stats().current_tick != kRainTicks ||
+            rigs[0]->rb->stats().desync_count != 0U ||
+            rigs[1]->rb->stats().desync_count != 0U || rb_sum == 0U) {
+            return 148;
+        }
+        if (wope::net::compute_simulation_hash(*rigs[0]->sim) !=
+            wope::net::compute_simulation_hash(*rigs[1]->sim)) {
+            return 149;
+        }
+    }
+
+    // 9) OnlineController::seed_match_rng changes auto-generated match seeds for web drawer starts.
+    {
+        auto start_with_rng_seed = [&](wope::u64 rng_seed) -> wope::u64 {
+            wope::net::WebTransport tp{10U};
+            wope::net::OnlineController ctrl{
+                tp, sim, wope::net::SessionConfig{.max_players = f1_racer::kCarCount}};
+            ctrl.seed_match_rng(rng_seed);
+            if (!ctrl.host_room("RAIN", 0U, 0U)) {
+                return 0ULL;
+            }
+            ctrl.set_local_ready(true);
+            (void)ctrl.start_match(0ULL);
+            return ctrl.session() != nullptr ? ctrl.session()->match_seed() : 0ULL;
+        };
+        const wope::u64 seed_a = start_with_rng_seed(0x1111222233334444ULL);
+        const wope::u64 seed_b = start_with_rng_seed(0x9999AAAABBBBCCCCULL);
+        if (seed_a == 0ULL || seed_b == 0ULL || seed_a == seed_b) {
+            return 150;
+        }
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1485,6 +1926,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_world_effects(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_weather_system(); rc != 0) {
         return rc;
     }
     return 0;
