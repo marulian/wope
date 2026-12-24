@@ -26,8 +26,10 @@ struct SpriteDrawItem {
 
 }  // namespace
 
-RenderSystem::RenderSystem(Renderer& renderer, Vec2 viewport_size)
-    : renderer_(renderer), viewport_size_(viewport_size) {}
+RenderSystem::RenderSystem(Renderer& renderer, Vec2 viewport_size, f32 pixels_per_unit)
+    : renderer_(renderer),
+      viewport_size_(viewport_size),
+      pixels_per_unit_(pixels_per_unit > 0.0F ? pixels_per_unit : 1.0F) {}
 
 void RenderSystem::set_overlay_after_layer(i32 max_background_layer,
                                            LayerOverlayCallback callback) {
@@ -37,7 +39,9 @@ void RenderSystem::set_overlay_after_layer(i32 max_background_layer,
 
 void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
     const auto cam = components::resolve_primary_camera(registry);
-    const auto frame = components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
+    const f32 ppu = pixels_per_unit_;
+    const auto frame = components::compute_world_canvas_frame(cam.position * ppu,
+                                                              viewport_size_ * ppu, cam.zoom);
 
     const f32 visible_left = frame.world_origin.x;
     const f32 visible_top = frame.world_origin.y;
@@ -60,16 +64,18 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         }
 
         const f32 tile_sz = static_cast<f32>(map.tile_size);
+        const f32 origin_x = tf.position.x * ppu;
+        const f32 origin_y = tf.position.y * ppu;
         const i32 min_tx = std::max(
-            0, static_cast<i32>(std::floor((visible_left - tf.position.x) / tile_sz)));
+            0, static_cast<i32>(std::floor((visible_left - origin_x) / tile_sz)));
         const i32 min_ty = std::max(
-            0, static_cast<i32>(std::floor((visible_top - tf.position.y) / tile_sz)));
+            0, static_cast<i32>(std::floor((visible_top - origin_y) / tile_sz)));
         const i32 max_tx = std::min(
             static_cast<i32>(map.width) - 1,
-            static_cast<i32>(std::floor((visible_right - tf.position.x) / tile_sz)));
+            static_cast<i32>(std::floor((visible_right - origin_x) / tile_sz)));
         const i32 max_ty = std::min(
             static_cast<i32>(map.height) - 1,
-            static_cast<i32>(std::floor((visible_bottom - tf.position.y) / tile_sz)));
+            static_cast<i32>(std::floor((visible_bottom - origin_y) / tile_sz)));
 
         for (i32 ty = min_ty; ty <= max_ty; ++ty) {
             for (i32 tx = min_tx; tx <= max_tx; ++tx) {
@@ -88,8 +94,8 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
                 };
                 const Vec2 canvas_pos = components::snap_to_canvas_grid(
                     Vec2{
-                        tf.position.x + static_cast<f32>(tx) * tile_sz,
-                        tf.position.y + static_cast<f32>(ty) * tile_sz,
+                        origin_x + static_cast<f32>(tx) * tile_sz,
+                        origin_y + static_cast<f32>(ty) * tile_sz,
                     },
                     frame.world_origin);
                 const RectF dst{canvas_pos.x, canvas_pos.y, tile_sz, tile_sz};
@@ -134,7 +140,7 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         }
         const auto& tf = sprite_view.get<components::TransformComponent>(entity);
         const Vec2 canvas_pos = components::snap_to_canvas_grid(
-            Vec2{tf.position.x - sprite.origin.x, tf.position.y - sprite.origin.y},
+            Vec2{tf.position.x * ppu - sprite.origin.x, tf.position.y * ppu - sprite.origin.y},
             frame.world_origin);
         const RectF dst{
             canvas_pos.x,

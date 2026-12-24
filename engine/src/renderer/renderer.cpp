@@ -152,7 +152,8 @@ TextureHandle Renderer::create_texture_rgba(u32 width, u32 height, const u8* rgb
     return TextureHandle{id};
 }
 
-TextureHandle Renderer::create_render_target(u32 width, u32 height, ScaleMode scale_mode) {
+TextureHandle Renderer::create_render_target(u32 width, u32 height, ScaleMode scale_mode,
+                                             TextureAlphaMode alpha_mode) {
     if (impl_ == nullptr || impl_->renderer == nullptr || width == 0U || height == 0U) {
         return TextureHandle{};
     }
@@ -170,7 +171,9 @@ TextureHandle Renderer::create_render_target(u32 width, u32 height, ScaleMode sc
     if (!SDL_SetTextureScaleMode(texture, sdl_scale)) {
         Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
     }
-    if (!SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_NONE)) {
+    const SDL_BlendMode blend_mode =
+        (alpha_mode == TextureAlphaMode::Opaque) ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND;
+    if (!SDL_SetTextureBlendMode(texture, blend_mode)) {
         Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
     }
 
