@@ -318,6 +318,41 @@ int test_physics_and_barriers() {
         if (p.forward_speed <= 80.0F || p.ers_energy >= 0.90F) {
             return 35;
         }
+
+        // Draining ERS completely while continuing to hold the button must NOT recharge it
+        // (even while braking), until the ERS button is released.
+        for (int i = 0; i < 180; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.ers_energy != 0.0F || p.ers_active) {
+            return 36;
+        }
+        reg.get<f1_racer::CarInputComponent>(car) = {
+            .throttle = 0.0F, .brake = 1.0F, .steer = 0.0F, .ers = true};
+        for (int i = 0; i < 60; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.ers_energy != 0.0F || p.ers_active) {
+            return 36;
+        }
+
+        // Holding ERS below the 5% activation threshold also prevents recharging.
+        p.ers_energy = 0.03F;
+        for (int i = 0; i < 30; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (std::abs(p.ers_energy - 0.03F) > 1.0e-5F || p.ers_active) {
+            return 36;
+        }
+
+        // Releasing ERS resumes normal recharging.
+        reg.get<f1_racer::CarInputComponent>(car).ers = false;
+        for (int i = 0; i < 30; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.ers_energy <= 0.05F) {
+            return 36;
+        }
     }
 
     // Off-track grass slowdown check.
