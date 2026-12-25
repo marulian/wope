@@ -137,6 +137,23 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
     }
 }
 
+[[nodiscard]] bool is_valid_bird_perch(const TrackData& track, const SplineSample& smp,
+                                       wope::Vec2 pos) noexcept {
+    if (smp.is_bridge) {
+        return false;
+    }
+    const TrackTheme theme = track.palette.theme;
+    if ((theme == TrackTheme::Islands || theme == TrackTheme::Beach) &&
+        track.land_signed_distance(pos) > -2.0F) {
+        return false;
+    }
+    if ((theme == TrackTheme::Park || theme == TrackTheme::Forest || theme == TrackTheme::Desert) &&
+        !track.feature_zones.empty() && track.feature_signed_distance(pos) < 4.0F) {
+        return false;
+    }
+    return true;
+}
+
 void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
                         wope::DeterministicRng& rng) {
     state.birds.clear();
@@ -161,13 +178,10 @@ void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
             (static_cast<wope::f32>(i) + 0.35F + rng.next_unit_f32() * 0.35F) /
             static_cast<wope::f32>(perched_count);
         const SplineSample smp = track->sample_at_distance(frac * track->total_length);
-        if (smp.is_bridge) {
-            continue;
-        }
         const wope::f32 side = (i & 1U) == 0U ? 1.0F : -1.0F;
         const wope::f32 dist = track->road_half_width + 6.0F + rng.next_unit_f32() * 24.0F;
         const wope::Vec2 pos = smp.pos + smp.normal * (side * dist);
-        if (theme == TrackTheme::Islands && track->land_signed_distance(pos) > -2.0F) {
+        if (!is_valid_bird_perch(*track, smp, pos)) {
             continue;
         }
         state.birds.push_back(AmbientBird{
@@ -601,11 +615,11 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             return cap;
         }
         // Physical steering-limited speed: v ≈ ω_eff / κ; blend tighter on hairpins, wet, & ice.
-        const wope::f32 grip_limit = (on_ice ? 1.95F : 2.62F) * weather_corner / abs_curv;
-        const wope::f32 lat_limit = (on_ice ? 11.2F : 17.8F) * weather_corner / std::sqrt(abs_curv);
+        const wope::f32 grip_limit = (on_ice ? 1.95F : 2.34F) * weather_corner / abs_curv;
+        const wope::f32 lat_limit = (on_ice ? 11.2F : 16.4F) * weather_corner / std::sqrt(abs_curv);
         const wope::f32 raw = std::min(grip_limit, lat_limit);
         return std::clamp(raw * std::clamp(pace, 0.85F, 1.04F),
-                          (on_ice || is_wet) ? 42.0F : 64.0F, cap);
+                          (on_ice || is_wet) ? 42.0F : 60.0F, cap);
     };
 
     for (auto entity : ordered) {
@@ -682,7 +696,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         const std::array<wope::f32, 9> probe_dists = {
             8.0F, 20.0F, 34.0F, 50.0F, 68.0F, 88.0F, 110.0F, 134.0F, 160.0F};
         // Braking capability scales with surface & weather (longer wet/ice braking distances).
-        const wope::f32 brake_decel = (on_ice ? 112.0F : 225.0F) * wp.ai_brake_mult;
+        const wope::f32 brake_decel = (on_ice ? 112.0F : 202.0F) * wp.ai_brake_mult;
         wope::f32 immediate_curv = std::abs(track_->sample_at_distance(q.spline_s + 10.0F).curvature);
         wope::f32 target_speed =
             ((on_ice ? 175.0F : 185.0F) * wp.max_speed_mult) +
@@ -740,16 +754,27 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
             const wope::f32 ds = wrap_ds(other.spline_s - q.spline_s);
             const wope::f32 lat_gap = std::abs(other.signed_offset - q.signed_offset);
 
-            if (ds > 2.0F && ds < 24.0F && lat_gap < 13.0F) {
+            if (ds > 2.0F && ds < 26.0F && lat_gap < 13.5F) {
                 blocked_ahead = true;
                 if (other.forward_speed > 20.0F) {
-                    const wope::f32 gap_allowance = (ds > 14.0F) ? 16.0F : 4.0F;
+                    const wope::f32 gap_allowance = (ds > 16.0F) ? 6.0F : -6.0F;
                     blocker_speed = std::min(blocker_speed, other.forward_speed + gap_allowance);
                 }
             }
 
-            if (ds > 38.0F && ds < 76.0F && lat_gap < 15.0F && immediate_curv < 0.012F &&
-                other.forward_speed >= speed - 18.0F) {
+            if (std::abs(ds) <= 10.0F && lat_gap < 18.0F) {
+                // Leave a car's width when wheel-to-wheel so cars do not turn into each other.
+                const wope::f32 push_sign = (q.signed_offset >= other.signed_offset) ? 1.0F : -1.0F;
+                const wope::f32 safe_lane =
+                    std::clamp(other.signed_offset + push_sign * 15.5F, -lane_limit, lane_limit);
+                if (!has_traffic_lane || std::abs(ds) < nearest_ahead) {
+                    nearest_ahead = std::abs(ds);
+                    traffic_lane = safe_lane;
+                    has_traffic_lane = true;
+                    towing = false;
+                }
+            } else if (ds > 38.0F && ds < 76.0F && lat_gap < 15.0F && immediate_curv < 0.012F &&
+                       other.forward_speed >= speed - 18.0F) {
                 // Draft behind the car ahead to gain slipstream speed.
                 if (ds < nearest_ahead) {
                     nearest_ahead = ds;
@@ -757,7 +782,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
                     has_traffic_lane = true;
                     towing = true;
                 }
-            } else if (ds > 3.5F && ds <= 38.0F && ds < nearest_ahead && lat_gap < 16.5F) {
+            } else if (ds > 10.0F && ds <= 38.0F && ds < nearest_ahead && lat_gap < 16.5F) {
                 nearest_ahead = ds;
                 towing = false;
                 // Evaluate clearance on both left and right sides of the car ahead.
@@ -1689,17 +1714,28 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                         bird.vel = {(visual_rng_.next_unit_f32() - 0.5F) * 20.0F, -spd};
                     }
                 } else if (track_ != nullptr && !track_->samples.empty()) {
-                    // Re-perch startled ground bird near another track edge for later laps.
-                    const SplineSample smp = track_->sample_at_distance(
-                        visual_rng_.next_unit_f32() * track_->total_length);
-                    const wope::f32 side = (visual_rng_.next_u32() & 1U) == 0U ? 1.0F : -1.0F;
-                    const wope::f32 dist =
-                        track_->road_half_width + 6.0F + visual_rng_.next_unit_f32() * 24.0F;
-                    bird.pos = smp.pos + smp.normal * (side * dist);
-                    bird.vel = {0.0F, 0.0F};
-                    bird.altitude = 0.0F;
-                    bird.peck_timer = visual_rng_.next_unit_f32() * 2.0F;
-                    bird.state = BirdState::Perched;
+                    // Re-perch startled ground bird on valid land away from bridges/water.
+                    bool placed = false;
+                    for (int attempt = 0; attempt < 16; ++attempt) {
+                        const SplineSample smp = track_->sample_at_distance(
+                            visual_rng_.next_unit_f32() * track_->total_length);
+                        const wope::f32 side = (visual_rng_.next_u32() & 1U) == 0U ? 1.0F : -1.0F;
+                        const wope::f32 dist =
+                            track_->road_half_width + 6.0F + visual_rng_.next_unit_f32() * 24.0F;
+                        const wope::Vec2 cand = smp.pos + smp.normal * (side * dist);
+                        if (is_valid_bird_perch(*track_, smp, cand)) {
+                            bird.pos = cand;
+                            bird.vel = {0.0F, 0.0F};
+                            bird.altitude = 0.0F;
+                            bird.peck_timer = visual_rng_.next_unit_f32() * 2.0F;
+                            bird.state = BirdState::Perched;
+                            placed = true;
+                            break;
+                        }
+                    }
+                    if (!placed) {
+                        bird.crossing = true;
+                    }
                 }
             }
         }

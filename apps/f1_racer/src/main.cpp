@@ -255,6 +255,13 @@ protected:
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
         sync_weather_ambience(state);
 
+        if (track_tex_dirty_) {
+            track_tex_debounce_ -= dt;
+            if (track_tex_debounce_ <= 0.0F) {
+                rebuild_track_texture(state.weather);
+            }
+        }
+
         // Global toggles.
         if (input().is_key_pressed(wope::KeyCode::M)) {
             state.show_minimap = !state.show_minimap;
@@ -299,14 +306,17 @@ protected:
                         online_.select_stage(
                             static_cast<wope::u32>(f1_racer::circuit_for_cup_slot(cur_cup, 3U)));
                     } else if (input().is_key_pressed(wope::KeyCode::Up) ||
-                               input().is_key_pressed(wope::KeyCode::W)) {
+                               input().is_key_pressed(wope::KeyCode::W) ||
+                               input().is_key_pressed(wope::KeyCode::Q)) {
                         const auto prev_cup = static_cast<f1_racer::CupId>(
                             (static_cast<wope::u32>(cur_cup) + f1_racer::kCupCount - 1U) %
                             f1_racer::kCupCount);
                         online_.select_stage(static_cast<wope::u32>(
                             f1_racer::circuit_for_cup_slot(prev_cup, cur_slot)));
                     } else if (input().is_key_pressed(wope::KeyCode::Down) ||
-                               input().is_key_pressed(wope::KeyCode::S)) {
+                               input().is_key_pressed(wope::KeyCode::S) ||
+                               input().is_key_pressed(wope::KeyCode::E) ||
+                               input().is_key_pressed(wope::KeyCode::Tab)) {
                         const auto next_cup = static_cast<f1_racer::CupId>(
                             (static_cast<wope::u32>(cur_cup) + 1U) % f1_racer::kCupCount);
                         online_.select_stage(static_cast<wope::u32>(
@@ -350,8 +360,9 @@ protected:
             record_current_cup_race(reg, state);
         }
 
-        // Quick circuit selection keys 1/2/3/4 within the active cup (single-player only).
-        if (!state.is_multiplayer) {
+        // Quick circuit selection keys 1/2/3/4 within the active cup (disabled during active Cup GP).
+        if (!state.is_multiplayer &&
+            (state.phase == f1_racer::RacePhase::CircuitSelect || !cup_state_.active)) {
             const f1_racer::CupId active_cup = f1_racer::cup_of_circuit(state.circuit_id);
             const std::array<wope::KeyCode, 4> num_keys = {
                 wope::KeyCode::Num1, wope::KeyCode::Num2, wope::KeyCode::Num3, wope::KeyCode::Num4};
@@ -359,9 +370,6 @@ protected:
                 if (input().is_key_pressed(num_keys[slot])) {
                     const f1_racer::CircuitId target =
                         f1_racer::circuit_for_cup_slot(active_cup, slot);
-                    if (state.phase != f1_racer::RacePhase::CircuitSelect) {
-                        cup_state_.reset();
-                    }
                     load_circuit(target, state.phase == f1_racer::RacePhase::CircuitSelect
                                              ? f1_racer::RacePhase::CircuitSelect
                                              : f1_racer::RacePhase::GridCountdown);
@@ -382,7 +390,7 @@ protected:
                 const auto prev_cup = static_cast<f1_racer::CupId>(
                     (static_cast<wope::u32>(cur_cup) + f1_racer::kCupCount - 1U) %
                     f1_racer::kCupCount);
-                load_circuit(f1_racer::circuit_for_cup_slot(prev_cup, cur_slot),
+                load_circuit(f1_racer::circuit_for_cup_slot(prev_cup, cup_mode_selected_ ? 0U : cur_slot),
                              f1_racer::RacePhase::CircuitSelect);
                 events().enqueue<f1_racer::SfxEvent>(
                     f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
@@ -394,7 +402,7 @@ protected:
                 input().is_key_pressed(wope::KeyCode::Tab)) {
                 const auto next_cup = static_cast<f1_racer::CupId>(
                     (static_cast<wope::u32>(cur_cup) + 1U) % f1_racer::kCupCount);
-                load_circuit(f1_racer::circuit_for_cup_slot(next_cup, cur_slot),
+                load_circuit(f1_racer::circuit_for_cup_slot(next_cup, cup_mode_selected_ ? 0U : cur_slot),
                              f1_racer::RacePhase::CircuitSelect);
                 events().enqueue<f1_racer::SfxEvent>(
                     f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
@@ -425,6 +433,10 @@ protected:
             }
             if (input().is_key_pressed(wope::KeyCode::C)) {
                 cup_mode_selected_ = !cup_mode_selected_;
+                if (cup_mode_selected_ && cur_slot != 0U) {
+                    load_circuit(f1_racer::circuit_for_cup_slot(cur_cup, 0U),
+                                 f1_racer::RacePhase::CircuitSelect);
+                }
                 events().enqueue<f1_racer::SfxEvent>(
                     f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
                 return;
@@ -475,7 +487,9 @@ protected:
             } else if (input().is_key_pressed(wope::KeyCode::R) ||
                        input().is_gamepad_pressed(0U, wope::GamepadButton::Back)) {
                 if (cup_state_.active) {
-                    start_cup_championship(cup_state_.cup_id);
+                    if (cup_state_.completed) {
+                        start_cup_championship(cup_state_.cup_id);
+                    }
                 } else {
                     load_circuit(state.circuit_id, f1_racer::RacePhase::GridCountdown);
                 }
@@ -1006,6 +1020,32 @@ private:
         }
     }
 
+    void rebuild_track_texture(f1_racer::WeatherType weather) {
+        const bool already_current = has_track_tex_key_ && track_tex_.valid() &&
+                                     track_tex_circuit_ == track_.id &&
+                                     track_tex_weather_ == weather;
+        if (!already_current) {
+            renderer().destroy_texture(track_tex_);
+            track_tex_ = {};
+            const auto track_rgba = f1_racer::build_track_texture_rgba(track_, weather);
+            track_tex_ = renderer().create_texture_rgba(
+                f1_racer::kTrackTexWidth, f1_racer::kTrackTexHeight, track_rgba.data(),
+                wope::TextureAlphaMode::Opaque);
+            has_track_tex_key_ = true;
+            track_tex_circuit_ = track_.id;
+            track_tex_weather_ = weather;
+        }
+        track_tex_dirty_ = false;
+        track_tex_debounce_ = 0.0F;
+        auto& reg = scene_.world().registry();
+        if (track_entity_ != entt::null && reg.valid(track_entity_) &&
+            reg.all_of<wope::components::SpriteComponent>(track_entity_)) {
+            auto& sp = reg.get<wope::components::SpriteComponent>(track_entity_);
+            sp.texture = track_tex_;
+            sp.visible = true;
+        }
+    }
+
     void spawn_track_and_cars(f1_racer::CircuitId circuit_id,
                               f1_racer::WeatherType weather,
                               f1_racer::RacePhase start_phase,
@@ -1028,14 +1068,22 @@ private:
         car_entities_.fill(entt::null);
         player_entity_ = entt::null;
 
-        renderer().destroy_texture(track_tex_);
-        track_tex_ = {};
-
         track_ = f1_racer::build_track(circuit_id);
-        const auto track_rgba = f1_racer::build_track_texture_rgba(track_, weather);
-        track_tex_ = renderer().create_texture_rgba(f1_racer::kTrackTexWidth,
-                                                    f1_racer::kTrackTexHeight, track_rgba.data(),
-                                                    wope::TextureAlphaMode::Opaque);
+
+        const bool is_menu_phase = (start_phase == f1_racer::RacePhase::CircuitSelect ||
+                                    start_phase == f1_racer::RacePhase::MultiplayerLobby);
+        const bool tex_matches = has_track_tex_key_ && track_tex_.valid() &&
+                                 track_tex_circuit_ == circuit_id &&
+                                 track_tex_weather_ == weather;
+        if (!tex_matches && (!is_menu_phase || !track_tex_.valid())) {
+            rebuild_track_texture(weather);
+        } else if (!tex_matches && is_menu_phase) {
+            track_tex_dirty_ = true;
+            track_tex_debounce_ = 0.16F;
+        } else {
+            track_tex_dirty_ = false;
+            track_tex_debounce_ = 0.0F;
+        }
 
         if (overlay_system_ != nullptr) {
             overlay_system_->set_track(&track_);
@@ -1088,7 +1136,7 @@ private:
                          static_cast<wope::f32>(f1_racer::kTrackTexHeight)},
                 .origin = {0.0F, 0.0F},
                 .sort_layer = -100,
-                .visible = true,
+                .visible = !track_tex_dirty_,
             });
 
         // Spawn 6 cars on the staggered 2x3 starting grid in canonical car_index order.
@@ -1651,7 +1699,7 @@ private:
                            "UP/DN: CUP   L/R OR 1-4: TRACK   C: MODE", kTextMuted, 1);
         draw_centered_text(renderer(), 160.0F, 178.0F,
                            "WASD/ARROWS: DRIVE   SHIFT: ERS   M: MAP", kTextMuted, 1);
-        const char* cta = cup_mode_selected_ ? "PRESS SPACE OR ENTER TO START CUP"
+        const char* cta = cup_mode_selected_ ? "SPACE/ENTER: START 4-RACE CUP (R1/4)"
                                              : "PRESS SPACE OR ENTER TO RACE";
         draw_centered_text(renderer(), 160.0F, 198.0F, cta, kGold, 1);
     }
@@ -1668,8 +1716,18 @@ private:
         std::snprintf(wbuf, sizeof(wbuf), "WEATHER: %s", wp.name);
         draw_centered_text(renderer(), 160.0F, 112.0F, wbuf, wp.badge_color, 1);
         draw_centered_text(renderer(), 160.0F, 126.0F, "P / ENTER: RESUME", kTextWhite, 1);
-        draw_centered_text(renderer(), 160.0F, 138.0F, "R: RESTART   C: CUP MENU", kTextMuted, 1);
-        draw_centered_text(renderer(), 160.0F, 148.0F, "1-4: CUP TRACKS", kTextMuted, 1);
+        draw_centered_text(renderer(), 160.0F, 138.0F,
+                           cup_state_.active ? "R: RETRY RACE  C: EXIT CUP"
+                                             : "R: RESTART   C: CUP MENU",
+                           kTextMuted, 1);
+        if (cup_state_.active) {
+            char cbuf[32]{};
+            std::snprintf(cbuf, sizeof(cbuf), "CUP RACE %u/%u", cup_state_.race_index + 1U,
+                          f1_racer::kTracksPerCup);
+            draw_centered_text(renderer(), 160.0F, 148.0F, cbuf, cup_info.accent_color, 1);
+        } else {
+            draw_centered_text(renderer(), 160.0F, 148.0F, "1-4: CUP TRACKS", kTextMuted, 1);
+        }
     }
 
     void render_net_telemetry(const f1_racer::RaceStateComponent& state) {
@@ -2049,6 +2107,11 @@ private:
     wope::TextureHandle ui_canvas_{};
     wope::TextureHandle screen_canvas_{};
     wope::TextureHandle track_tex_{};
+    bool track_tex_dirty_{false};
+    wope::f32 track_tex_debounce_{0.0F};
+    bool has_track_tex_key_{false};
+    f1_racer::CircuitId track_tex_circuit_{f1_racer::CircuitId::Monza};
+    f1_racer::WeatherType track_tex_weather_{f1_racer::WeatherType::Sunshine};
     wope::TextureHandle car_sheet_tex_{};
     wope::TextureHandle cloud_shadow_tex_{};
 

@@ -2028,6 +2028,33 @@ int test_cups_and_islands_bridges() {
         return 172;
     }
 
+    // 4) Verify perched ground birds on Islands never re-perch over water or bridges.
+    {
+        wope::ecs::World bird_world{};
+        auto& breg = bird_world.registry();
+        const auto bstate_e = bird_world.create_entity();
+        auto& bstate = breg.emplace<f1_racer::RaceStateComponent>(bstate_e);
+        bstate.weather = f1_racer::WeatherType::Sunshine;
+        f1_racer::CarVisualSyncSystem vis{bstate_e, entt::null};
+        vis.set_track(&islands);
+        vis.update(breg, 1.0F / 60.0F);
+        for (auto& bird : bstate.birds) {
+            if (!bird.crossing) {
+                bird.state = f1_racer::BirdState::Flying;
+                bird.pos = {-80.0F, -80.0F};
+                bird.vel = {-40.0F, -40.0F};
+            }
+        }
+        vis.update(breg, 1.0F / 60.0F);
+        for (const auto& bird : bstate.birds) {
+            if (bird.state == f1_racer::BirdState::Perched) {
+                if (islands.land_signed_distance(bird.pos) > -2.0F) {
+                    return 173;
+                }
+            }
+        }
+    }
+
     return 0;
 }
 
