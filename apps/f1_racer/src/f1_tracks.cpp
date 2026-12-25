@@ -56,20 +56,74 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
 void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_pts) {
     wope::ClosedSpline2D spline = wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples);
     const auto& initial = spline.samples();
+    const wope::usize n = initial.size();
+    const wope::f32 total_len = spline.total_length();
+    const wope::f32 ds = (n > 0U) ? (total_len / static_cast<wope::f32>(n)) : 10.0F;
+    const wope::usize grid_lookback =
+        std::max<wope::usize>(1U, static_cast<wope::usize>(std::ceil(115.0F / std::max(1.0F, ds))));
 
-    // Align index 0 onto the middle of the top straight heading East.
+    auto runway_score = [&](wope::usize idx, wope::f32 max_allowed_curv, bool& valid_out) -> wope::f32 {
+        valid_out = true;
+        wope::f32 max_curv = 0.0F;
+        wope::f32 curv_sum = 0.0F;
+        for (wope::usize step = 0U; step <= grid_lookback; ++step) {
+            const wope::usize k = (idx + n - step) % n;
+            const auto& s = initial[k];
+            const wope::f32 ac = std::abs(s.curvature);
+            max_curv = std::max(max_curv, ac);
+            curv_sum += ac;
+            if (track.palette.theme == TrackTheme::Islands && !track.land_zones.empty() &&
+                track.land_signed_distance(s.pos) > -4.0F) {
+                valid_out = false;
+                return std::numeric_limits<wope::f32>::max();
+            }
+        }
+        if (max_curv > max_allowed_curv) {
+            valid_out = false;
+            return std::numeric_limits<wope::f32>::max();
+        }
+        return curv_sum * 3500.0F + max_curv * 14000.0F;
+    };
+
+    // Pass 1: Prefer a clean top straight heading East (preserves Classic Cup start positions).
     wope::usize best_idx = 0U;
     wope::f32 best_score = std::numeric_limits<wope::f32>::max();
-    for (wope::usize i = 0U; i < initial.size(); ++i) {
+    for (wope::usize i = 0U; i < n; ++i) {
         const auto& smp = initial[i];
         if (smp.tangent.x < 0.90F || smp.pos.y > 240.0F) {
             continue;
         }
+        bool ok = false;
+        const wope::f32 rscore = runway_score(i, 0.0048F, ok);
+        if (!ok) {
+            continue;
+        }
         const wope::f32 score = std::abs(smp.pos.x - 530.0F) + std::abs(smp.curvature) * 18000.0F +
-                                (1.0F - smp.tangent.x) * 4000.0F;
+                                (1.0F - smp.tangent.x) * 4000.0F + rscore * 0.25F;
         if (score < best_score) {
             best_score = score;
             best_idx = i;
+        }
+    }
+
+    // Pass 2: Fallback for tracks whose main straight sits at the bottom/middle (East or West).
+    if (best_score == std::numeric_limits<wope::f32>::max()) {
+        for (wope::usize i = 0U; i < n; ++i) {
+            const auto& smp = initial[i];
+            if (std::abs(smp.tangent.x) < 0.90F) {
+                continue;
+            }
+            bool ok = false;
+            const wope::f32 rscore = runway_score(i, 0.0085F, ok);
+            if (!ok) {
+                continue;
+            }
+            const wope::f32 score = std::abs(smp.pos.x - 512.0F) +
+                                    (1.0F - std::abs(smp.tangent.x)) * 4000.0F + rscore;
+            if (score < best_score) {
+                best_score = score;
+                best_idx = i;
+            }
         }
     }
 
@@ -362,7 +416,7 @@ void build_track_props(TrackData& track) {
         }
     } else if (theme == TrackTheme::Beach) {
         // Colorful striped beach umbrellas, beach huts, and surfboards.
-        for (wope::u32 i = 0U; i < 60U; ++i) {
+        for (wope::u32 i = 0U; i < 110U; ++i) {
             const wope::f32 px = 36.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 72.0F);
             const wope::f32 py = 36.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 72.0F);
             const bool is_hut = (i % 6U == 0U);
@@ -394,9 +448,9 @@ void build_track_props(TrackData& track) {
         }
     } else if (theme == TrackTheme::Islands) {
         // Central lagoon scenic islet lighthouse + tiki huts on the 4 islands!
-        if (is_clear({512.0F, 375.0F}, 16.0F, true)) {
+        if (is_clear({505.0F, 390.0F}, 16.0F, true)) {
             track.props.push_back(TrackProp{
-                .pos = {512.0F, 375.0F},
+                .pos = {505.0F, 390.0F},
                 .size = {20.0F, 20.0F},
                 .kind = kPropScenic,
                 .variant = 0U,
@@ -463,12 +517,13 @@ void build_track_props(TrackData& track) {
             }
         }
     } else if (theme == TrackTheme::Galaxy) {
-        // Guaranteed showcase ringed planets in the central cosmic void + scattered planets & asteroids!
-        const std::array<std::pair<wope::Vec2, wope::u8>, 4> showcase_planets = {{
-            {{390.0F, 340.0F}, 0U},
-            {{555.0F, 435.0F}, 2U},
-            {{520.0F, 265.0F}, 1U},
-            {{345.0F, 480.0F}, 4U},
+        // Guaranteed showcase ringed planets in the open NE void, SE orbital bowl, & inner clearing!
+        const std::array<std::pair<wope::Vec2, wope::u8>, 5> showcase_planets = {{
+            {{860.0F, 125.0F}, 0U},
+            {{720.0F, 485.0F}, 2U},
+            {{740.0F, 90.0F}, 1U},
+            {{435.0F, 535.0F}, 4U},
+            {{285.0F, 265.0F}, 3U},
         }};
         for (const auto& [ppos, pvar] : showcase_planets) {
             const wope::f32 sz = (pvar % 2U == 0U) ? 38.0F : 28.0F;
@@ -1014,15 +1069,17 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Beach,
             };
-            // Large sandy peninsula surrounded by turquoise ocean bays along the outer coastline.
+            // Sweeping C-crescent sandy peninsula curving around a wide open turquoise bay in the SE.
             track.land_zones = {
-                {{512.0F, 375.0F}, 470.0F, 338.0F, 0.8F},
+                {{520.0F, 210.0F}, 435.0F, 155.0F, 0.5F},  // Northern sandspit cape
+                {{270.0F, 420.0F}, 220.0F, 290.0F, 1.9F},  // Western sandy beach spine
+                {{360.0F, 595.0F}, 255.0F, 125.0F, 3.4F},  // Southern headland cape
             };
             control_points = {
-                {265.0F, 132.0F}, {525.0F, 132.0F}, {765.0F, 132.0F}, {885.0F, 195.0F},
-                {875.0F, 345.0F}, {760.0F, 415.0F}, {865.0F, 535.0F}, {805.0F, 648.0F},
-                {615.0F, 660.0F}, {430.0F, 625.0F}, {255.0F, 655.0F}, {145.0F, 560.0F},
-                {165.0F, 420.0F}, {245.0F, 325.0F}, {145.0F, 225.0F},
+                {220.0F, 132.0F}, {445.0F, 132.0F}, {680.0F, 128.0F}, {865.0F, 145.0F},
+                {900.0F, 245.0F}, {755.0F, 295.0F}, {565.0F, 320.0F}, {420.0F, 415.0F},
+                {415.0F, 535.0F}, {535.0F, 625.0F}, {415.0F, 670.0F}, {215.0F, 652.0F},
+                {128.0F, 545.0F}, {132.0F, 360.0F}, {138.0F, 210.0F},
             };
             break;
 
@@ -1055,12 +1112,12 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Village,
             };
+            // Asymmetric L-boot countryside circuit with a westbound bottom straight and open NE farmland.
             control_points = {
-                {280.0F, 130.0F}, {520.0F, 130.0F}, {745.0F, 132.0F}, {880.0F, 190.0F},
-                {888.0F, 315.0F}, {770.0F, 365.0F}, {665.0F, 335.0F}, {650.0F, 455.0F},
-                {800.0F, 520.0F}, {855.0F, 635.0F}, {670.0F, 662.0F}, {480.0F, 622.0F},
-                {320.0F, 656.0F}, {155.0F, 595.0F}, {140.0F, 445.0F}, {240.0F, 345.0F},
-                {150.0F, 225.0F},
+                {765.0F, 646.0F}, {520.0F, 646.0F}, {265.0F, 646.0F}, {135.0F, 570.0F},
+                {128.0F, 390.0F}, {132.0F, 210.0F}, {215.0F, 122.0F}, {380.0F, 135.0F},
+                {445.0F, 245.0F}, {365.0F, 355.0F}, {485.0F, 425.0F}, {680.0F, 395.0F},
+                {860.0F, 435.0F}, {895.0F, 555.0F},
             };
             break;
 
@@ -1093,15 +1150,16 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Desert,
             };
-            // Shimmering turquoise desert oasis tucked beside the central canyon hairpin.
+            // Shimmering desert oases inside the pyramid triangle and outer SE dunes.
             track.feature_zones = {
-                {{495.0F, 285.0F}, 72.0F, 46.0F, 1.1F},
+                {{512.0F, 315.0F}, 76.0F, 48.0F, 1.1F},
+                {{840.0F, 585.0F}, 64.0F, 44.0F, 2.8F},
             };
+            // Crisp inverted triangle / pyramid desert speedway meeting at a southern oasis hairpin.
             control_points = {
-                {250.0F, 134.0F}, {520.0F, 134.0F}, {790.0F, 134.0F}, {900.0F, 215.0F},
-                {880.0F, 390.0F}, {865.0F, 585.0F}, {720.0F, 662.0F}, {585.0F, 545.0F},
-                {495.0F, 405.0F}, {405.0F, 545.0F}, {275.0F, 658.0F}, {135.0F, 575.0F},
-                {130.0F, 385.0F}, {145.0F, 215.0F},
+                {215.0F, 132.0F}, {515.0F, 132.0F}, {805.0F, 132.0F}, {898.0F, 205.0F},
+                {805.0F, 330.0F}, {665.0F, 430.0F}, {610.0F, 565.0F}, {512.0F, 660.0F},
+                {395.0F, 575.0F}, {350.0F, 435.0F}, {205.0F, 365.0F}, {128.0F, 240.0F},
             };
             break;
 
@@ -1134,22 +1192,22 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Islands,
             };
-            // Four distinct islands separated by open ocean bridge channels.
+            // Four asymmetric diagonal islands separated by long open-ocean bridge crossings.
             track.land_zones = {
-                {{512.0F, 138.0F}, 244.0F, 82.0F, 0.2F},   // North Start Island
-                {{845.0F, 395.0F}, 126.0F, 132.0F, 1.7F},  // East Atoll Island
-                {{512.0F, 622.0F}, 224.0F, 92.0F, 3.1F},   // South Lagoon Island
-                {{178.0F, 395.0F}, 126.0F, 132.0F, 4.6F},  // West Lighthouse Island
+                {{310.0F, 148.0F}, 205.0F, 82.0F, 0.3F},   // NW Start Island
+                {{825.0F, 245.0F}, 135.0F, 128.0F, 1.7F},  // NE Cliff Atoll
+                {{725.0F, 595.0F}, 178.0F, 92.0F, 3.1F},   // SE Coral Reef
+                {{205.0F, 535.0F}, 145.0F, 138.0F, 4.6F},  // SW Cove Island
             };
-            // Tiny central coral islet in the middle of the lagoon for the lighthouse.
+            // Central coral islet in the open heart of the lagoon for the lighthouse.
             track.feature_zones = {
-                {{512.0F, 375.0F}, 46.0F, 34.0F, 2.5F},
+                {{505.0F, 390.0F}, 48.0F, 36.0F, 2.5F},
             };
             control_points = {
-                {300.0F, 134.0F}, {525.0F, 134.0F}, {715.0F, 134.0F}, {855.0F, 225.0F},
-                {892.0F, 335.0F}, {785.0F, 405.0F}, {885.0F, 505.0F}, {755.0F, 618.0F},
-                {645.0F, 654.0F}, {512.0F, 575.0F}, {380.0F, 654.0F}, {245.0F, 595.0F},
-                {138.0F, 485.0F}, {235.0F, 395.0F}, {142.0F, 290.0F}, {195.0F, 195.0F},
+                {185.0F, 136.0F}, {345.0F, 136.0F}, {485.0F, 136.0F}, {680.0F, 145.0F},
+                {860.0F, 175.0F}, {895.0F, 285.0F}, {780.0F, 345.0F}, {845.0F, 495.0F},
+                {825.0F, 635.0F}, {660.0F, 645.0F}, {515.0F, 565.0F}, {345.0F, 645.0F},
+                {155.0F, 610.0F}, {132.0F, 470.0F}, {245.0F, 405.0F}, {140.0F, 255.0F},
             };
             break;
 
@@ -1160,10 +1218,10 @@ TrackData build_track(CircuitId id) {
             track.name = "ALPINE MOUNTAINS";
             track.short_name = "ALPINE";
             track.subtitle = "HIGH GRANITE SWITCHBACKS AND PEAKS";
-            track.road_half_width = 30.0F;
+            track.road_half_width = 32.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 8.0F;
-            track.corridor_half_width = 45.0F;
+            track.corridor_half_width = 48.0F;
             track.palette = TrackPalette{
                 .turf_a = {104U, 110U, 118U, 255U},
                 .turf_b = {86U, 92U, 102U, 255U},
@@ -1185,12 +1243,13 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Mountains,
             };
+            // Dramatic 4-tier E-switchback alpine pass with a sweeping west gorge climb.
             control_points = {
-                {260.0F, 130.0F}, {520.0F, 130.0F}, {760.0F, 130.0F}, {890.0F, 185.0F},
-                {845.0F, 290.0F}, {675.0F, 295.0F}, {670.0F, 415.0F}, {865.0F, 455.0F},
-                {875.0F, 605.0F}, {710.0F, 660.0F}, {520.0F, 645.0F}, {360.0F, 560.0F},
-                {210.0F, 648.0F}, {130.0F, 535.0F}, {255.0F, 445.0F}, {140.0F, 325.0F},
-                {150.0F, 195.0F},
+                {215.0F, 122.0F}, {515.0F, 122.0F}, {810.0F, 128.0F}, {900.0F, 198.0F},
+                {825.0F, 286.0F}, {605.0F, 286.0F}, {395.0F, 294.0F}, {315.0F, 385.0F},
+                {405.0F, 472.0F}, {625.0F, 468.0F}, {840.0F, 478.0F}, {900.0F, 570.0F},
+                {805.0F, 658.0F}, {525.0F, 660.0F}, {235.0F, 656.0F}, {126.0F, 575.0F},
+                {126.0F, 385.0F}, {132.0F, 200.0F},
             };
             break;
 
@@ -1223,17 +1282,18 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Volcano,
             };
-            // Glowing central magma caldera lake and twin volcanic lava pools.
+            // Huge central magma caldera lake + blazing NE and SE outer lava pools.
             track.feature_zones = {
-                {{520.0F, 365.0F}, 168.0F, 108.0F, 0.9F},
-                {{72.0F, 68.0F}, 85.0F, 62.0F, 2.2F},
-                {{956.0F, 696.0F}, 92.0F, 68.0F, 4.1F},
+                {{435.0F, 395.0F}, 168.0F, 128.0F, 0.9F},
+                {{890.0F, 115.0F}, 105.0F, 76.0F, 2.2F},
+                {{915.0F, 675.0F}, 110.0F, 78.0F, 4.1F},
             };
+            // Asymmetric volcanic teardrop / comet rim pointing east toward a glowing vent hairpin.
             control_points = {
-                {275.0F, 132.0F}, {525.0F, 132.0F}, {770.0F, 135.0F}, {890.0F, 215.0F},
-                {845.0F, 345.0F}, {895.0F, 495.0F}, {815.0F, 635.0F}, {640.0F, 660.0F},
-                {510.0F, 584.0F}, {380.0F, 660.0F}, {195.0F, 630.0F}, {130.0F, 485.0F},
-                {215.0F, 370.0F}, {135.0F, 240.0F},
+                {215.0F, 134.0F}, {440.0F, 134.0F}, {640.0F, 185.0F}, {805.0F, 275.0F},
+                {902.0F, 390.0F}, {845.0F, 505.0F}, {700.0F, 520.0F}, {620.0F, 642.0F},
+                {430.0F, 662.0F}, {220.0F, 635.0F}, {132.0F, 505.0F}, {128.0F, 335.0F},
+                {145.0F, 195.0F},
             };
             break;
 
@@ -1266,11 +1326,12 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Clouds,
             };
+            // Giant Omega / rainbow cloud arch framing a deep central sky-canyon.
             control_points = {
-                {265.0F, 132.0F}, {525.0F, 132.0F}, {775.0F, 136.0F}, {895.0F, 225.0F},
-                {865.0F, 375.0F}, {725.0F, 435.0F}, {845.0F, 555.0F}, {760.0F, 660.0F},
-                {550.0F, 650.0F}, {385.0F, 550.0F}, {245.0F, 650.0F}, {135.0F, 555.0F},
-                {150.0F, 395.0F}, {250.0F, 290.0F}, {155.0F, 200.0F},
+                {325.0F, 126.0F}, {512.0F, 126.0F}, {700.0F, 126.0F}, {855.0F, 200.0F},
+                {896.0F, 385.0F}, {875.0F, 585.0F}, {740.0F, 662.0F}, {625.0F, 570.0F},
+                {640.0F, 415.0F}, {512.0F, 325.0F}, {384.0F, 415.0F}, {398.0F, 570.0F},
+                {285.0F, 662.0F}, {148.0F, 585.0F}, {128.0F, 385.0F}, {170.0F, 200.0F},
             };
             break;
 
@@ -1303,11 +1364,13 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Galaxy,
             };
+            // Diagonal hyper-straight slicing into a deep inner planet-field hook & twin orbital loops.
             control_points = {
-                {255.0F, 130.0F}, {525.0F, 130.0F}, {785.0F, 130.0F}, {895.0F, 200.0F},
-                {875.0F, 320.0F}, {720.0F, 355.0F}, {870.0F, 455.0F}, {865.0F, 615.0F},
-                {680.0F, 662.0F}, {485.0F, 635.0F}, {290.0F, 658.0F}, {140.0F, 565.0F},
-                {135.0F, 410.0F}, {245.0F, 320.0F}, {140.0F, 215.0F},
+                {195.0F, 126.0F}, {380.0F, 126.0F}, {550.0F, 126.0F}, {715.0F, 205.0F},
+                {868.0F, 320.0F}, {900.0F, 470.0F}, {845.0F, 622.0F}, {670.0F, 660.0F},
+                {555.0F, 555.0F}, {545.0F, 405.0F}, {425.0F, 330.0F}, {330.0F, 465.0F},
+                {330.0F, 625.0F}, {178.0F, 650.0F}, {128.0F, 525.0F}, {128.0F, 340.0F},
+                {135.0F, 195.0F},
             };
             break;
 
