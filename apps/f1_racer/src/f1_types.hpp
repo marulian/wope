@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <string>
 
+#include "wope/core/rng.hpp"
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
@@ -449,10 +450,7 @@ struct WeatherParams {
 }
 
 [[nodiscard]] constexpr WeatherType decode_match_weather(wope::u64 match_seed) noexcept {
-    wope::u64 z = (match_seed >> 8U) + 0x9E3779B97F4A7C15ULL;
-    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
-    z = z ^ (z >> 31U);
+    const wope::u64 z = wope::mix_seed_u64(match_seed >> 8U);
     return static_cast<WeatherType>(z % static_cast<wope::u64>(WeatherType::Count));
 }
 

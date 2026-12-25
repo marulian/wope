@@ -5,63 +5,21 @@
 #include <cmath>
 #include <utility>
 
+#include "wope/core/rng.hpp"
+#include "wope/renderer/pixel_buffer.hpp"
 #include "wope/renderer/render_types.hpp"
+#include "wope/renderer/weather_fx.hpp"
 
 namespace f1_racer {
 
 namespace {
 
-[[nodiscard]] inline wope::u32 hash_xy(wope::u32 x, wope::u32 y) noexcept {
-    wope::u32 h = x * 374761393U + y * 668265263U;
-    h = (h ^ (h >> 13U)) * 1274126177U;
-    return h ^ (h >> 16U);
-}
-
-inline void set_px(std::vector<wope::u8>& buf, wope::u32 w, wope::u32 h, wope::i32 x, wope::i32 y,
-                   wope::Color c) noexcept {
-    if (x < 0 || y < 0 || x >= static_cast<wope::i32>(w) || y >= static_cast<wope::i32>(h)) {
-        return;
-    }
-    const wope::usize idx =
-        (static_cast<wope::usize>(y) * static_cast<wope::usize>(w) + static_cast<wope::usize>(x)) *
-        4U;
-    buf[idx + 0U] = c.r;
-    buf[idx + 1U] = c.g;
-    buf[idx + 2U] = c.b;
-    buf[idx + 3U] = c.a;
-}
-
-inline void fill_rect(std::vector<wope::u8>& buf, wope::u32 w, wope::u32 h, wope::i32 x0,
-                      wope::i32 y0, wope::i32 rw, wope::i32 rh, wope::Color c) noexcept {
-    for (wope::i32 y = y0; y < y0 + rh; ++y) {
-        for (wope::i32 x = x0; x < x0 + rw; ++x) {
-            set_px(buf, w, h, x, y, c);
-        }
-    }
-}
-
-void stamp_line_segment(std::vector<wope::u8>& buf, wope::Vec2 a, wope::Vec2 b,
+void stamp_line_segment(wope::PixelBuffer& buf, wope::Vec2 a, wope::Vec2 b,
                         wope::Color c, wope::i32 thickness = 1) noexcept {
-    const wope::Vec2 ap = a * kWorldArtScaleF;
-    const wope::Vec2 bp = b * kWorldArtScaleF;
-    const wope::f32 len = wope::distance(ap, bp);
-    const wope::i32 steps = std::max(1, static_cast<wope::i32>(std::ceil(len)));
-    const wope::i32 half_lo = -(thickness / 2);
-    const wope::i32 half_hi = half_lo + thickness - 1;
-    for (wope::i32 i = 0; i <= steps; ++i) {
-        const wope::f32 t = static_cast<wope::f32>(i) / static_cast<wope::f32>(steps);
-        const wope::Vec2 p = wope::lerp(ap, bp, t);
-        const wope::i32 px = static_cast<wope::i32>(std::lround(p.x));
-        const wope::i32 py = static_cast<wope::i32>(std::lround(p.y));
-        for (wope::i32 dy = half_lo; dy <= half_hi; ++dy) {
-            for (wope::i32 dx = half_lo; dx <= half_hi; ++dx) {
-                set_px(buf, kTrackTexWidth, kTrackTexHeight, px + dx, py + dy, c);
-            }
-        }
-    }
+    buf.draw_line(a * kWorldArtScaleF, b * kWorldArtScaleF, c, thickness);
 }
 
-void draw_start_line_and_sectors(std::vector<wope::u8>& buf, const TrackData& track) noexcept {
+void draw_start_line_and_sectors(wope::PixelBuffer& buf, const TrackData& track) noexcept {
     if (track.samples.empty()) {
         return;
     }
@@ -86,9 +44,9 @@ void draw_start_line_and_sectors(std::vector<wope::u8>& buf, const TrackData& tr
                 (s0.pos + s0.tangent * along_w + s0.normal * lat_w) * kWorldArtScaleF;
             const wope::i32 gx = (along + band_half) / 4;
             const wope::i32 gy = (lat + half_w) / 4;
-            set_px(buf, kTrackTexWidth, kTrackTexHeight, static_cast<wope::i32>(std::lround(p.x)),
-                   static_cast<wope::i32>(std::lround(p.y)),
-                   ((gx + gy) & 1) == 0 ? white : black);
+            buf.set_pixel(static_cast<wope::i32>(std::lround(p.x)),
+                          static_cast<wope::i32>(std::lround(p.y)),
+                          ((gx + gy) & 1) == 0 ? white : black);
         }
     }
 
@@ -107,8 +65,8 @@ void draw_start_line_and_sectors(std::vector<wope::u8>& buf, const TrackData& tr
             const wope::Vec2 p = (ss.pos + ss.normal * lat_w) * kWorldArtScaleF;
             const wope::i32 px = static_cast<wope::i32>(std::lround(p.x));
             const wope::i32 py = static_cast<wope::i32>(std::lround(p.y));
-            set_px(buf, kTrackTexWidth, kTrackTexHeight, px, py, sec_col);
-            set_px(buf, kTrackTexWidth, kTrackTexHeight, px, py + 1, sec_col);
+            buf.set_pixel(px, py, sec_col);
+            buf.set_pixel(px, py + 1, sec_col);
         }
     }
 
@@ -184,7 +142,7 @@ wope::Color tint_pixel_for_weather(wope::Color c, WeatherType weather, SurfaceTy
                 22 * static_cast<wope::i32>(kWorldArtScale * kWorldArtScale);
             const wope::u32 px = x / kPuddleCell;
             const wope::u32 py = y / kPuddleCell;
-            const wope::u32 ph = hash_xy(px + 131U, py + 977U);
+            const wope::u32 ph = wope::hash_2d(px + 131U, py + 977U);
             const wope::i32 lx = static_cast<wope::i32>(x % kPuddleCell) - kPuddleHalf;
             const wope::i32 ly = static_cast<wope::i32>(y % kPuddleCell) - kPuddleHalf;
             const bool in_puddle = ((ph & 15U) == 0U) && (lx * lx + ly * ly <= kPuddleR2);
@@ -213,7 +171,7 @@ wope::Color tint_pixel_for_weather(wope::Color c, WeatherType weather, SurfaceTy
     return {clamp_u8(r), clamp_u8(g), clamp_u8(b), 255U};
 }
 
-void draw_props(std::vector<wope::u8>& buf, const TrackData& track, WeatherType weather) noexcept {
+void draw_props(wope::PixelBuffer& buf, const TrackData& track, WeatherType weather) noexcept {
     constexpr wope::i32 kS = static_cast<wope::i32>(kWorldArtScale);
     const TrackTheme theme = track.palette.theme;
     auto tint = [&](wope::Color c) noexcept {
@@ -222,19 +180,13 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track, WeatherType 
     };
     auto prop_rect = [&](wope::i32 x0, wope::i32 y0, wope::i32 rw, wope::i32 rh,
                          wope::Color c) noexcept {
-        fill_rect(buf, kTrackTexWidth, kTrackTexHeight, x0, y0, rw, rh, tint(c));
+        buf.fill_rect(x0, y0, rw, rh, tint(c));
     };
     auto prop_px = [&](wope::i32 x, wope::i32 y, wope::Color c) noexcept {
-        set_px(buf, kTrackTexWidth, kTrackTexHeight, x, y, tint(c));
+        buf.set_pixel(x, y, tint(c));
     };
     auto fill_disk = [&](wope::i32 cx, wope::i32 cy, wope::i32 r, wope::Color c) noexcept {
-        for (wope::i32 dy = -r; dy <= r; ++dy) {
-            for (wope::i32 dx = -r; dx <= r; ++dx) {
-                if (dx * dx + dy * dy <= r * r) {
-                    prop_px(cx + dx, cy + dy, c);
-                }
-            }
-        }
+        buf.fill_circle(cx, cy, r, tint(c));
     };
 
     for (const auto& prop : track.props) {
@@ -295,7 +247,7 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track, WeatherType 
             }};
             for (wope::i32 y = cy - hh + 3 * kS; y < cy + hh - 3 * kS; y += 3) {
                 for (wope::i32 x = cx - hw + 3 * kS; x < cx + hw - 3 * kS; x += 3) {
-                    const wope::u32 h = hash_xy(static_cast<wope::u32>(std::max(0, x)),
+                    const wope::u32 h = wope::hash_2d(static_cast<wope::u32>(std::max(0, x)),
                                                 static_cast<wope::u32>(std::max(0, y)));
                     if ((h & 3U) != 0U) {
                         prop_rect(x, y, 2, 2, crowd[h % crowd.size()]);
@@ -669,7 +621,7 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track, WeatherType 
                         if (d2 > r * r) {
                             continue;
                         }
-                        const wope::u32 h = hash_xy(static_cast<wope::u32>(std::max(0, cx + dx)),
+                        const wope::u32 h = wope::hash_2d(static_cast<wope::u32>(std::max(0, cx + dx)),
                                                     static_cast<wope::u32>(std::max(0, cy + dy)));
                         wope::Color col{};
                         if (snow_pine) {
@@ -713,7 +665,7 @@ void draw_props(std::vector<wope::u8>& buf, const TrackData& track, WeatherType 
     }
 }
 
-void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 row,
+void draw_f1_car_frame(wope::PixelBuffer& sheet, wope::u32 col, wope::u32 row,
                        const DriverProfile& driver, wope::u32 tire_phase) noexcept {
     const wope::f32 angle =
         (static_cast<wope::f32>(col) / static_cast<wope::f32>(kCarAngleCount)) * kTwoPi;
@@ -813,8 +765,8 @@ void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 ro
                 static_cast<wope::usize>(py) * static_cast<wope::usize>(kCarSpriteSize) +
                 static_cast<wope::usize>(px);
             if (solid[idx]) {
-                set_px(sheet, kCarSheetWidth, kCarSheetHeight, base_x + static_cast<wope::i32>(px),
-                       base_y + static_cast<wope::i32>(py), cell[idx]);
+                sheet.set_pixel(base_x + static_cast<wope::i32>(px),
+                                base_y + static_cast<wope::i32>(py), cell[idx]);
                 continue;
             }
             bool adj = false;
@@ -834,8 +786,8 @@ void draw_f1_car_frame(std::vector<wope::u8>& sheet, wope::u32 col, wope::u32 ro
                 }
             }
             if (adj) {
-                set_px(sheet, kCarSheetWidth, kCarSheetHeight, base_x + static_cast<wope::i32>(px),
-                       base_y + static_cast<wope::i32>(py), outline);
+                sheet.set_pixel(base_x + static_cast<wope::i32>(px),
+                                base_y + static_cast<wope::i32>(py), outline);
             }
         }
     }
@@ -944,9 +896,7 @@ wope::Color weather_clear_color(const TrackPalette& palette, WeatherType weather
 }
 
 std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherType weather) {
-    std::vector<wope::u8> buf(static_cast<wope::usize>(kTrackTexWidth) *
-                                  static_cast<wope::usize>(kTrackTexHeight) * 4U,
-                              0U);
+    wope::PixelBuffer buf(kTrackTexWidth, kTrackTexHeight);
     const auto& pal = track.palette;
     const TrackTheme theme = pal.theme;
     constexpr wope::u32 kTexPerGrid = kGridCellSize * kWorldArtScale;
@@ -962,7 +912,7 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
             const TrackCell& cell = track.grid[row_off + static_cast<wope::usize>(gx)];
             const RefinedTrackSample sample = refine_track_surface(track, cell, {wx, wy});
             const wope::f32 abs_off = std::abs(sample.signed_off);
-            const wope::u32 h = hash_xy(x, y);
+            const wope::u32 h = wope::hash_2d(x, y);
 
             wope::Color col = pal.turf_a;
             bool is_limit_line = false;
@@ -1412,22 +1362,18 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
 
             col = tint_pixel_for_weather(col, weather, sample.surface, pal.is_ice_track, x, y, h,
                                          !is_limit_line, theme);
-            set_px(buf, kTrackTexWidth, kTrackTexHeight, static_cast<wope::i32>(x),
-                   static_cast<wope::i32>(y), col);
+            buf.set_pixel(static_cast<wope::i32>(x), static_cast<wope::i32>(y), col);
         }
     }
 
     draw_start_line_and_sectors(buf, track);
     draw_props(buf, track, weather);
 
-    return wope::sanitize_texture_alpha_rgba(kTrackTexWidth, kTrackTexHeight, buf.data(),
-                                             wope::TextureAlphaMode::Opaque);
+    return buf.take_sanitized(wope::TextureAlphaMode::Opaque);
 }
 
 std::vector<wope::u8> build_car_sheet_rgba() {
-    std::vector<wope::u8> sheet(static_cast<wope::usize>(kCarSheetWidth) *
-                                    static_cast<wope::usize>(kCarSheetHeight) * 4U,
-                                0U);
+    wope::PixelBuffer sheet(kCarSheetWidth, kCarSheetHeight);
     const auto& roster = get_driver_roster();
     for (wope::u32 car = 0U; car < kCarCount; ++car) {
         for (wope::u32 frame = 0U; frame < kCarTireAnimFrames; ++frame) {
@@ -1437,54 +1383,12 @@ std::vector<wope::u8> build_car_sheet_rgba() {
             }
         }
     }
-    return wope::sanitize_texture_alpha_rgba(kCarSheetWidth, kCarSheetHeight, sheet.data(),
-                                             wope::TextureAlphaMode::Cutout);
+    return sheet.take_sanitized(wope::TextureAlphaMode::Cutout);
 }
 
 std::vector<wope::u8> build_cloud_shadow_rgba() {
-    std::vector<wope::u8> buf(static_cast<wope::usize>(kCloudShadowWidth) *
-                                  static_cast<wope::usize>(kCloudShadowHeight) * 4U,
-                              0U);
-    struct Lobe {
-        wope::f32 cx;
-        wope::f32 cy;
-        wope::f32 rx;
-        wope::f32 ry;
-    };
-    constexpr std::array<Lobe, 5> kLobes = {{
-        {32.0F, 40.0F, 28.0F, 18.0F},
-        {54.0F, 28.0F, 32.0F, 22.0F},
-        {82.0F, 32.0F, 30.0F, 21.0F},
-        {98.0F, 44.0F, 24.0F, 16.0F},
-        {64.0F, 44.0F, 36.0F, 19.0F},
-    }};
-    constexpr wope::Color kShadowCol{18U, 24U, 34U, 255U};
-
-    for (wope::u32 y = 0U; y < kCloudShadowHeight; ++y) {
-        const wope::f32 fy = (static_cast<wope::f32>(y) + 0.5F) / kWorldArtScaleF;
-        for (wope::u32 x = 0U; x < kCloudShadowWidth; ++x) {
-            const wope::f32 fx = (static_cast<wope::f32>(x) + 0.5F) / kWorldArtScaleF;
-            wope::f32 min_norm_d2 = 9.0F;
-            for (const auto& lobe : kLobes) {
-                const wope::f32 dx = (fx - lobe.cx) / lobe.rx;
-                const wope::f32 dy = (fy - lobe.cy) / lobe.ry;
-                min_norm_d2 = std::min(min_norm_d2, dx * dx + dy * dy);
-            }
-            if (min_norm_d2 > 1.0F) {
-                continue;
-            }
-            const bool emit = (min_norm_d2 <= 0.72F)
-                                  ? (((x & 1U) == 0U) && ((y & 1U) == 0U))
-                                  : ((((x + y) & 3U) == 0U) && ((y & 1U) == 0U));
-            if (emit) {
-                set_px(buf, kCloudShadowWidth, kCloudShadowHeight, static_cast<wope::i32>(x),
-                       static_cast<wope::i32>(y), kShadowCol);
-            }
-        }
-    }
-
-    return wope::sanitize_texture_alpha_rgba(kCloudShadowWidth, kCloudShadowHeight, buf.data(),
-                                             wope::TextureAlphaMode::Cutout);
+    return wope::fx::build_cloud_shadow_rgba(kCloudShadowWidth, kCloudShadowHeight,
+                                             kWorldArtScaleF);
 }
 
 }  // namespace f1_racer

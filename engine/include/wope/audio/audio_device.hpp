@@ -33,6 +33,32 @@ struct AmbientNoiseParams {
     f32 modulation_hz{0.16F};
     f32 modulation_depth{0.15F};
     f32 droplet_rate{0.0F};
+
+    [[nodiscard]] static constexpr AmbientNoiseParams silent() noexcept {
+        return AmbientNoiseParams{.volume = 0.0F};
+    }
+
+    [[nodiscard]] static constexpr AmbientNoiseParams rain(f32 volume = 0.095F) noexcept {
+        return AmbientNoiseParams{
+            .volume = volume,
+            .lowpass_hz = 2250.0F,
+            .highpass_hz = 380.0F,
+            .modulation_hz = 0.16F,
+            .modulation_depth = 0.15F,
+            .droplet_rate = 0.45F,
+        };
+    }
+
+    [[nodiscard]] static constexpr AmbientNoiseParams overcast_wind(f32 volume = 0.040F) noexcept {
+        return AmbientNoiseParams{
+            .volume = volume,
+            .lowpass_hz = 560.0F,
+            .highpass_hz = 160.0F,
+            .modulation_hz = 0.12F,
+            .modulation_depth = 0.28F,
+            .droplet_rate = 0.0F,
+        };
+    }
 };
 
 class AudioDevice : NonCopyable {

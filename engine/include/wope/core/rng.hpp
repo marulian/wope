@@ -5,6 +5,8 @@
  * @brief Deterministic PCG32 PRNG suitable for rollback netcode and replay synchronization.
  */
 
+#include <chrono>
+
 #include "wope/core/types.hpp"
 
 namespace wope {
@@ -64,6 +66,23 @@ private:
     u32 h = x * 374761393U + y * 668265263U + seed * 1442695041U;
     h = (h ^ (h >> 13U)) * 1274126177U;
     return h ^ (h >> 16U);
+}
+
+/// SplitMix64 avalanche mixer for deriving independent deterministic sub-seeds (e.g. weather, loot).
+[[nodiscard]] constexpr u64 mix_seed_u64(u64 value) noexcept {
+    u64 z = value + 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27U)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31U);
+}
+
+/// Generates a non-deterministic runtime seed from monotonic and wall clocks with an optional salt.
+[[nodiscard]] inline u64 make_runtime_seed(u64 salt = 0ULL) noexcept {
+    const auto now_steady = static_cast<u64>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto now_sys = static_cast<u64>(
+        std::chrono::system_clock::now().time_since_epoch().count());
+    return mix_seed_u64(now_steady ^ (now_sys * 0x9E3779B97F4A7C15ULL) ^ salt);
 }
 
 }  // namespace wope

@@ -28,13 +28,14 @@ public:
 
 protected:
     void on_init() override {
-        world_canvas_ = renderer().create_render_target(
-            metal_gear::kWorldCanvasWidth, metal_gear::kWorldCanvasHeight,
-            wope::ScaleMode::PixelArt);
-        hud_canvas_ = renderer().create_render_target(
-            metal_gear::kScreenWidth, metal_gear::kHudHeight, wope::ScaleMode::PixelArt);
-        screen_canvas_ = renderer().create_render_target(
-            metal_gear::kScreenWidth, metal_gear::kScreenHeight, wope::ScaleMode::PixelArt);
+        (void)canvases_.initialize(renderer(), wope::PixelCanvasStackConfig{
+                                                   .world_width = metal_gear::kWorldCanvasWidth,
+                                                   .world_height = metal_gear::kWorldCanvasHeight,
+                                                   .hud_width = metal_gear::kScreenWidth,
+                                                   .hud_height = metal_gear::kHudHeight,
+                                                   .screen_width = metal_gear::kScreenWidth,
+                                                   .screen_height = metal_gear::kScreenHeight,
+                                               });
 
         (void)audio_.initialize();
         events().dispatcher().sink<metal_gear::SfxEvent>().connect<&MetalGearApp::on_sfx>(this);
@@ -176,25 +177,21 @@ protected:
 
         // Pass 1: Render world (base tilemap, Y-sorted sprites, foreground overhang tilemap,
         // vision cones, icons, ripples, optional collider debug boxes) onto 1:1 world canvas.
-        renderer().set_render_target(world_canvas_);
-        renderer().clear(pal.bg);
+        canvases_.begin_world(renderer(), pal.bg);
         scene_.world().run_phase(wope::ecs::SystemPhase::Render, 0.0F);
 
         // Pass 2: Render 160x16 tactical bottom HUD.
-        renderer().set_render_target(hud_canvas_);
+        canvases_.begin_hud(renderer());
         render_hud(state, pal);
 
         // Pass 3: Composite world + HUD onto 160x144 screen canvas, then draw pixel-locked UI.
-        renderer().set_render_target(screen_canvas_);
-        renderer().clear(pal.black);
-        renderer().draw_texture(
-            world_canvas_, canvas_frame.canvas_src,
+        canvases_.begin_screen(renderer(), pal.black);
+        canvases_.blit_world(
+            renderer(), canvas_frame.canvas_src,
             wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
                         static_cast<wope::f32>(metal_gear::kPlayfieldHeight)});
-        renderer().draw_texture(
-            hud_canvas_,
-            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
-                        static_cast<wope::f32>(metal_gear::kHudHeight)},
+        canvases_.blit_hud(
+            renderer(),
             wope::RectF{0.0F, static_cast<wope::f32>(metal_gear::kPlayfieldHeight),
                         static_cast<wope::f32>(metal_gear::kScreenWidth),
                         static_cast<wope::f32>(metal_gear::kHudHeight)});
@@ -227,18 +224,7 @@ protected:
         }
 
         // Pass 4: Present aspect-preserving 160:144 canvas to window.
-        renderer().set_render_target({});
-        renderer().clear(pal.black);
-        const wope::RectF dst = wope::compute_letterboxed_frame(
-            renderer().output_size(),
-            wope::Vec2{static_cast<wope::f32>(metal_gear::kScreenWidth),
-                       static_cast<wope::f32>(metal_gear::kScreenHeight)},
-            false);
-        renderer().draw_texture(
-            screen_canvas_,
-            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(metal_gear::kScreenWidth),
-                        static_cast<wope::f32>(metal_gear::kScreenHeight)},
-            dst);
+        canvases_.present_letterboxed(renderer(), pal.black, false);
     }
 
     void on_shutdown() override {
@@ -246,12 +232,7 @@ protected:
         audio_.shutdown();
         scene_.on_unload();
         release_textures();
-        renderer().destroy_texture(world_canvas_);
-        renderer().destroy_texture(hud_canvas_);
-        renderer().destroy_texture(screen_canvas_);
-        world_canvas_ = {};
-        hud_canvas_ = {};
-        screen_canvas_ = {};
+        canvases_.shutdown(renderer());
     }
 
 private:
@@ -1072,9 +1053,7 @@ private:
     metal_gear::StealthOverlayRenderSystem* overlay_system_{nullptr};
     wope::systems::ColliderDebugRenderSystem* debug_render_system_{nullptr};
 
-    wope::TextureHandle world_canvas_{};
-    wope::TextureHandle hud_canvas_{};
-    wope::TextureHandle screen_canvas_{};
+    wope::PixelCanvasStack canvases_{};
     wope::TextureHandle base_tiles_tex_{};
     wope::TextureHandle fg_tiles_tex_{};
     wope::TextureHandle snake_tex_{};

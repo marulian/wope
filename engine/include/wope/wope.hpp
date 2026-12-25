@@ -33,6 +33,7 @@
 #include "wope/ecs/world.hpp"
 
 #include "wope/math/math.hpp"
+#include "wope/math/sdf2d.hpp"
 #include "wope/math/spline2d.hpp"
 #include "wope/net/loopback_transport.hpp"
 #include "wope/net/online_controller.hpp"
@@ -50,7 +51,10 @@
 #include "wope/platform/window.hpp"
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/effects.hpp"
+#include "wope/renderer/pixel_buffer.hpp"
+#include "wope/renderer/pixel_canvas_stack.hpp"
 #include "wope/renderer/render_types.hpp"
 #include "wope/renderer/renderer.hpp"
 #include "wope/renderer/ui.hpp"
+#include "wope/renderer/weather_fx.hpp"
 #include "wope/scene/scene.hpp"

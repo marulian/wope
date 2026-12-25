@@ -6,6 +6,7 @@
 
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/transform.hpp"
+#include "wope/platform/input.hpp"
 
 namespace wope::systems {
 
@@ -19,6 +20,28 @@ namespace {
 }
 
 }  // namespace
+
+bool apply_camera_zoom_input(const Input& input, components::CameraComponent& camera,
+                             f32 default_zoom, f32 key_step, f32 wheel_step) noexcept {
+    const f32 prev_zoom = camera.zoom;
+    const f32 min_z = std::max(0.05F, camera.min_zoom);
+    const f32 max_z = std::max(min_z, camera.max_zoom);
+
+    if (input.is_key_pressed(KeyCode::Equals) || input.is_key_pressed(KeyCode::KpPlus)) {
+        camera.zoom = std::clamp(camera.zoom + key_step, min_z, max_z);
+    } else if (input.is_key_pressed(KeyCode::Minus) || input.is_key_pressed(KeyCode::KpMinus)) {
+        camera.zoom = std::clamp(camera.zoom - key_step, min_z, max_z);
+    } else if (input.is_key_pressed(KeyCode::Num0)) {
+        camera.zoom = std::clamp(default_zoom, min_z, max_z);
+    }
+
+    const f32 scroll = input.scroll_delta();
+    if (std::abs(scroll) > 0.01F) {
+        camera.zoom = std::clamp(camera.zoom + scroll * wheel_step, min_z, max_z);
+    }
+
+    return camera.zoom != prev_zoom;
+}
 
 void Camera2DSystem::update(entt::registry& registry, f32 dt) {
     shake_phase_ += dt * 47.0F;
