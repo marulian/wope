@@ -55,13 +55,13 @@ void PixelBuffer::fill_rect(i32 x, i32 y, i32 w, i32 h, Color color) noexcept {
     if (w <= 0 || h <= 0 || empty()) {
         return;
     }
-    const i32 x0 = std::max(0, x);
-    const i32 y0 = std::max(0, y);
-    const i32 x1 = std::min(static_cast<i32>(width_), x + w);
-    const i32 y1 = std::min(static_cast<i32>(height_), y + h);
-    for (i32 py = y0; py < y1; ++py) {
+    const i64 x0 = std::max<i64>(0, x);
+    const i64 y0 = std::max<i64>(0, y);
+    const i64 x1 = std::min<i64>(static_cast<i64>(width_), static_cast<i64>(x) + static_cast<i64>(w));
+    const i64 y1 = std::min<i64>(static_cast<i64>(height_), static_cast<i64>(y) + static_cast<i64>(h));
+    for (i64 py = y0; py < y1; ++py) {
         const usize row_off = static_cast<usize>(py) * static_cast<usize>(width_);
-        for (i32 px = x0; px < x1; ++px) {
+        for (i64 px = x0; px < x1; ++px) {
             const usize idx = (row_off + static_cast<usize>(px)) * 4U;
             pixels_[idx + 0U] = color.r;
             pixels_[idx + 1U] = color.g;
@@ -75,13 +75,34 @@ void PixelBuffer::stroke_rect(i32 x, i32 y, i32 w, i32 h, Color color) noexcept 
     if (w <= 0 || h <= 0 || empty()) {
         return;
     }
-    for (i32 px = x; px < x + w; ++px) {
-        set_pixel(px, y, color);
-        set_pixel(px, y + h - 1, color);
+    const i64 x_end = static_cast<i64>(x) + static_cast<i64>(w);
+    const i64 y_end = static_cast<i64>(y) + static_cast<i64>(h);
+    const i64 x0 = std::max<i64>(0, x);
+    const i64 x1 = std::min<i64>(static_cast<i64>(width_), x_end);
+    const i64 y0 = std::max<i64>(0, y);
+    const i64 y1 = std::min<i64>(static_cast<i64>(height_), y_end);
+
+    if (y >= 0 && static_cast<u32>(y) < height_) {
+        for (i64 px = x0; px < x1; ++px) {
+            set_pixel(static_cast<i32>(px), y, color);
+        }
     }
-    for (i32 py = y; py < y + h; ++py) {
-        set_pixel(x, py, color);
-        set_pixel(x + w - 1, py, color);
+    const i64 bottom_y = y_end - 1;
+    if (bottom_y >= 0 && bottom_y < static_cast<i64>(height_)) {
+        for (i64 px = x0; px < x1; ++px) {
+            set_pixel(static_cast<i32>(px), static_cast<i32>(bottom_y), color);
+        }
+    }
+    if (x >= 0 && static_cast<u32>(x) < width_) {
+        for (i64 py = y0; py < y1; ++py) {
+            set_pixel(x, static_cast<i32>(py), color);
+        }
+    }
+    const i64 right_x = x_end - 1;
+    if (right_x >= 0 && right_x < static_cast<i64>(width_)) {
+        for (i64 py = y0; py < y1; ++py) {
+            set_pixel(static_cast<i32>(right_x), static_cast<i32>(py), color);
+        }
     }
 }
 
@@ -100,10 +121,14 @@ void PixelBuffer::fill_circle(i32 cx, i32 cy, i32 radius, Color color) noexcept 
 }
 
 void PixelBuffer::draw_line(Vec2 a, Vec2 b, Color color, i32 thickness) noexcept {
-    if (empty() || thickness <= 0) {
+    if (empty() || thickness <= 0 || !std::isfinite(a.x) || !std::isfinite(a.y) ||
+        !std::isfinite(b.x) || !std::isfinite(b.y)) {
         return;
     }
     const f32 len = distance(a, b);
+    if (!std::isfinite(len)) {
+        return;
+    }
     const i32 steps = std::max(1, static_cast<i32>(std::ceil(len)));
     const i32 half_lo = -(thickness / 2);
     const i32 half_hi = half_lo + thickness - 1;

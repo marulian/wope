@@ -2252,5 +2252,54 @@ int main() {
         }
     }
 
+    // 99. Hardening edge cases: SDF NaN cell_size, PixelBuffer overflow/NaN, PixelCanvasStack guards, weather_fx bounds.
+    {
+        const std::array<wope::u8, 4> mask = {1U, 1U, 0U, 0U};
+        const auto nan_sdf = wope::SignedDistanceField2D::build_from_mask(
+            2U, 2U, std::numeric_limits<wope::f32>::quiet_NaN(), mask);
+        const auto neg_sdf = wope::SignedDistanceField2D::build_from_mask(2U, 2U, -1.0F, mask);
+        if (!nan_sdf.empty() || !neg_sdf.empty()) {
+            return 99;
+        }
+
+        wope::PixelBuffer pb(8U, 8U);
+        const wope::i32 kHuge = std::numeric_limits<wope::i32>::max();
+        pb.fill_rect(6, 6, kHuge, kHuge, {10U, 20U, 30U, 255U});
+        pb.stroke_rect(0, 0, kHuge, kHuge, {40U, 50U, 60U, 255U});
+        pb.draw_line({std::numeric_limits<wope::f32>::quiet_NaN(), 0.0F}, {4.0F, 4.0F},
+                     {255U, 0U, 0U, 255U}, 1);
+        pb.draw_line({0.0F, 0.0F}, {std::numeric_limits<wope::f32>::infinity(), 0.0F},
+                     {255U, 0U, 0U, 255U}, 1);
+        if (pb.get_pixel(7, 7) != wope::Color{10U, 20U, 30U, 255U} ||
+            pb.get_pixel(0, 0) != wope::Color{40U, 50U, 60U, 255U} ||
+            pb.get_pixel(4, 4) != wope::Color{0U, 0U, 0U, 0U}) {
+            return 99;
+        }
+
+        wope::Renderer dummy_renderer{};
+        wope::PixelCanvasStack stack{};
+        if (stack.begin_world(dummy_renderer, {0U, 0U, 0U, 255U}) ||
+            stack.begin_hud(dummy_renderer) ||
+            stack.begin_ui(dummy_renderer) ||
+            stack.begin_screen(dummy_renderer, {0U, 0U, 0U, 255U})) {
+            return 99;
+        }
+        stack.shutdown(dummy_renderer);
+        if (stack.config().screen_width != 0U || stack.config().world_width != 0U) {
+            return 99;
+        }
+
+        // Verify weather_fx helpers safely handle empty bounds and negative clocks.
+        wope::fx::draw_parallax_rain(dummy_renderer, {0.0F, 0.0F}, {0.0F, 0.0F}, -5.0F);
+        wope::fx::draw_parallax_wind_gusts(dummy_renderer, {0.0F, 0.0F}, {-10.0F, 10.0F}, -5.0F);
+        wope::fx::draw_parallax_motes(dummy_renderer, {0.0F, 0.0F}, {0.0F, 100.0F}, -5.0F);
+        wope::fx::draw_shooting_stars(dummy_renderer, {100.0F, 100.0F}, -3.5F);
+        wope::fx::draw_screen_haze_fringe(dummy_renderer, {0.0F, 0.0F, 64.0F, 16.0F}, -7.25F);
+        wope::fx::draw_screen_rain(dummy_renderer, {0.0F, 0.0F, 0.0F, 0.0F}, -2.0F);
+        wope::fx::draw_screen_sunbeams(dummy_renderer, {0.0F, 0.0F, 0.0F, 0.0F}, -1.0F);
+        wope::fx::draw_screen_lightning_flash(dummy_renderer, {0.0F, 0.0F, 0.0F, 0.0F}, 0.1F);
+        wope::fx::draw_screen_impact_flash(dummy_renderer, {0.0F, 0.0F, 0.0F, 0.0F}, 0.1F);
+    }
+
     return 0;
 }

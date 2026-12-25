@@ -1,5 +1,6 @@
 #include "wope/renderer/pixel_canvas_stack.hpp"
 
+#include "wope/core/log.hpp"
 #include "wope/renderer/renderer.hpp"
 
 namespace wope {
@@ -13,6 +14,7 @@ bool PixelCanvasStack::initialize(Renderer& renderer, const PixelCanvasStackConf
             config_.world_width, config_.world_height, config_.world_scale_mode,
             TextureAlphaMode::Opaque);
         if (!world_canvas_.valid()) {
+            Log::write(LogLevel::Error, "PixelCanvasStack", "Failed to create world render target");
             shutdown(renderer);
             return false;
         }
@@ -23,6 +25,7 @@ bool PixelCanvasStack::initialize(Renderer& renderer, const PixelCanvasStackConf
             config_.hud_width, config_.hud_height, config_.hud_scale_mode,
             TextureAlphaMode::Opaque);
         if (!hud_canvas_.valid()) {
+            Log::write(LogLevel::Error, "PixelCanvasStack", "Failed to create HUD render target");
             shutdown(renderer);
             return false;
         }
@@ -33,6 +36,7 @@ bool PixelCanvasStack::initialize(Renderer& renderer, const PixelCanvasStackConf
             config_.ui_width, config_.ui_height, config_.ui_scale_mode,
             TextureAlphaMode::Cutout);
         if (!ui_canvas_.valid()) {
+            Log::write(LogLevel::Error, "PixelCanvasStack", "Failed to create UI render target");
             shutdown(renderer);
             return false;
         }
@@ -43,6 +47,7 @@ bool PixelCanvasStack::initialize(Renderer& renderer, const PixelCanvasStackConf
             config_.screen_width, config_.screen_height, config_.screen_scale_mode,
             TextureAlphaMode::Opaque);
         if (!screen_canvas_.valid()) {
+            Log::write(LogLevel::Error, "PixelCanvasStack", "Failed to create screen render target");
             shutdown(renderer);
             return false;
         }
@@ -68,30 +73,51 @@ void PixelCanvasStack::shutdown(Renderer& renderer) noexcept {
         renderer.destroy_texture(screen_canvas_);
         screen_canvas_ = {};
     }
+    config_ = {};
 }
 
-void PixelCanvasStack::begin_world(Renderer& renderer, Color clear_color) const {
+bool PixelCanvasStack::begin_world(Renderer& renderer, Color clear_color) const {
+    if (!world_canvas_.valid()) {
+        return false;
+    }
     renderer.set_render_target(world_canvas_);
     renderer.clear(clear_color);
+    return true;
 }
 
-void PixelCanvasStack::begin_hud(Renderer& renderer) const {
+bool PixelCanvasStack::begin_hud(Renderer& renderer) const {
+    if (!hud_canvas_.valid()) {
+        return false;
+    }
     renderer.set_render_target(hud_canvas_);
+    return true;
 }
 
-void PixelCanvasStack::begin_hud(Renderer& renderer, Color clear_color) const {
+bool PixelCanvasStack::begin_hud(Renderer& renderer, Color clear_color) const {
+    if (!hud_canvas_.valid()) {
+        return false;
+    }
     renderer.set_render_target(hud_canvas_);
     renderer.clear(clear_color);
+    return true;
 }
 
-void PixelCanvasStack::begin_ui(Renderer& renderer, Color clear_color) const {
+bool PixelCanvasStack::begin_ui(Renderer& renderer, Color clear_color) const {
+    if (!ui_canvas_.valid()) {
+        return false;
+    }
     renderer.set_render_target(ui_canvas_);
     renderer.clear(clear_color);
+    return true;
 }
 
-void PixelCanvasStack::begin_screen(Renderer& renderer, Color clear_color) const {
+bool PixelCanvasStack::begin_screen(Renderer& renderer, Color clear_color) const {
+    if (!screen_canvas_.valid()) {
+        return false;
+    }
     renderer.set_render_target(screen_canvas_);
     renderer.clear(clear_color);
+    return true;
 }
 
 void PixelCanvasStack::blit_world(Renderer& renderer, const RectF& src, const RectF& dst) const {
