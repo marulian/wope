@@ -86,7 +86,7 @@ void add_fx(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::
 }
 
 void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& prop,
-                       wope::Vec2 car_vel, bool is_ice) {
+                       wope::Vec2 car_vel, TrackTheme theme) {
     wope::Color c0{255U, 128U, 24U, 255U};
     wope::Color c1{244U, 246U, 248U, 255U};
     if (prop.kind == 1U) {
@@ -96,12 +96,36 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
         c0 = {168U, 118U, 64U, 255U};
         c1 = {122U, 82U, 42U, 255U};
     } else if (prop.kind == 3U) {
-        if (is_ice) {
-            c0 = {236U, 248U, 255U, 255U};
-            c1 = {158U, 210U, 244U, 255U};
-        } else {
-            c0 = {246U, 224U, 68U, 255U};
-            c1 = {236U, 98U, 146U, 255U};
+        switch (theme) {
+            case TrackTheme::Arctic:
+                c0 = {236U, 248U, 255U, 255U};
+                c1 = {158U, 210U, 244U, 255U};
+                break;
+            case TrackTheme::Volcano:
+                c0 = {255U, 138U, 34U, 255U};
+                c1 = {78U, 54U, 52U, 255U};
+                break;
+            case TrackTheme::Galaxy:
+                c0 = {216U, 96U, 255U, 255U};
+                c1 = {68U, 232U, 255U, 255U};
+                break;
+            case TrackTheme::Clouds:
+                c0 = {254U, 252U, 255U, 255U};
+                c1 = {250U, 212U, 72U, 255U};
+                break;
+            case TrackTheme::Beach:
+            case TrackTheme::Islands:
+                c0 = {248U, 112U, 84U, 255U};
+                c1 = {246U, 224U, 152U, 255U};
+                break;
+            case TrackTheme::Desert:
+                c0 = {78U, 164U, 72U, 255U};
+                c1 = {224U, 174U, 98U, 255U};
+                break;
+            default:
+                c0 = {246U, 224U, 68U, 255U};
+                c1 = {236U, 98U, 146U, 255U};
+                break;
         }
     }
     for (int k = 0; k < 9; ++k) {
@@ -120,9 +144,16 @@ void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
         return;
     }
 
+    const TrackTheme theme = track->palette.theme;
+    if (theme == TrackTheme::Galaxy || theme == TrackTheme::Volcano) {
+        return;
+    }
+
     const WeatherParams wp = get_weather_params(state.weather);
-    const wope::u32 perched_count = wp.perched_bird_count;
-    const wope::u32 sky_count = wp.sky_bird_count;
+    const wope::u32 perched_count =
+        (theme == TrackTheme::Clouds) ? 0U : wp.perched_bird_count;
+    const wope::u32 sky_count =
+        (theme == TrackTheme::Clouds) ? (wp.sky_bird_count + 4U) : wp.sky_bird_count;
 
     // Perched ground birds along grass/runoff edges near the racing line (sheltered in Rain).
     for (wope::u32 i = 0U; i < perched_count; ++i) {
@@ -130,17 +161,26 @@ void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
             (static_cast<wope::f32>(i) + 0.35F + rng.next_unit_f32() * 0.35F) /
             static_cast<wope::f32>(perched_count);
         const SplineSample smp = track->sample_at_distance(frac * track->total_length);
+        if (smp.is_bridge) {
+            continue;
+        }
         const wope::f32 side = (i & 1U) == 0U ? 1.0F : -1.0F;
         const wope::f32 dist = track->road_half_width + 6.0F + rng.next_unit_f32() * 24.0F;
+        const wope::Vec2 pos = smp.pos + smp.normal * (side * dist);
+        if (theme == TrackTheme::Islands && track->land_signed_distance(pos) > -2.0F) {
+            continue;
+        }
         state.birds.push_back(AmbientBird{
-            .pos = smp.pos + smp.normal * (side * dist),
+            .pos = pos,
             .vel = {0.0F, 0.0F},
             .flap_phase = rng.next_unit_f32() * kTwoPi,
             .altitude = 0.0F,
             .peck_timer = rng.next_unit_f32() * 2.5F,
             .state = BirdState::Perched,
             .crossing = false,
-            .tint = static_cast<wope::u8>(i % 3U),
+            .tint = static_cast<wope::u8>((theme == TrackTheme::Beach || theme == TrackTheme::Islands)
+                                              ? 0U
+                                              : (i % 3U)),
         });
     }
 
@@ -158,7 +198,9 @@ void seed_ambient_birds(RaceStateComponent& state, const TrackData* track,
             .peck_timer = 0.0F,
             .state = BirdState::Flying,
             .crossing = true,
-            .tint = static_cast<wope::u8>(i % 2U),
+            .tint = static_cast<wope::u8>((theme == TrackTheme::Beach || theme == TrackTheme::Islands)
+                                              ? 0U
+                                              : (i % 2U)),
         });
     }
 }
@@ -1155,7 +1197,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                         phys.forward_speed = wope::dot(phys.velocity, fwd);
                         if (!suppress_sfx) {
                             spawn_prop_debris(state, prop, phys.velocity,
-                                              track_->palette.is_ice_track);
+                                              track_->palette.theme);
                             events_.enqueue<SfxEvent>(SfxEvent{
                                 .id = SfxId::PropBreak,
                                 .pitch_hint = prop.kind == 2U ? 0.85F : 1.1F,
@@ -1412,11 +1454,24 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                 }
             } else if ((phys.surface == SurfaceType::Gravel || phys.surface == SurfaceType::Grass) &&
                        speed_abs > 28.0F) {
-                const wope::Color dust_col =
-                    is_ice_track ? wope::Color{228U, 242U, 252U, 255U}
-                                 : (phys.surface == SurfaceType::Gravel
-                                        ? wope::Color{206U, 190U, 148U, 255U}
-                                        : wope::Color{96U, 144U, 72U, 255U});
+                const TrackTheme theme =
+                    track_ != nullptr ? track_->palette.theme : TrackTheme::Park;
+                wope::Color dust_col =
+                    phys.surface == SurfaceType::Gravel ? wope::Color{206U, 190U, 148U, 255U}
+                                                        : wope::Color{96U, 144U, 72U, 255U};
+                if (is_ice_track) {
+                    dust_col = {228U, 242U, 252U, 255U};
+                } else if (theme == TrackTheme::Beach || theme == TrackTheme::Desert) {
+                    dust_col = {236U, 204U, 134U, 255U};
+                } else if (theme == TrackTheme::Volcano) {
+                    dust_col = {224U, 98U, 42U, 255U};
+                } else if (theme == TrackTheme::Clouds) {
+                    dust_col = {244U, 248U, 255U, 255U};
+                } else if (theme == TrackTheme::Galaxy) {
+                    dust_col = {186U, 114U, 252U, 255U};
+                } else if (theme == TrackTheme::Mountains) {
+                    dust_col = {144U, 152U, 162U, 255U};
+                }
                 add_fx(state, rear_l, dust_col, 0.45F, 2U);
                 add_fx(state, rear_r, dust_col, 0.45F, 2U);
             }
@@ -1783,24 +1838,137 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                     continue;
                 }
 
-                if (pal.has_water_backdrop) {
-                    // Animated shimmering harbor waves outside the Monaco seawall.
-                    if (std::abs(q.signed_offset) > track_->corridor_half_width + 30.0F &&
-                        (h & 3U) == 0U) {
-                        const wope::f32 drift = std::fmod(
-                            state.visual_clock * 14.0F * wp.wind_speed_mult +
-                                static_cast<wope::f32>(h & 15U),
-                            12.0F);
-                        const wope::f32 pulse = std::sin(
-                            state.visual_clock * 3.2F * wp.wind_speed_mult +
-                            static_cast<wope::f32>(tx + ty) * 0.7F);
-                        if (pulse > 0.25F) {
-                            const wope::Vec2 cp = to_canvas(
-                                {static_cast<wope::f32>(tx * kTile) + 2.0F + drift * 0.65F, wy});
-                            const wope::f32 len = pulse > 0.65F ? 8.0F : 5.0F;
-                            renderer_.draw_rect_filled({cp.x, cp.y, len, 1.0F}, water_glint);
+                const TrackTheme theme = pal.theme;
+                auto draw_water_shimmer = [&]() {
+                    if ((h & 3U) != 0U) {
+                        return;
+                    }
+                    const wope::f32 drift = std::fmod(
+                        state.visual_clock * 14.0F * wp.wind_speed_mult +
+                            static_cast<wope::f32>(h & 15U),
+                        12.0F);
+                    const wope::f32 pulse = std::sin(
+                        state.visual_clock * 3.2F * wp.wind_speed_mult +
+                        static_cast<wope::f32>(tx + ty) * 0.7F);
+                    if (pulse > 0.25F) {
+                        const wope::Vec2 cp = to_canvas(
+                            {static_cast<wope::f32>(tx * kTile) + 2.0F + drift * 0.65F, wy});
+                        const wope::f32 len = pulse > 0.65F ? 8.0F : 5.0F;
+                        renderer_.draw_rect_filled({cp.x, cp.y, len, 1.0F}, water_glint);
+                    }
+                };
+
+                if (theme == TrackTheme::Islands) {
+                    const wope::f32 lsdf = track_->land_signed_distance({wx, wy});
+                    if (lsdf > 8.0F) {
+                        draw_water_shimmer();
+                        continue;
+                    }
+                    if (lsdf > -12.0F) {
+                        continue;  // Sandy beach perimeter.
+                    }
+                    // Fall through to gentle swaying island grass tufts!
+                } else if (theme == TrackTheme::Beach) {
+                    const wope::f32 lsdf = track_->land_signed_distance({wx, wy});
+                    if (lsdf > 6.0F) {
+                        draw_water_shimmer();
+                    } else if ((h & 7U) == 0U) {
+                        const wope::f32 glint = std::sin(
+                            state.visual_clock * 2.8F + static_cast<wope::f32>(tx * 3 + ty * 7) * 0.5F);
+                        if (glint > 0.68F) {
+                            const wope::Vec2 cp = to_canvas({wx, wy});
+                            renderer_.draw_rect_filled({cp.x, cp.y, 2.0F, 1.0F},
+                                                       {254U, 246U, 206U, 255U});
                         }
                     }
+                    continue;
+                } else if (theme == TrackTheme::Volcano) {
+                    const wope::f32 fsdf = track_->feature_signed_distance({wx, wy});
+                    if (fsdf < -6.0F && (h & 3U) == 0U) {
+                        const wope::f32 bubble = std::sin(
+                            state.visual_clock * 4.2F + static_cast<wope::f32>(tx * 5 + ty * 3) * 0.7F);
+                        if (bubble > 0.45F) {
+                            const wope::Vec2 cp = to_canvas({wx, wy});
+                            const wope::Color lcol = bubble > 0.78F
+                                                         ? wope::Color{255U, 248U, 152U, 255U}
+                                                         : wope::Color{255U, 168U, 42U, 255U};
+                            renderer_.draw_circle_outline(cp, bubble > 0.78F ? 3 : 2, lcol);
+                        }
+                    }
+                    continue;
+                } else if (theme == TrackTheme::Galaxy) {
+                    if ((h % 5U) == 0U) {
+                        const wope::f32 tw = std::sin(
+                            state.visual_clock * 3.4F + static_cast<wope::f32>(tx * 7 + ty * 11) * 0.43F);
+                        if (tw > 0.42F) {
+                            const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 10U) + 2.0F;
+                            const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 10U) + 2.0F;
+                            const wope::Vec2 cp = to_canvas(
+                                {static_cast<wope::f32>(tx * kTile) + ox,
+                                 static_cast<wope::f32>(ty * kTile) + oy});
+                            const wope::Color scol =
+                                (h & 16U) == 0U ? wope::Color{246U, 252U, 255U, 255U}
+                                                : ((h & 32U) == 0U
+                                                       ? wope::Color{96U, 232U, 255U, 255U}
+                                                       : wope::Color{242U, 132U, 255U, 255U});
+                            renderer_.draw_rect_filled({cp.x, cp.y, 2.0F, 2.0F}, scol);
+                            if (tw > 0.80F) {
+                                renderer_.draw_line({cp.x - 2.0F, cp.y}, {cp.x + 3.0F, cp.y}, scol);
+                                renderer_.draw_line({cp.x, cp.y - 2.0F}, {cp.x, cp.y + 3.0F}, scol);
+                            }
+                        }
+                    }
+                    continue;
+                } else if (theme == TrackTheme::Clouds) {
+                    if ((h & 3U) == 0U) {
+                        const wope::f32 drift = std::fmod(
+                            state.visual_clock * 12.0F * wp.wind_speed_mult +
+                                static_cast<wope::f32>(h & 15U),
+                            14.0F);
+                        const wope::Vec2 cp = to_canvas(
+                            {static_cast<wope::f32>(tx * kTile) + drift, wy});
+                        renderer_.draw_rect_filled({cp.x, cp.y, 7.0F, 2.0F},
+                                                   {248U, 252U, 255U, 255U});
+                    }
+                    continue;
+                } else if (theme == TrackTheme::Desert) {
+                    if (!track_->feature_zones.empty() &&
+                        track_->feature_signed_distance({wx, wy}) < -8.0F) {
+                        draw_water_shimmer();
+                        continue;
+                    }
+                    if ((h & 7U) == 0U) {
+                        const wope::f32 drift = std::fmod(
+                            state.visual_clock * 16.0F * wp.wind_speed_mult +
+                                static_cast<wope::f32>(h & 15U),
+                            12.0F);
+                        const wope::Vec2 cp = to_canvas(
+                            {static_cast<wope::f32>(tx * kTile) + drift, wy});
+                        renderer_.draw_rect_filled({cp.x, cp.y, 4.0F, 1.0F},
+                                                   {246U, 206U, 134U, 255U});
+                    }
+                    continue;
+                } else if (theme == TrackTheme::Mountains) {
+                    if ((h & 7U) == 0U) {
+                        const wope::f32 glint = std::sin(
+                            state.visual_clock * 2.2F + static_cast<wope::f32>(tx + ty * 3) * 0.5F);
+                        if (glint > 0.55F) {
+                            const wope::Vec2 cp = to_canvas({wx, wy});
+                            renderer_.draw_rect_filled({cp.x, cp.y, 3.0F, 1.0F},
+                                                       {236U, 244U, 252U, 255U});
+                        }
+                    }
+                    continue;
+                } else if (pal.has_water_backdrop) {
+                    // Animated shimmering harbor waves outside the Monaco City seawall.
+                    if (std::abs(q.signed_offset) > track_->corridor_half_width + 30.0F) {
+                        draw_water_shimmer();
+                    }
+                    continue;
+                } else if ((theme == TrackTheme::Park || theme == TrackTheme::Forest) &&
+                           !track_->feature_zones.empty() &&
+                           track_->feature_signed_distance({wx, wy}) < -4.0F) {
+                    draw_water_shimmer();
                     continue;
                 }
 
@@ -1853,14 +2021,12 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                                                 static_cast<wope::f32>(ty) * 0.26F);
                 const wope::f32 sway = wave > 0.35F ? 2.0F : (wave < -0.35F ? -2.0F : 0.0F);
 
-                // Root shadow + crisp high-res swaying blades.
                 renderer_.draw_rect_filled({base.x - 2.0F, base.y, 7.0F, 2.0F}, blade_lo);
                 renderer_.draw_line({base.x, base.y - 1.0F}, {base.x + sway, base.y - 4.0F},
                                     blade_hi);
                 renderer_.draw_line({base.x + 3.0F, base.y - 1.0F},
                                     {base.x + 3.0F + sway, base.y - 4.0F}, blade_hi);
                 if ((h & 15U) == 0U) {
-                    // Occasional tiny wildflower speck bobbing with the wind.
                     const wope::Color petal = (h & 16U) == 0U ? wope::Color{246U, 232U, 96U, 255U}
                                                               : wope::Color{246U, 248U, 250U, 255U};
                     renderer_.draw_rect_filled({base.x + 1.0F + sway, base.y - 6.0F, 2.0F, 2.0F},
@@ -1877,6 +2043,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
 
     // Destructible trackside props (intact sprites or scattered broken rubble) beneath cars.
     const bool is_ice_track = track_->palette.is_ice_track;
+    const TrackTheme prop_theme = track_->palette.theme;
     for (wope::usize pi = 0U; pi < track_->destructibles.size(); ++pi) {
         const auto& prop = track_->destructibles[pi];
         const bool broken = (pi < state.destructibles_broken.size() &&
@@ -1913,6 +2080,16 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                                            {210U, 232U, 248U, 255U});
                 renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y - kS, kS, kS},
                                            {244U, 250U, 255U, 255U});
+            } else if (prop_theme == TrackTheme::Volcano) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                           {62U, 46U, 46U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 2.0F * kS, kS},
+                                           {252U, 128U, 28U, 255U});
+            } else if (prop_theme == TrackTheme::Galaxy) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                           {216U, 92U, 255U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 2.0F * kS, kS},
+                                           {68U, 232U, 255U, 255U});
             } else {
                 renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, kS, kS},
                                            {246U, 224U, 68U, 255U});
@@ -1959,6 +2136,47 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                                        {142U, 202U, 240U, 255U});
             renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - kS, kS, kS},
                                        {142U, 202U, 240U, 255U});
+        } else if (prop_theme == TrackTheme::Volcano) {
+            // Glowing magma-cracked cinder rock.
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
+                                       {46U, 36U, 38U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
+                                       {252U, 118U, 28U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, kS},
+                                       {255U, 224U, 72U, 255U});
+        } else if (prop_theme == TrackTheme::Galaxy) {
+            // Hovering neon cosmic plasma crystal.
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 6.0F * kS, 5.0F * kS},
+                                       {126U, 52U, 212U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 4.0F * kS, 6.0F * kS},
+                                       {216U, 96U, 255U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                       {98U, 238U, 255U, 255U});
+        } else if (prop_theme == TrackTheme::Clouds) {
+            // Golden star-cloud tuft.
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {216U, 228U, 248U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 4.0F * kS},
+                                       {254U, 254U, 255U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                       {252U, 212U, 64U, 255U});
+        } else if (prop_theme == TrackTheme::Beach || prop_theme == TrackTheme::Islands) {
+            // Starfish & seashells cluster.
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {222U, 194U, 132U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 3.0F * kS, kS},
+                                       {246U, 98U, 72U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, kS, 3.0F * kS},
+                                       {246U, 98U, 72U, 255U});
+            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
+                                       {250U, 246U, 236U, 255U});
+        } else if (prop_theme == TrackTheme::Desert) {
+            // Desert scrub & mini prickly pear cactus.
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {188U, 146U, 88U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 4.0F * kS, 5.0F * kS},
+                                       {64U, 152U, 72U, 255U});
+            renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {248U, 186U, 52U, 255U});
         } else {
             renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
                                        {52U, 128U, 48U, 255U});
@@ -2168,9 +2386,20 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         const wope::Vec2 p_r = s0.pos + s0.normal * half;
         const wope::Vec2 cl = to_canvas(p_l);
         const wope::Vec2 cr = to_canvas(p_r);
+        const TrackTheme g_theme = track_->palette.theme;
+        const wope::Color gantry_accent =
+            (g_theme == TrackTheme::Galaxy)
+                ? wope::Color{72U, 232U, 255U, 255U}
+                : (g_theme == TrackTheme::Clouds
+                       ? wope::Color{250U, 206U, 58U, 255U}
+                       : (g_theme == TrackTheme::Volcano
+                              ? wope::Color{252U, 112U, 28U, 255U}
+                              : (g_theme == TrackTheme::Beach || g_theme == TrackTheme::Islands
+                                     ? wope::Color{44U, 198U, 206U, 255U}
+                                     : wope::Color{225U, 28U, 32U, 255U})));
         renderer_.draw_line(cl, cr, {36U, 40U, 48U, 255U});
         renderer_.draw_line({cl.x, cl.y - 1.0F}, {cr.x, cr.y - 1.0F}, {36U, 40U, 48U, 255U});
-        renderer_.draw_line({cl.x, cl.y - 2.0F}, {cr.x, cr.y - 2.0F}, {225U, 28U, 32U, 255U});
+        renderer_.draw_line({cl.x, cl.y - 2.0F}, {cr.x, cr.y - 2.0F}, gantry_accent);
         renderer_.draw_line({cl.x, cl.y + 1.0F}, {cr.x, cr.y + 1.0F}, {238U, 240U, 244U, 255U});
         // Support pillars.
         renderer_.draw_rect_filled({cl.x - 2.0F * kS, cl.y - 2.0F * kS, 5.0F * kS, 5.0F * kS},
@@ -2470,6 +2699,51 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                                     : wope::Color{252U, 218U, 96U, 255U};
                 renderer_.draw_rect_filled({mx, my, 2.0F, 2.0F}, mote_col);
             }
+        }
+    }
+
+    // Biome-specific overhead atmosphere (rising volcanic embers, cosmic shooting stars).
+    if (track_->palette.theme == TrackTheme::Volcano) {
+        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
+        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
+        for (wope::u32 ei = 0U; ei < 28U; ++ei) {
+            const wope::u32 h = wope::hash_2d(ei, 3137U, 13U);
+            wope::f32 ex = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) +
+                                         std::sin(state.visual_clock * 2.1F +
+                                                  static_cast<wope::f32>(ei)) *
+                                             12.0F * kS -
+                                         frame.world_origin.x * 0.85F,
+                                     cw);
+            if (ex < 0.0F) {
+                ex += cw;
+            }
+            wope::f32 ey = std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) -
+                                         state.visual_clock * (24.0F + static_cast<wope::f32>(h % 18U)) * kS -
+                                         frame.world_origin.y * 0.85F,
+                                     ch);
+            if (ey < 0.0F) {
+                ey += ch;
+            }
+            const wope::Color ecol = (ei % 3U == 0U)
+                                         ? wope::Color{255U, 232U, 88U, 255U}
+                                         : wope::Color{255U, 118U, 32U, 255U};
+            renderer_.draw_rect_filled({ex, ey, 2.0F, 2.0F}, ecol);
+        }
+    } else if (track_->palette.theme == TrackTheme::Galaxy) {
+        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
+        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
+        for (wope::u32 si = 0U; si < 4U; ++si) {
+            const wope::f32 cycle = std::fmod(state.visual_clock * 0.55F + static_cast<wope::f32>(si) * 0.37F, 1.0F);
+            if (cycle > 0.24F) {
+                continue;
+            }
+            const wope::u32 h = wope::hash_2d(si, 8191U, 7U);
+            const wope::f32 t = cycle / 0.24F;
+            const wope::f32 sx = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) + t * 140.0F * kS, cw);
+            const wope::f32 sy = std::fmod(static_cast<wope::f32>((h >> 9U) % kWorldCanvasHeight) + t * 64.0F * kS, ch);
+            renderer_.draw_line({sx, sy}, {sx - 12.0F * kS, sy - 5.5F * kS},
+                                {142U, 236U, 255U, 255U});
+            renderer_.draw_rect_filled({sx, sy, 2.0F, 2.0F}, {252U, 252U, 255U, 255U});
         }
     }
 

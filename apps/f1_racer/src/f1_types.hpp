@@ -51,12 +51,265 @@ inline constexpr wope::f32 kPi = 3.14159265F;
 inline constexpr wope::f32 kTwoPi = 6.28318530F;
 inline constexpr wope::f32 kExplosionDuration = 1.45F;
 
+inline constexpr wope::u32 kCupCount = 3U;
+inline constexpr wope::u32 kTracksPerCup = 4U;
+
+enum class CupId : wope::u8 {
+    Classic = 0,
+    Horizon = 1,
+    Extreme = 2,
+    Count = 3
+};
+
 enum class CircuitId : wope::u8 {
+    // Cup 1: Classic Cup
     Monza = 0,
     Monaco = 1,
     Suzuka = 2,
     Arctic = 3,
-    Count = 4
+    // Cup 2: Horizon Cup
+    Beach = 4,
+    Village = 5,
+    Desert = 6,
+    Islands = 7,
+    // Cup 3: Extreme Cup
+    Mountains = 8,
+    Volcano = 9,
+    Clouds = 10,
+    Galaxy = 11,
+    Count = 12
+};
+
+enum class TrackTheme : wope::u8 {
+    Park = 0,
+    City = 1,
+    Forest = 2,
+    Arctic = 3,
+    Beach = 4,
+    Village = 5,
+    Desert = 6,
+    Islands = 7,
+    Mountains = 8,
+    Volcano = 9,
+    Clouds = 10,
+    Galaxy = 11
+};
+
+struct CupInfo {
+    CupId id{CupId::Classic};
+    const char* name{"CLASSIC CUP"};
+    const char* short_name{"CLASSIC"};
+    const char* subtitle{"PARK, CITY, FOREST AND ARCTIC ICE"};
+    wope::Color accent_color{250U, 206U, 52U, 255U};
+    std::array<CircuitId, kTracksPerCup> circuits{
+        CircuitId::Monza, CircuitId::Monaco, CircuitId::Suzuka, CircuitId::Arctic};
+};
+
+struct CircuitSummary {
+    CircuitId id{CircuitId::Monza};
+    CupId cup{CupId::Classic};
+    wope::u32 slot_in_cup{0U};
+    const char* short_name{"MONZA"};
+    const char* tag{"PARK"};
+    wope::Color tag_color{94U, 224U, 126U, 255U};
+    TrackTheme theme{TrackTheme::Park};
+};
+
+[[nodiscard]] constexpr CupInfo get_cup_info(CupId cup) noexcept {
+    switch (cup) {
+        case CupId::Classic:
+            return CupInfo{
+                .id = CupId::Classic,
+                .name = "CLASSIC CUP",
+                .short_name = "CLASSIC",
+                .subtitle = "PARK, CITY, FOREST AND ARCTIC ICE",
+                .accent_color = {250U, 206U, 52U, 255U},
+                .circuits = {CircuitId::Monza, CircuitId::Monaco, CircuitId::Suzuka,
+                             CircuitId::Arctic},
+            };
+        case CupId::Horizon:
+            return CupInfo{
+                .id = CupId::Horizon,
+                .name = "HORIZON CUP",
+                .short_name = "HORIZON",
+                .subtitle = "BEACH, VILLAGE, DESERT AND ISLANDS",
+                .accent_color = {54U, 218U, 184U, 255U},
+                .circuits = {CircuitId::Beach, CircuitId::Village, CircuitId::Desert,
+                             CircuitId::Islands},
+            };
+        case CupId::Extreme:
+            return CupInfo{
+                .id = CupId::Extreme,
+                .name = "EXTREME CUP",
+                .short_name = "EXTREME",
+                .subtitle = "MOUNTAINS, VOLCANO, CLOUDS AND GALAXY",
+                .accent_color = {216U, 112U, 255U, 255U},
+                .circuits = {CircuitId::Mountains, CircuitId::Volcano, CircuitId::Clouds,
+                             CircuitId::Galaxy},
+            };
+        case CupId::Count:
+        default:
+            return get_cup_info(CupId::Classic);
+    }
+}
+
+[[nodiscard]] constexpr CircuitSummary get_circuit_summary(CircuitId circuit) noexcept {
+    switch (circuit) {
+        case CircuitId::Monza:
+            return {CircuitId::Monza, CupId::Classic, 0U, "MONZA", "PARK",
+                    {96U, 224U, 124U, 255U}, TrackTheme::Park};
+        case CircuitId::Monaco:
+            return {CircuitId::Monaco, CupId::Classic, 1U, "MONACO", "CITY",
+                    {98U, 188U, 250U, 255U}, TrackTheme::City};
+        case CircuitId::Suzuka:
+            return {CircuitId::Suzuka, CupId::Classic, 2U, "SUZUKA", "FOREST",
+                    {76U, 202U, 126U, 255U}, TrackTheme::Forest};
+        case CircuitId::Arctic:
+            return {CircuitId::Arctic, CupId::Classic, 3U, "ARCTIC", "ICE",
+                    {118U, 224U, 255U, 255U}, TrackTheme::Arctic};
+        case CircuitId::Beach:
+            return {CircuitId::Beach, CupId::Horizon, 0U, "CORAL", "BEACH",
+                    {252U, 212U, 96U, 255U}, TrackTheme::Beach};
+        case CircuitId::Village:
+            return {CircuitId::Village, CupId::Horizon, 1U, "VALLEY", "VILLAGE",
+                    {236U, 142U, 88U, 255U}, TrackTheme::Village};
+        case CircuitId::Desert:
+            return {CircuitId::Desert, CupId::Horizon, 2U, "SAHARA", "DESERT",
+                    {246U, 174U, 78U, 255U}, TrackTheme::Desert};
+        case CircuitId::Islands:
+            return {CircuitId::Islands, CupId::Horizon, 3U, "ISLANDS", "BRIDGES",
+                    {64U, 224U, 226U, 255U}, TrackTheme::Islands};
+        case CircuitId::Mountains:
+            return {CircuitId::Mountains, CupId::Extreme, 0U, "ALPINE", "MOUNTAIN",
+                    {188U, 204U, 224U, 255U}, TrackTheme::Mountains};
+        case CircuitId::Volcano:
+            return {CircuitId::Volcano, CupId::Extreme, 1U, "MAGMA", "VOLCANO",
+                    {255U, 112U, 54U, 255U}, TrackTheme::Volcano};
+        case CircuitId::Clouds:
+            return {CircuitId::Clouds, CupId::Extreme, 2U, "SKYWAY", "CLOUDS",
+                    {174U, 226U, 255U, 255U}, TrackTheme::Clouds};
+        case CircuitId::Galaxy:
+            return {CircuitId::Galaxy, CupId::Extreme, 3U, "NEBULA", "GALAXY",
+                    {216U, 118U, 255U, 255U}, TrackTheme::Galaxy};
+        case CircuitId::Count:
+        default:
+            return get_circuit_summary(CircuitId::Monza);
+    }
+}
+
+[[nodiscard]] constexpr CupId cup_of_circuit(CircuitId circuit) noexcept {
+    return get_circuit_summary(circuit).cup;
+}
+
+[[nodiscard]] constexpr wope::u32 circuit_slot_in_cup(CircuitId circuit) noexcept {
+    return get_circuit_summary(circuit).slot_in_cup;
+}
+
+[[nodiscard]] constexpr CircuitId circuit_for_cup_slot(CupId cup, wope::u32 slot) noexcept {
+    return get_cup_info(cup).circuits[slot % kTracksPerCup];
+}
+
+[[nodiscard]] constexpr wope::u32 cup_points_for_position(wope::u32 position_1based) noexcept {
+    switch (position_1based) {
+        case 1U: return 10U;
+        case 2U: return 6U;
+        case 3U: return 4U;
+        case 4U: return 3U;
+        case 5U: return 2U;
+        case 6U: return 1U;
+        default: return 0U;
+    }
+}
+
+struct CupChampionshipState {
+    bool active{false};
+    CupId cup_id{CupId::Classic};
+    wope::u32 race_index{0U};
+    bool race_recorded{false};
+    bool completed{false};
+    std::array<wope::u32, kCarCount> total_points{};
+    std::array<wope::u32, kCarCount> last_race_points{};
+    std::array<wope::u32, kCarCount> wins{};
+    std::array<wope::u32, kCarCount> fastest_laps{};
+    std::array<wope::u32, kCarCount> standings{{0U, 1U, 2U, 3U, 4U, 5U}};
+
+    void start(CupId cup) noexcept {
+        active = true;
+        cup_id = cup;
+        race_index = 0U;
+        race_recorded = false;
+        completed = false;
+        total_points.fill(0U);
+        last_race_points.fill(0U);
+        wins.fill(0U);
+        fastest_laps.fill(0U);
+        for (wope::u32 i = 0U; i < kCarCount; ++i) {
+            standings[i] = i;
+        }
+    }
+
+    void reset() noexcept {
+        active = false;
+        race_index = 0U;
+        race_recorded = false;
+        completed = false;
+        total_points.fill(0U);
+        last_race_points.fill(0U);
+        wins.fill(0U);
+        fastest_laps.fill(0U);
+        for (wope::u32 i = 0U; i < kCarCount; ++i) {
+            standings[i] = i;
+        }
+    }
+
+    [[nodiscard]] CircuitId current_circuit() const noexcept {
+        return circuit_for_cup_slot(cup_id, race_index);
+    }
+
+    void record_race(const std::array<wope::u32, kCarCount>& race_standings,
+                     const std::array<bool, kCarCount>& finished_flags,
+                     wope::u32 fastest_lap_car) noexcept {
+        if (!active || race_recorded) {
+            return;
+        }
+        race_recorded = true;
+        last_race_points.fill(0U);
+        for (wope::u32 pos = 0U; pos < kCarCount; ++pos) {
+            const wope::u32 ci = race_standings[pos];
+            if (ci >= kCarCount || !finished_flags[ci]) {
+                continue;
+            }
+            const wope::u32 pts = cup_points_for_position(pos + 1U);
+            last_race_points[ci] += pts;
+            total_points[ci] += pts;
+            if (pos == 0U) {
+                ++wins[ci];
+            }
+        }
+        if (fastest_lap_car < kCarCount && finished_flags[fastest_lap_car]) {
+            last_race_points[fastest_lap_car] += 1U;
+            total_points[fastest_lap_car] += 1U;
+            ++fastest_laps[fastest_lap_car];
+        }
+        for (wope::u32 i = 0U; i < kCarCount; ++i) {
+            standings[i] = i;
+        }
+        std::sort(standings.begin(), standings.end(), [&](wope::u32 a, wope::u32 b) {
+            if (total_points[a] != total_points[b]) {
+                return total_points[a] > total_points[b];
+            }
+            if (wins[a] != wins[b]) {
+                return wins[a] > wins[b];
+            }
+            if (fastest_laps[a] != fastest_laps[b]) {
+                return fastest_laps[a] > fastest_laps[b];
+            }
+            return a < b;
+        });
+        if (race_index + 1U >= kTracksPerCup) {
+            completed = true;
+        }
+    }
 };
 
 enum class SurfaceType : wope::u8 {
@@ -233,7 +486,8 @@ inline constexpr wope::u16 kInputBtnErs = 1U << 2U;
 
 enum class ResultsTab : wope::u8 {
     Leaderboard = 0,
-    LapLog = 1
+    LapLog = 1,
+    CupStandings = 2
 };
 
 enum class SfxId : wope::u8 {

@@ -27,8 +27,11 @@ struct TrackPalette {
     wope::Color barrier_b{};
     wope::Color water_a{};
     wope::Color water_b{};
+    wope::Color accent_a{};
+    wope::Color accent_b{};
     bool has_water_backdrop{false};
     bool is_ice_track{false};
+    TrackTheme theme{TrackTheme::Park};
 };
 
 struct SplineSample {
@@ -38,12 +41,16 @@ struct SplineSample {
     wope::f32 arc_s{0.0F};
     wope::f32 curvature{0.0F};
     wope::f32 half_width{32.0F};
+    bool is_bridge{false};
 };
+
+inline constexpr wope::u8 kTrackCellBridge = 1U << 0U;
 
 struct TrackCell {
     wope::u16 nearest_sample{0U};
     wope::i16 signed_offset_q{0};
     SurfaceType surface{SurfaceType::Grass};
+    wope::u8 flags{0U};
 };
 
 struct GridSlot {
@@ -52,17 +59,32 @@ struct GridSlot {
     wope::f32 spline_s{0.0F};
 };
 
+inline constexpr wope::u8 kPropGrandstand = 0U;
+inline constexpr wope::u8 kPropTree = 1U;
+inline constexpr wope::u8 kPropPitGarage = 2U;
+inline constexpr wope::u8 kPropBuilding = 3U;
+inline constexpr wope::u8 kPropScenic = 4U;
+inline constexpr wope::u8 kPropBridgePylon = 5U;
+
 struct TrackProp {
     wope::Vec2 pos{0.0F, 0.0F};
     wope::Vec2 size{0.0F, 0.0F};
-    wope::u8 kind{0U};  // 0 = Grandstand, 1 = Tree, 2 = PitGarage
+    wope::u8 kind{0U};     // 0=Grandstand, 1=Tree, 2=PitGarage, 3=Building, 4=Scenic, 5=BridgePylon
+    wope::u8 variant{0U};  // Theme-specific visual variant
+};
+
+struct IslandZone {
+    wope::Vec2 center{0.0F, 0.0F};
+    wope::f32 radius_x{120.0F};
+    wope::f32 radius_y{90.0F};
+    wope::f32 wobble_phase{0.0F};
 };
 
 struct DestructiblePropDef {
     wope::Vec2 pos{0.0F, 0.0F};
     wope::f32 heading{0.0F};
     wope::f32 radius{5.0F};
-    wope::u8 kind{0U};  // 0 = TrafficCone, 1 = FoamBollard, 2 = WoodenCrate, 3 = FlowerPatch
+    wope::u8 kind{0U};  // 0 = TrafficCone, 1 = FoamBollard, 2 = WoodenCrate, 3 = ThemeCluster
 };
 
 struct GoalSpectator {
@@ -90,10 +112,12 @@ struct TrackQueryResult {
     wope::Vec2 tangent{1.0F, 0.0F};
     wope::Vec2 normal{0.0F, 1.0F};
     wope::f32 corridor_half_width{48.0F};
+    bool on_bridge{false};
 };
 
 struct TrackData {
     CircuitId id{CircuitId::Monza};
+    CupId cup{CupId::Classic};
     const char* name{};
     const char* short_name{};
     const char* subtitle{};
@@ -105,6 +129,8 @@ struct TrackData {
     wope::f32 total_length{0.0F};
     std::vector<SplineSample> samples{};
     std::array<GridSlot, kCarCount> grid_slots{};
+    std::vector<IslandZone> land_zones{};
+    std::vector<IslandZone> feature_zones{};
     std::vector<TrackProp> props{};
     std::vector<DestructiblePropDef> destructibles{};
     std::vector<GoalSpectator> goal_spectators{};
@@ -113,6 +139,8 @@ struct TrackData {
 
     [[nodiscard]] TrackQueryResult sample_at(wope::Vec2 world_pos) const noexcept;
     [[nodiscard]] SplineSample sample_at_distance(wope::f32 s) const noexcept;
+    [[nodiscard]] wope::f32 land_signed_distance(wope::Vec2 world_pos) const noexcept;
+    [[nodiscard]] wope::f32 feature_signed_distance(wope::Vec2 world_pos) const noexcept;
 };
 
 [[nodiscard]] TrackData build_track(CircuitId id);

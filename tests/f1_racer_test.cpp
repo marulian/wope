@@ -87,14 +87,8 @@ int test_time_formatting() {
 }
 
 int test_tracks_and_art() {
-    const std::array<f1_racer::CircuitId, 4> circuits = {
-        f1_racer::CircuitId::Monza,
-        f1_racer::CircuitId::Monaco,
-        f1_racer::CircuitId::Suzuka,
-        f1_racer::CircuitId::Arctic,
-    };
-
-    for (auto cid : circuits) {
+    for (wope::u32 raw = 0U; raw < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++raw) {
+        const auto cid = static_cast<f1_racer::CircuitId>(raw);
         const auto track = f1_racer::build_track(cid);
         if (track.samples.size() != f1_racer::kSplineSamples || track.total_length <= 1500.0F) {
             std::fprintf(stderr, "Track %u invalid length: %.2f\n",
@@ -520,17 +514,11 @@ int test_anti_cheat_sectors() {
 }
 
 int test_full_ai_races() {
-    const std::array<f1_racer::CircuitId, 4> circuits = {
-        f1_racer::CircuitId::Monza,
-        f1_racer::CircuitId::Monaco,
-        f1_racer::CircuitId::Suzuka,
-        f1_racer::CircuitId::Arctic,
-    };
-
     constexpr wope::f32 kDt = 1.0F / 60.0F;
     constexpr wope::u32 kMaxTicks = 12000U;  // 200 simulated seconds max.
 
-    for (auto cid : circuits) {
+    for (wope::u32 raw = 0U; raw < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++raw) {
+        const auto cid = static_cast<f1_racer::CircuitId>(raw);
         const auto track = f1_racer::build_track(cid);
         wope::ecs::World world{};
         wope::EventBus events{};
@@ -685,13 +673,8 @@ int test_input_frame_roundtrip() {
     }
 
     const wope::u64 raw_upper = 0xDEADBEEF12345600ULL;
-    const std::array<f1_racer::CircuitId, 4> circuits = {
-        f1_racer::CircuitId::Monza,
-        f1_racer::CircuitId::Monaco,
-        f1_racer::CircuitId::Suzuka,
-        f1_racer::CircuitId::Arctic,
-    };
-    for (const auto cid : circuits) {
+    for (wope::u32 raw = 0U; raw < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++raw) {
+        const auto cid = static_cast<f1_racer::CircuitId>(raw);
         const wope::u64 encoded = f1_racer::encode_match_seed(cid, raw_upper);
         if (f1_racer::decode_match_circuit(encoded) != cid) {
             return 72;
@@ -1362,11 +1345,9 @@ int test_world_effects() {
         return 120;
     }
 
-    // 2) All 4 circuits populate destructible trackside props.
-    const std::array<f1_racer::CircuitId, 4> cids = {
-        f1_racer::CircuitId::Monza, f1_racer::CircuitId::Monaco, f1_racer::CircuitId::Suzuka,
-        f1_racer::CircuitId::Arctic};
-    for (auto cid : cids) {
+    // 2) All 12 circuits across 3 cups populate destructible trackside props.
+    for (wope::u32 raw = 0U; raw < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++raw) {
+        const auto cid = static_cast<f1_racer::CircuitId>(raw);
         const auto tr = f1_racer::build_track(cid);
         if (tr.destructibles.size() < 12U) {
             return 121;
@@ -1703,12 +1684,16 @@ int test_weather_system() {
         return 140;
     }
 
-    // 5) Full 3-lap AI races finish cleanly under Cloudy & Rain (including tight Monaco & icy Arctic).
-    const std::array<std::pair<f1_racer::CircuitId, f1_racer::WeatherType>, 4> weather_races = {{
+    // 5) Full 3-lap AI races finish cleanly under Cloudy & Rain across all 3 cups.
+    const std::array<std::pair<f1_racer::CircuitId, f1_racer::WeatherType>, 8> weather_races = {{
         {f1_racer::CircuitId::Monza, f1_racer::WeatherType::Rain},
         {f1_racer::CircuitId::Monaco, f1_racer::WeatherType::Rain},
         {f1_racer::CircuitId::Suzuka, f1_racer::WeatherType::Cloudy},
         {f1_racer::CircuitId::Arctic, f1_racer::WeatherType::Rain},
+        {f1_racer::CircuitId::Islands, f1_racer::WeatherType::Rain},
+        {f1_racer::CircuitId::Mountains, f1_racer::WeatherType::Rain},
+        {f1_racer::CircuitId::Volcano, f1_racer::WeatherType::Cloudy},
+        {f1_racer::CircuitId::Galaxy, f1_racer::WeatherType::Rain},
     }};
     for (const auto& [cid, weather] : weather_races) {
         const auto track = f1_racer::build_track(cid);
@@ -1939,6 +1924,113 @@ int test_weather_system() {
     return 0;
 }
 
+int test_cups_and_islands_bridges() {
+    // 1) Verify 3 Cups x 4 Maps = 12 unique circuits covering every CircuitId cleanly.
+    std::array<bool, static_cast<wope::usize>(f1_racer::CircuitId::Count)> seen{};
+    if (f1_racer::kCupCount != 3U || f1_racer::kTracksPerCup != 4U ||
+        static_cast<wope::u32>(f1_racer::CircuitId::Count) != 12U) {
+        return 160;
+    }
+    for (wope::u32 c = 0U; c < f1_racer::kCupCount; ++c) {
+        const auto cup = static_cast<f1_racer::CupId>(c);
+        const auto info = f1_racer::get_cup_info(cup);
+        if (info.id != cup || info.name == nullptr || info.short_name == nullptr) {
+            return 161;
+        }
+        for (wope::u32 s = 0U; s < f1_racer::kTracksPerCup; ++s) {
+            const f1_racer::CircuitId cid = info.circuits[s];
+            const auto idx = static_cast<wope::usize>(cid);
+            if (idx >= seen.size() || seen[idx]) {
+                return 162;
+            }
+            seen[idx] = true;
+            if (f1_racer::cup_of_circuit(cid) != cup || f1_racer::circuit_slot_in_cup(cid) != s ||
+                f1_racer::circuit_for_cup_slot(cup, s) != cid) {
+                return 163;
+            }
+        }
+    }
+    for (bool ok : seen) {
+        if (!ok) {
+            return 164;
+        }
+    }
+
+    // 2) Verify Archipelago Islands has 4 islands, genuine bridges over water, and pylons.
+    const auto islands = f1_racer::build_track(f1_racer::CircuitId::Islands);
+    if (islands.land_zones.size() != 4U || islands.palette.theme != f1_racer::TrackTheme::Islands) {
+        return 165;
+    }
+    wope::u32 bridge_samples = 0U;
+    wope::u32 land_samples = 0U;
+    wope::u32 bridge_transitions = 0U;
+    const wope::usize n = islands.samples.size();
+    for (wope::usize i = 0U; i < n; ++i) {
+        if (islands.samples[i].is_bridge) {
+            ++bridge_samples;
+        } else {
+            ++land_samples;
+        }
+        if (islands.samples[i].is_bridge != islands.samples[(i + 1U) % n].is_bridge) {
+            ++bridge_transitions;
+        }
+    }
+    if (bridge_samples < 40U || land_samples < 80U || bridge_transitions < 8U) {
+        std::fprintf(stderr, "Islands bridge check failed: bridge=%u land=%u transitions=%u\n",
+                     bridge_samples, land_samples, bridge_transitions);
+        return 166;
+    }
+    for (wope::u32 slot = 0U; slot < f1_racer::kCarCount; ++slot) {
+        const auto q = islands.sample_at(islands.grid_slots[slot].pos);
+        if (q.on_bridge || q.surface != f1_racer::SurfaceType::Asphalt) {
+            return 167;
+        }
+    }
+    wope::u32 pylon_count = 0U;
+    for (const auto& prop : islands.props) {
+        if (prop.kind == f1_racer::kPropBridgePylon) {
+            ++pylon_count;
+        }
+    }
+    if (pylon_count < 8U) {
+        return 168;
+    }
+
+    // 3) Verify 4-race Cup Championship points, fastest lap bonus, DNF exclusion, & completion.
+    f1_racer::CupChampionshipState cup{};
+    cup.start(f1_racer::CupId::Horizon);
+    if (!cup.active || cup.completed || cup.current_circuit() != f1_racer::CircuitId::Beach) {
+        return 169;
+    }
+    const std::array<wope::u32, f1_racer::kCarCount> order_r1{{3U, 0U, 1U, 2U, 4U, 5U}};
+    const std::array<bool, f1_racer::kCarCount> fin_r1{{true, true, true, true, true, false}};
+    cup.record_race(order_r1, fin_r1, 3U);
+    // Car 3 won (10 pts) + fastest lap (+1) = 11 pts; Car 5 DNF = 0 pts.
+    if (cup.total_points[3] != 11U || cup.total_points[0] != 6U || cup.total_points[5] != 0U ||
+        cup.wins[3] != 1U || cup.fastest_laps[3] != 1U || cup.standings[0] != 3U || cup.completed) {
+        return 170;
+    }
+    // Duplicate recording for the same race must be ignored.
+    cup.record_race(order_r1, fin_r1, 3U);
+    if (cup.total_points[3] != 11U) {
+        return 171;
+    }
+    for (wope::u32 r = 1U; r < f1_racer::kTracksPerCup; ++r) {
+        cup.race_index = r;
+        cup.race_recorded = false;
+        const std::array<wope::u32, f1_racer::kCarCount> ord{{0U, 3U, 1U, 2U, 4U, 5U}};
+        const std::array<bool, f1_racer::kCarCount> fin{{true, true, true, true, true, true}};
+        cup.record_race(ord, fin, 0U);
+    }
+    // Car 0 won 3 races with FL (6 + 3*11 = 39); Car 3 had 11 + 3*6 = 29.
+    if (!cup.completed || cup.standings[0] != 0U || cup.total_points[0] != 39U ||
+        cup.total_points[3] != 29U || cup.wins[0] != 3U) {
+        return 172;
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1946,6 +2038,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_tracks_and_art(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_cups_and_islands_bridges(); rc != 0) {
         return rc;
     }
     if (const int rc = test_physics_and_barriers(); rc != 0) {
