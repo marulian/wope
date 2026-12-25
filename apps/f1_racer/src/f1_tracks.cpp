@@ -251,7 +251,7 @@ void bake_track_grid(TrackData& track) {
     // (abs_off == corridor_half_width) using the two-pass Felzenszwalb-Huttenlocher EDT.
     // This guarantees wall collisions match visible barriers on razor-sharp concave corners
     // without invisible V-tip cushions or flipped normals.
-    constexpr wope::f32 kEdtInf = 1.0e12F;
+    constexpr wope::f32 kEdtInf = 1.0e7F;
     constexpr wope::f32 kZInf = 1.0e20F;
     constexpr wope::i32 kW = static_cast<wope::i32>(kGridWidth);
     constexpr wope::i32 kH = static_cast<wope::i32>(kGridHeight);

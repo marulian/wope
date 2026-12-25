@@ -389,10 +389,11 @@ int test_physics_and_barriers() {
         // visible Barrier/outside cell within 8.5 px (proving no invisible V-tip wall), and
         // stepping inward along inward_normal must strictly increase signed_distance.
         constexpr wope::i32 kSearchR = 5;  // 5 cells = 10 px
+        constexpr wope::f32 kCellF = static_cast<wope::f32>(f1_racer::kGridCellSize);
         for (wope::u32 gy = 6U; gy + 6U < f1_racer::kGridHeight; gy += 2U) {
             for (wope::u32 gx = 6U; gx + 6U < f1_racer::kGridWidth; gx += 2U) {
-                const wope::Vec2 p{(static_cast<wope::f32>(gx) + 0.5F) * f1_racer::kGridCellSize,
-                                   (static_cast<wope::f32>(gy) + 0.5F) * f1_racer::kGridCellSize};
+                const wope::Vec2 p{(static_cast<wope::f32>(gx) + 0.5F) * kCellF,
+                                   (static_cast<wope::f32>(gy) + 0.5F) * kCellF};
                 const auto bq = tr.sample_barrier(p);
                 if (bq.signed_distance < 5.5F || bq.signed_distance > 6.5F) {
                     continue;
@@ -406,9 +407,8 @@ int test_physics_and_barriers() {
                         const wope::f32 nad =
                             std::abs(static_cast<wope::f32>(nc.signed_offset_q) / 16.0F);
                         if (nad >= tr.corridor_half_width) {
-                            const wope::Vec2 bp{
-                                (static_cast<wope::f32>(nx) + 0.5F) * f1_racer::kGridCellSize,
-                                (static_cast<wope::f32>(ny) + 0.5F) * f1_racer::kGridCellSize};
+                            const wope::Vec2 bp{(static_cast<wope::f32>(nx) + 0.5F) * kCellF,
+                                                (static_cast<wope::f32>(ny) + 0.5F) * kCellF};
                             min_b_sq = std::min(min_b_sq, wope::distance_sq(p, bp));
                         }
                     }
@@ -428,6 +428,42 @@ int test_physics_and_barriers() {
                     return 39;
                 }
             }
+        }
+    }
+
+    // Dynamic drive-through test: a car grazing the sharp inner corner of Coral Beach at
+    // (453, 619) — where the old centerline check triggered a phantom 18px invisible wall —
+    // must pass through cleanly without barrier impact or damage.
+    {
+        const auto beach = f1_racer::build_track(f1_racer::CircuitId::Beach);
+        const wope::Vec2 apex_clear{453.0F, 619.0F};
+        const auto bq_check = beach.sample_barrier(apex_clear);
+        if (bq_check.signed_distance <= 12.0F) {
+            return 40;
+        }
+        wope::ecs::World bw{};
+        wope::EventBus bev{};
+        auto& breg = bw.registry();
+        bw.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &beach, bev);
+        const auto bcar = bw.create_entity();
+        breg.emplace<wope::components::TransformComponent>(
+            bcar, wope::components::TransformComponent{.position = {apex_clear.x, apex_clear.y, 0.0F}});
+        breg.emplace<f1_racer::CarIdentityComponent>(
+            bcar, f1_racer::CarIdentityComponent{.car_index = 0U, .is_player = true});
+        breg.emplace<f1_racer::CarInputComponent>(
+            bcar, f1_racer::CarInputComponent{.throttle = 1.0F});
+        breg.emplace<f1_racer::CarPhysicsComponent>(
+            bcar, f1_racer::CarPhysicsComponent{
+                      .heading = 0.0F,
+                      .velocity = {120.0F, 0.0F},
+                      .forward_speed = 120.0F,
+                  });
+        for (int i = 0; i < 6; ++i) {
+            bw.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        const auto& bph = breg.get<f1_racer::CarPhysicsComponent>(bcar);
+        if (bph.hit_cooldown > 0.0F || bph.health < bph.max_health) {
+            return 41;
         }
     }
     return 0;

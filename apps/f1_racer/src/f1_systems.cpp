@@ -1163,7 +1163,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             tfb.position.x += n.x * overlap;
             tfb.position.y += n.y * overlap;
 
-            // Keep both separated cars cleanly inside the visible barrier SDF.
+            // Keep both separated cars cleanly inside the visible barrier SDF and map bounds.
             for (const auto pair_e : {entities.data[i], entities.data[j]}) {
                 auto& ptf = registry.get<wope::components::TransformComponent>(pair_e);
                 const auto& pph = registry.get<CarPhysicsComponent>(pair_e);
@@ -1174,6 +1174,10 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                     ptf.position.x += pbq.inward_normal.x * ppush;
                     ptf.position.y += pbq.inward_normal.y * ppush;
                 }
+                ptf.position.x = std::clamp(ptf.position.x, pph.collision_radius,
+                                            static_cast<wope::f32>(kTrackWidth) - pph.collision_radius);
+                ptf.position.y = std::clamp(ptf.position.y, pph.collision_radius,
+                                            static_cast<wope::f32>(kTrackHeight) - pph.collision_radius);
             }
 
             const wope::Vec2 rel_v = pb.velocity - pa.velocity;
