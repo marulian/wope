@@ -1096,19 +1096,19 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             });
         }
 
-        // Integrate position and enforce barrier wall containment.
+        // Integrate position and enforce exact visible-barrier SDF containment.
         wope::Vec2 next_pos = pos + phys.velocity * dt;
-        const TrackQueryResult next_q = track_->sample_at(next_pos);
-        const wope::f32 max_off = std::max(8.0F, next_q.corridor_half_width - phys.collision_radius);
-        if (std::abs(next_q.signed_offset) > max_off) {
-            const wope::f32 sign = next_q.signed_offset >= 0.0F ? 1.0F : -1.0F;
-            const wope::f32 push = max_off - std::abs(next_q.signed_offset);
-            next_pos += next_q.normal * (sign * push);
+        const BarrierQueryResult bq = track_->sample_barrier(next_pos);
+        if (bq.signed_distance < phys.collision_radius) {
+            const wope::Vec2 inward_n = bq.inward_normal;
+            const wope::f32 push = phys.collision_radius - bq.signed_distance;
+            next_pos += inward_n * push;
 
-            const wope::f32 out_v = wope::dot(phys.velocity, next_q.normal) * sign;
+            const wope::f32 out_v = -wope::dot(phys.velocity, inward_n);
             if (out_v > 0.0F) {
-                const wope::f32 tan_v = wope::dot(phys.velocity, next_q.tangent);
-                phys.velocity = next_q.tangent * (tan_v * 0.80F) - next_q.normal * (sign * out_v * 0.15F);
+                const wope::Vec2 wall_tan{-inward_n.y, inward_n.x};
+                const wope::f32 tan_v = wope::dot(phys.velocity, wall_tan);
+                phys.velocity = wall_tan * (tan_v * 0.80F) + inward_n * (out_v * 0.15F);
                 phys.forward_speed = wope::dot(phys.velocity, fwd);
                 phys.lateral_speed = wope::dot(phys.velocity, right);
 
@@ -1162,6 +1162,19 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             tfa.position.y -= n.y * overlap;
             tfb.position.x += n.x * overlap;
             tfb.position.y += n.y * overlap;
+
+            // Keep both separated cars cleanly inside the visible barrier SDF.
+            for (const auto pair_e : {entities.data[i], entities.data[j]}) {
+                auto& ptf = registry.get<wope::components::TransformComponent>(pair_e);
+                const auto& pph = registry.get<CarPhysicsComponent>(pair_e);
+                const BarrierQueryResult pbq =
+                    track_->sample_barrier({ptf.position.x, ptf.position.y});
+                if (pbq.signed_distance < pph.collision_radius) {
+                    const wope::f32 ppush = pph.collision_radius - pbq.signed_distance;
+                    ptf.position.x += pbq.inward_normal.x * ppush;
+                    ptf.position.y += pbq.inward_normal.y * ppush;
+                }
+            }
 
             const wope::Vec2 rel_v = pb.velocity - pa.velocity;
             const wope::f32 sep_v = wope::dot(rel_v, n);

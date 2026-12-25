@@ -376,6 +376,60 @@ int test_physics_and_barriers() {
             return 35;
         }
     }
+
+    // Verify sharp-corner Barrier SDF matches visible barriers with zero invisible walls
+    // and valid inward normals on tight-hairpin tracks (Suzuka & Coral Beach).
+    for (const auto cid : {f1_racer::CircuitId::Suzuka, f1_racer::CircuitId::Beach}) {
+        const auto tr = f1_racer::build_track(cid);
+        if (tr.barrier_sdf_q.size() !=
+            static_cast<wope::usize>(f1_racer::kGridWidth) * f1_racer::kGridHeight) {
+            return 37;
+        }
+        // Any point strictly inside the collision boundary (sdf in [5.5, 6.5] px) must have a
+        // visible Barrier/outside cell within 8.5 px (proving no invisible V-tip wall), and
+        // stepping inward along inward_normal must strictly increase signed_distance.
+        constexpr wope::i32 kSearchR = 5;  // 5 cells = 10 px
+        for (wope::u32 gy = 6U; gy + 6U < f1_racer::kGridHeight; gy += 2U) {
+            for (wope::u32 gx = 6U; gx + 6U < f1_racer::kGridWidth; gx += 2U) {
+                const wope::Vec2 p{(static_cast<wope::f32>(gx) + 0.5F) * f1_racer::kGridCellSize,
+                                   (static_cast<wope::f32>(gy) + 0.5F) * f1_racer::kGridCellSize};
+                const auto bq = tr.sample_barrier(p);
+                if (bq.signed_distance < 5.5F || bq.signed_distance > 6.5F) {
+                    continue;
+                }
+                wope::f32 min_b_sq = 1.0e9F;
+                for (wope::i32 dy = -kSearchR; dy <= kSearchR; ++dy) {
+                    for (wope::i32 dx = -kSearchR; dx <= kSearchR; ++dx) {
+                        const wope::u32 nx = static_cast<wope::u32>(static_cast<wope::i32>(gx) + dx);
+                        const wope::u32 ny = static_cast<wope::u32>(static_cast<wope::i32>(gy) + dy);
+                        const auto& nc = tr.grid[ny * f1_racer::kGridWidth + nx];
+                        const wope::f32 nad =
+                            std::abs(static_cast<wope::f32>(nc.signed_offset_q) / 16.0F);
+                        if (nad >= tr.corridor_half_width) {
+                            const wope::Vec2 bp{
+                                (static_cast<wope::f32>(nx) + 0.5F) * f1_racer::kGridCellSize,
+                                (static_cast<wope::f32>(ny) + 0.5F) * f1_racer::kGridCellSize};
+                            min_b_sq = std::min(min_b_sq, wope::distance_sq(p, bp));
+                        }
+                    }
+                }
+                if (std::sqrt(min_b_sq) > 8.5F) {
+                    std::fprintf(stderr,
+                                 "Invisible wall detected on %s at (%.0f,%.0f): barrier dist=%.1f\n",
+                                 tr.short_name, p.x, p.y, std::sqrt(min_b_sq));
+                    return 38;
+                }
+                const auto inward_step = tr.sample_barrier(p + bq.inward_normal * 3.0F);
+                if (inward_step.signed_distance <= bq.signed_distance + 1.0F) {
+                    std::fprintf(stderr,
+                                 "Bad barrier normal on %s at (%.0f,%.0f): sdf %.2f -> %.2f\n",
+                                 tr.short_name, p.x, p.y, bq.signed_distance,
+                                 inward_step.signed_distance);
+                    return 39;
+                }
+            }
+        }
+    }
     return 0;
 }
 

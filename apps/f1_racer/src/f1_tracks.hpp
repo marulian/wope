@@ -115,6 +115,11 @@ struct TrackQueryResult {
     bool on_bridge{false};
 };
 
+struct BarrierQueryResult {
+    wope::f32 signed_distance{100.0F};     // > 0 strictly inside corridor, <= 0 on/outside visible barrier
+    wope::Vec2 inward_normal{0.0F, 0.0F};  // Unit vector pointing away from the closest visible barrier
+};
+
 struct TrackData {
     CircuitId id{CircuitId::Monza};
     CupId cup{CupId::Classic};
@@ -136,8 +141,10 @@ struct TrackData {
     std::vector<GoalSpectator> goal_spectators{};
     std::vector<GoalFenceSegment> goal_fences{};
     std::vector<TrackCell> grid{};
+    std::vector<wope::i16> barrier_sdf_q{};
 
     [[nodiscard]] TrackQueryResult sample_at(wope::Vec2 world_pos) const noexcept;
+    [[nodiscard]] BarrierQueryResult sample_barrier(wope::Vec2 world_pos) const noexcept;
     [[nodiscard]] SplineSample sample_at_distance(wope::f32 s) const noexcept;
     [[nodiscard]] wope::f32 land_signed_distance(wope::Vec2 world_pos) const noexcept;
     [[nodiscard]] wope::f32 feature_signed_distance(wope::Vec2 world_pos) const noexcept;
