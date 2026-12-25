@@ -1030,10 +1030,10 @@ TrackData build_track(CircuitId id) {
             track.name = "VALLEY VILLAGE";
             track.short_name = "VALLEY";
             track.subtitle = "COTTAGES, WHEAT FIELDS AND COBBLES";
-            track.road_half_width = 31.0F;
+            track.road_half_width = 32.5F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 9.0F;
-            track.corridor_half_width = 47.0F;
+            track.corridor_half_width = 49.5F;
             track.palette = TrackPalette{
                 .turf_a = {86U, 142U, 64U, 255U},
                 .turf_b = {72U, 124U, 52U, 255U},
@@ -1056,11 +1056,11 @@ TrackData build_track(CircuitId id) {
                 .theme = TrackTheme::Village,
             };
             control_points = {
-                {280.0F, 130.0F}, {520.0F, 130.0F}, {745.0F, 132.0F}, {880.0F, 185.0F},
-                {890.0F, 315.0F}, {765.0F, 375.0F}, {650.0F, 320.0F}, {630.0F, 455.0F},
-                {795.0F, 520.0F}, {855.0F, 635.0F}, {670.0F, 662.0F}, {480.0F, 620.0F},
-                {320.0F, 658.0F}, {150.0F, 600.0F}, {135.0F, 445.0F}, {255.0F, 345.0F},
-                {145.0F, 225.0F},
+                {280.0F, 130.0F}, {520.0F, 130.0F}, {745.0F, 132.0F}, {880.0F, 190.0F},
+                {888.0F, 315.0F}, {770.0F, 365.0F}, {665.0F, 335.0F}, {650.0F, 455.0F},
+                {800.0F, 520.0F}, {855.0F, 635.0F}, {670.0F, 662.0F}, {480.0F, 622.0F},
+                {320.0F, 656.0F}, {155.0F, 595.0F}, {140.0F, 445.0F}, {240.0F, 345.0F},
+                {150.0F, 225.0F},
             };
             break;
 
@@ -1198,10 +1198,10 @@ TrackData build_track(CircuitId id) {
             track.name = "MAGMA VOLCANO";
             track.short_name = "MAGMA";
             track.subtitle = "BASALT CALDERA AND MOLTEN LAVA RIVERS";
-            track.road_half_width = 31.0F;
+            track.road_half_width = 32.5F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 9.0F;
-            track.corridor_half_width = 46.0F;
+            track.corridor_half_width = 49.0F;
             track.palette = TrackPalette{
                 .turf_a = {54U, 42U, 42U, 255U},
                 .turf_b = {40U, 30U, 32U, 255U},
@@ -1232,7 +1232,7 @@ TrackData build_track(CircuitId id) {
             control_points = {
                 {275.0F, 132.0F}, {525.0F, 132.0F}, {770.0F, 135.0F}, {890.0F, 215.0F},
                 {845.0F, 345.0F}, {895.0F, 495.0F}, {815.0F, 635.0F}, {640.0F, 660.0F},
-                {510.0F, 565.0F}, {380.0F, 660.0F}, {195.0F, 630.0F}, {130.0F, 485.0F},
+                {510.0F, 584.0F}, {380.0F, 660.0F}, {195.0F, 630.0F}, {130.0F, 485.0F},
                 {215.0F, 370.0F}, {135.0F, 240.0F},
             };
             break;
