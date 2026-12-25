@@ -46,11 +46,12 @@ public:
     [[nodiscard]] TextureHandle ui_target() const noexcept { return ui_canvas_; }
     [[nodiscard]] TextureHandle screen_target() const noexcept { return screen_canvas_; }
 
-    void begin_world(Renderer& renderer, Color clear_color) const;
-    void begin_hud(Renderer& renderer) const;
-    void begin_hud(Renderer& renderer, Color clear_color) const;
-    void begin_ui(Renderer& renderer, Color clear_color = Color{0U, 0U, 0U, 0U}) const;
-    void begin_screen(Renderer& renderer, Color clear_color) const;
+    /// Binds and clears the offscreen target; returns false without binding if target was not created.
+    bool begin_world(Renderer& renderer, Color clear_color) const;
+    bool begin_hud(Renderer& renderer) const;
+    bool begin_hud(Renderer& renderer, Color clear_color) const;
+    bool begin_ui(Renderer& renderer, Color clear_color = Color{0U, 0U, 0U, 0U}) const;
+    bool begin_screen(Renderer& renderer, Color clear_color) const;
 
     void blit_world(Renderer& renderer, const RectF& src, const RectF& dst) const;
     void blit_hud(Renderer& renderer, const RectF& dst) const;

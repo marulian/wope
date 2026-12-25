@@ -79,6 +79,9 @@ std::vector<u8> build_cloud_shadow_rgba(u32 width, u32 height, f32 art_scale, Co
 
 void draw_parallax_rain(Renderer& renderer, const Vec2& world_origin, const Vec2& canvas_size,
                         f32 clock_sec, const ParallaxRainConfig& cfg) {
+    if (canvas_size.x <= 0.0F || canvas_size.y <= 0.0F || cfg.drop_count == 0U) {
+        return;
+    }
     const u32 cw_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.x)));
     const u32 ch_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.y)));
     const f32 kS = cfg.pixels_per_unit > 0.0F ? cfg.pixels_per_unit : 1.0F;
@@ -106,25 +109,32 @@ void draw_parallax_rain(Renderer& renderer, const Vec2& world_origin, const Vec2
 void draw_drifting_cloud_shadows(Renderer& renderer, TextureHandle cloud_tex,
                                  const Vec2& world_origin, const Vec2& canvas_size, f32 clock_sec,
                                  const CloudShadowLayerConfig& cfg) {
-    if (!cloud_tex.valid() || cfg.cloud_count == 0U) {
+    if (!cloud_tex.valid() || cfg.cloud_count == 0U || canvas_size.x <= 0.0F ||
+        canvas_size.y <= 0.0F || cfg.world_size.x <= 0.0F || cfg.world_size.y <= 0.0F ||
+        cfg.texture_size.x <= 0.0F || cfg.texture_size.y <= 0.0F) {
         return;
     }
     const f32 kS = cfg.pixels_per_unit > 0.0F ? cfg.pixels_per_unit : 1.0F;
-    const f32 wrap_w = cfg.world_size.x + 280.0F;
-    const f32 wrap_h = cfg.world_size.y + 220.0F;
+    const f32 pad_x = std::max(64.0F, cfg.texture_size.x / kS);
+    const f32 pad_y = std::max(48.0F, cfg.texture_size.y / kS);
+    const f32 wrap_w = cfg.world_size.x + pad_x * 2.0F;
+    const f32 wrap_h = cfg.world_size.y + pad_y * 2.0F;
+    const u32 scatter_x = static_cast<u32>(std::max(1.0F, std::round(wrap_w)));
+    const u32 scatter_y = static_cast<u32>(std::max(1.0F, std::round(wrap_h)));
+    const f32 cull_margin = std::max(cfg.texture_size.x, cfg.texture_size.y) * 0.75F;
     const RectF src{0.0F, 0.0F, cfg.texture_size.x, cfg.texture_size.y};
 
     for (u32 ci = 0U; ci < cfg.cloud_count; ++ci) {
         const u32 h = hash_2d(ci, 4099U, 17U);
-        const f32 sx = static_cast<f32>(h % 900U);
-        const f32 sy = static_cast<f32>((h >> 10U) % 700U);
+        const f32 sx = static_cast<f32>(h % scatter_x);
+        const f32 sy = static_cast<f32>((h >> 10U) % scatter_y);
         const f32 drift_x = cfg.base_drift_x + static_cast<f32>(ci) * cfg.drift_x_step;
         const f32 drift_y = cfg.base_drift_y + static_cast<f32>(ci & 1U) * cfg.drift_y_alt;
-        const f32 wx = wrap_positive(sx + clock_sec * drift_x, wrap_w) - 140.0F;
-        const f32 wy = wrap_positive(sy + clock_sec * drift_y, wrap_h) - 110.0F;
+        const f32 wx = wrap_positive(sx + clock_sec * drift_x, wrap_w) - pad_x;
+        const f32 wy = wrap_positive(sy + clock_sec * drift_y, wrap_h) - pad_y;
 
         const Vec2 cp = components::snap_to_canvas_grid(Vec2{wx, wy} * kS, world_origin);
-        if (!components::is_visible_on_canvas(cp, {0.0F, 0.0F}, canvas_size, 96.0F * kS)) {
+        if (!components::is_visible_on_canvas(cp, {0.0F, 0.0F}, canvas_size, cull_margin)) {
             continue;
         }
         const FlipMode flip = (ci & 1U) == 0U ? FlipMode::None : FlipMode::Horizontal;
@@ -139,6 +149,9 @@ void draw_drifting_cloud_shadows(Renderer& renderer, TextureHandle cloud_tex,
 
 void draw_parallax_wind_gusts(Renderer& renderer, const Vec2& world_origin, const Vec2& canvas_size,
                               f32 clock_sec, const WindGustConfig& cfg) {
+    if (canvas_size.x <= 0.0F || canvas_size.y <= 0.0F || cfg.streak_count == 0U) {
+        return;
+    }
     const u32 cw_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.x)));
     const u32 ch_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.y)));
     const f32 kS = cfg.pixels_per_unit > 0.0F ? cfg.pixels_per_unit : 1.0F;
@@ -162,6 +175,9 @@ void draw_parallax_wind_gusts(Renderer& renderer, const Vec2& world_origin, cons
 
 void draw_parallax_motes(Renderer& renderer, const Vec2& world_origin, const Vec2& canvas_size,
                          f32 clock_sec, const AmbientMotesConfig& cfg) {
+    if (canvas_size.x <= 0.0F || canvas_size.y <= 0.0F || cfg.count == 0U) {
+        return;
+    }
     const u32 cw_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.x)));
     const u32 ch_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.y)));
     const f32 kS = cfg.pixels_per_unit > 0.0F ? cfg.pixels_per_unit : 1.0F;
@@ -208,12 +224,15 @@ void draw_parallax_motes(Renderer& renderer, const Vec2& world_origin, const Vec
 
 void draw_shooting_stars(Renderer& renderer, const Vec2& canvas_size, f32 clock_sec, u32 count,
                          f32 pixels_per_unit, Color trail_color, Color head_color) {
+    if (canvas_size.x <= 0.0F || canvas_size.y <= 0.0F || count == 0U) {
+        return;
+    }
     const u32 cw_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.x)));
     const u32 ch_u = static_cast<u32>(std::max(1.0F, std::round(canvas_size.y)));
     const f32 kS = pixels_per_unit > 0.0F ? pixels_per_unit : 1.0F;
 
     for (u32 si = 0U; si < count; ++si) {
-        const f32 cycle = std::fmod(clock_sec * 0.55F + static_cast<f32>(si) * 0.37F, 1.0F);
+        const f32 cycle = wrap_positive(clock_sec * 0.55F + static_cast<f32>(si) * 0.37F, 1.0F);
         if (cycle > 0.24F) {
             continue;
         }
@@ -229,6 +248,9 @@ void draw_shooting_stars(Renderer& renderer, const Vec2& canvas_size, f32 clock_
 
 void draw_screen_sunbeams(Renderer& renderer, const RectF& area, f32 clock_sec, f32 scale,
                           Color color) {
+    if (area.w <= 0.0F || area.h <= 0.0F) {
+        return;
+    }
     const f32 kS = scale > 0.0F ? scale : 1.0F;
     const f32 sway = std::sin(clock_sec * 0.9F) * 6.0F * kS;
     renderer.draw_dithered_triangle(
@@ -243,12 +265,17 @@ void draw_screen_sunbeams(Renderer& renderer, const RectF& area, f32 clock_sec, 
 
 void draw_screen_haze_fringe(Renderer& renderer, const RectF& area, f32 clock_sec, f32 scale,
                              Color color) {
+    if (area.w <= 0.0F || area.h <= 0.0F) {
+        return;
+    }
     const f32 kS = scale > 0.0F ? scale : 1.0F;
-    const i32 phase = static_cast<i32>(clock_sec * 12.0F * kS);
+    const i32 phase = static_cast<i32>(std::floor(clock_sec * 12.0F * kS));
     const i32 width_i = static_cast<i32>(area.w);
-    for (i32 row = 0; row < 6; ++row) {
+    const i32 max_rows = std::min(6, static_cast<i32>(area.h));
+    for (i32 row = 0; row < max_rows; ++row) {
         const i32 stride = 4 + row * 2;
-        for (i32 px = (phase + row * 3) % stride; px < width_i; px += stride) {
+        const i32 start_px = ((phase + row * 3) % stride + stride) % stride;
+        for (i32 px = start_px; px < width_i; px += stride) {
             renderer.draw_point({area.x + static_cast<f32>(px), area.y + static_cast<f32>(row)},
                                 color);
         }
@@ -257,6 +284,9 @@ void draw_screen_haze_fringe(Renderer& renderer, const RectF& area, f32 clock_se
 
 void draw_screen_rain(Renderer& renderer, const RectF& area, f32 clock_sec, u32 drop_count,
                       f32 scale, Color color) {
+    if (area.w <= 0.0F || area.h <= 0.0F || drop_count == 0U) {
+        return;
+    }
     const f32 kS = scale > 0.0F ? scale : 1.0F;
     const u32 w_u = static_cast<u32>(std::max(1.0F, std::round(area.w)));
     const u32 h_u = static_cast<u32>(std::max(1.0F, std::round(area.h)));
@@ -274,7 +304,7 @@ void draw_screen_rain(Renderer& renderer, const RectF& area, f32 clock_sec, u32 
 
 void draw_screen_lightning_flash(Renderer& renderer, const RectF& area, f32 remaining_sec,
                                  f32 scale) {
-    if (remaining_sec <= 0.0F) {
+    if (remaining_sec <= 0.0F || area.w <= 0.0F || area.h <= 0.0F) {
         return;
     }
     const f32 kS = scale > 0.0F ? scale : 1.0F;
@@ -290,7 +320,7 @@ void draw_screen_lightning_flash(Renderer& renderer, const RectF& area, f32 rema
 }
 
 void draw_screen_impact_flash(Renderer& renderer, const RectF& area, f32 remaining_sec, f32 scale) {
-    if (remaining_sec <= 0.0F) {
+    if (remaining_sec <= 0.0F || area.w <= 0.0F || area.h <= 0.0F) {
         return;
     }
     const f32 kS = scale > 0.0F ? scale : 1.0F;

@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
+#include <limits>
 
 namespace wope {
 
@@ -21,11 +21,13 @@ void edt_1d(const f32* f, f32* out, i32 len, std::vector<i32>& v,
     z[1] = kZInf;
 
     for (i32 q = 1; q < len; ++q) {
-        const f32 fq = f[q] + static_cast<f32>(q * q);
+        const f32 qf = static_cast<f32>(q);
+        const f32 fq = f[q] + qf * qf;
         while (true) {
             const i32 vk = v[static_cast<usize>(k)];
-            const f32 fvk = f[vk] + static_cast<f32>(vk * vk);
-            const f32 s = (fq - fvk) / static_cast<f32>(2 * (q - vk));
+            const f32 vkf = static_cast<f32>(vk);
+            const f32 fvk = f[vk] + vkf * vkf;
+            const f32 s = (fq - fvk) / (2.0F * (qf - vkf));
             if (s <= z[static_cast<usize>(k)]) {
                 --k;
                 if (k < 0) {
@@ -110,8 +112,13 @@ SignedDistanceField2D SignedDistanceField2D::build_from_mask(u32 width, u32 heig
                                                              std::span<const u8> inside_mask,
                                                              Vec2 origin) {
     SignedDistanceField2D result{};
+    const u32 max_i32_u = static_cast<u32>(std::numeric_limits<i32>::max());
+    if (width == 0U || height == 0U || width > max_i32_u || height > max_i32_u ||
+        !std::isfinite(cell_size) || cell_size <= 0.0F) {
+        return result;
+    }
     const usize total_cells = static_cast<usize>(width) * static_cast<usize>(height);
-    if (width == 0U || height == 0U || cell_size <= 0.0F || inside_mask.size() != total_cells) {
+    if (inside_mask.size() != total_cells) {
         return result;
     }
 
@@ -140,13 +147,14 @@ SignedDistanceField2D SignedDistanceField2D::build_from_mask(u32 width, u32 heig
     compute_edt_2d(dist_in_sq, width, height, edt_v, edt_z, col_in, col_out, tmp);
     compute_edt_2d(dist_out_sq, width, height, edt_v, edt_z, col_in, col_out, tmp);
 
+    constexpr f32 kMinQ = static_cast<f32>(std::numeric_limits<i16>::min());
+    constexpr f32 kMaxQ = static_cast<f32>(std::numeric_limits<i16>::max());
     result.sdf_q_.resize(total_cells);
     for (usize idx = 0U; idx < total_cells; ++idx) {
         const bool inside = inside_mask[idx] != 0U;
         const f32 sdf = inside ? ((std::sqrt(dist_in_sq[idx]) - 0.5F) * cell_size)
                                : -((std::sqrt(dist_out_sq[idx]) - 0.5F) * cell_size);
-        const f32 clamped_q =
-            std::clamp(sdf * kQuantScale, static_cast<f32>(INT16_MIN), static_cast<f32>(INT16_MAX));
+        const f32 clamped_q = std::clamp(sdf * kQuantScale, kMinQ, kMaxQ);
         result.sdf_q_[idx] = static_cast<i16>(std::lround(clamped_q));
     }
 
