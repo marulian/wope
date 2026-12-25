@@ -12,6 +12,29 @@ namespace f1_racer {
 
 namespace {
 
+[[nodiscard]] wope::f32 evaluate_zones_sdf(const std::vector<IslandZone>& zones,
+                                           wope::Vec2 world_pos) noexcept {
+    if (zones.empty()) {
+        return 1000.0F;
+    }
+    wope::f32 best = 1000.0F;
+    for (const auto& z : zones) {
+        const wope::Vec2 d = world_pos - z.center;
+        const wope::f32 theta = std::atan2(d.y, d.x);
+        const wope::f32 wobble = 1.0F + 0.06F * std::sin(3.0F * theta + z.wobble_phase) +
+                                 0.035F * std::cos(5.0F * theta - z.wobble_phase * 0.7F);
+        const wope::f32 rx = std::max(8.0F, z.radius_x * wobble);
+        const wope::f32 ry = std::max(8.0F, z.radius_y * wobble);
+        const wope::f32 nx = d.x / rx;
+        const wope::f32 ny = d.y / ry;
+        const wope::f32 norm_r = std::sqrt(nx * nx + ny * ny);
+        const wope::f32 avg_r = 0.5F * (rx + ry);
+        const wope::f32 sdf = (norm_r - 1.0F) * avg_r;
+        best = std::min(best, sdf);
+    }
+    return best;
+}
+
 void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
     const auto& src = spline.samples();
     track.samples.clear();
@@ -24,6 +47,7 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
             .arc_s = s.arc_s,
             .curvature = s.curvature,
             .half_width = track.road_half_width,
+            .is_bridge = false,
         });
     }
     track.total_length = spline.total_length();
@@ -54,6 +78,12 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
     }
 
     copy_spline_samples(track, spline);
+
+    if (track.palette.theme == TrackTheme::Islands && !track.land_zones.empty()) {
+        for (auto& smp : track.samples) {
+            smp.is_bridge = (track.land_signed_distance(smp.pos) > -2.0F);
+        }
+    }
 }
 
 void build_grid_slots(TrackData& track) noexcept {
@@ -78,6 +108,7 @@ void bake_track_grid(TrackData& track) {
                                        .nearest_sample = 0U,
                                        .signed_offset_q = 0,
                                        .surface = SurfaceType::Grass,
+                                       .flags = 0U,
                                    });
     std::vector<wope::f32> best_dist_sq(total_cells, std::numeric_limits<wope::f32>::max());
     std::vector<wope::f32> best_signed(total_cells, 1000.0F);
@@ -141,13 +172,16 @@ void bake_track_grid(TrackData& track) {
         const SplineSample& smp = track.samples[cell.nearest_sample];
         const wope::f32 abs_curv = std::abs(smp.curvature);
         const bool outside_turn = (signed_off * smp.curvature) < 0.0F;
+        if (smp.is_bridge) {
+            cell.flags = kTrackCellBridge;
+        }
 
         if (abs_off <= track.road_half_width) {
             cell.surface = track.palette.is_ice_track ? SurfaceType::Ice : SurfaceType::Asphalt;
         } else if (abs_off <= track.road_half_width + track.kerb_width && abs_curv > 0.0045F) {
             cell.surface = SurfaceType::Kerb;
         } else if (abs_off < track.corridor_half_width) {
-            if (abs_curv > 0.0050F &&
+            if (!smp.is_bridge && abs_curv > 0.0050F &&
                 (outside_turn || abs_off <= track.road_half_width + track.gravel_margin)) {
                 cell.surface = SurfaceType::Gravel;
             } else {
@@ -164,11 +198,27 @@ void bake_track_grid(TrackData& track) {
 void build_track_props(TrackData& track) {
     track.props.clear();
     const wope::f32 safe_clear = track.corridor_half_width + 20.0F;
+    const TrackTheme theme = track.palette.theme;
 
-    auto is_clear = [&](wope::Vec2 center, wope::f32 radius) -> bool {
-        if (center.x - radius < 12.0F || center.x + radius > static_cast<wope::f32>(kTrackWidth) - 12.0F ||
+    auto is_clear = [&](wope::Vec2 center, wope::f32 radius, bool allow_off_land = false) -> bool {
+        if (center.x - radius < 12.0F ||
+            center.x + radius > static_cast<wope::f32>(kTrackWidth) - 12.0F ||
             center.y - radius < 12.0F ||
             center.y + radius > static_cast<wope::f32>(kTrackHeight) - 12.0F) {
+            return false;
+        }
+        if (theme == TrackTheme::Islands && !allow_off_land &&
+            track.land_signed_distance(center) > -radius - 6.0F) {
+            return false;
+        }
+        if (theme == TrackTheme::Beach && !allow_off_land &&
+            track.land_signed_distance(center) > -radius - 4.0F) {
+            return false;
+        }
+        if ((theme == TrackTheme::Volcano || theme == TrackTheme::Park ||
+             theme == TrackTheme::Desert || theme == TrackTheme::Forest) &&
+            !allow_off_land && !track.feature_zones.empty() &&
+            track.feature_signed_distance(center) < radius + 6.0F) {
             return false;
         }
         const wope::f32 min_d = safe_clear + radius;
@@ -190,22 +240,24 @@ void build_track_props(TrackData& track) {
 
     // Place pit garage and main grandstand along the start/finish straight.
     const SplineSample s0 = track.sample_at_distance(track.total_length - 26.0F);
-    const wope::Vec2 pit_pos = s0.pos - s0.normal * (track.corridor_half_width + 30.0F);
-    if (is_clear(pit_pos, 18.0F)) {
+    const wope::Vec2 pit_pos = s0.pos - s0.normal * (track.corridor_half_width + 34.0F);
+    if (is_clear(pit_pos, 12.0F, theme == TrackTheme::Clouds || theme == TrackTheme::Galaxy)) {
         track.props.push_back(TrackProp{
             .pos = pit_pos,
             .size = {96.0F, 24.0F},
-            .kind = 2U,
+            .kind = kPropPitGarage,
+            .variant = 0U,
         });
     }
 
     const SplineSample sg = track.sample_at_distance(16.0F);
-    const wope::Vec2 stand_pos = sg.pos + sg.normal * (track.corridor_half_width + 32.0F);
-    if (is_clear(stand_pos, 18.0F)) {
+    const wope::Vec2 stand_pos = sg.pos + sg.normal * (track.corridor_half_width + 34.0F);
+    if (is_clear(stand_pos, 12.0F, theme == TrackTheme::Clouds || theme == TrackTheme::Galaxy)) {
         track.props.push_back(TrackProp{
             .pos = stand_pos,
             .size = {84.0F, 24.0F},
-            .kind = 0U,
+            .kind = kPropGrandstand,
+            .variant = 0U,
         });
     }
 
@@ -213,29 +265,306 @@ void build_track_props(TrackData& track) {
     for (wope::u32 idx = 0U; idx < 3U; ++idx) {
         const wope::f32 dist = track.total_length * (0.30F + 0.24F * static_cast<wope::f32>(idx));
         const SplineSample smp = track.sample_at_distance(dist);
+        if (smp.is_bridge) {
+            continue;
+        }
         const wope::f32 side = (idx % 2U == 0U) ? 1.0F : -1.0F;
-        const wope::Vec2 p = smp.pos + smp.normal * (side * (track.corridor_half_width + 30.0F));
-        if (is_clear(p, 20.0F)) {
+        const wope::Vec2 p = smp.pos + smp.normal * (side * (track.corridor_half_width + 34.0F));
+        if (is_clear(p, 12.0F, theme == TrackTheme::Clouds || theme == TrackTheme::Galaxy)) {
             track.props.push_back(TrackProp{
                 .pos = p,
                 .size = {52.0F, 22.0F},
-                .kind = 0U,
+                .kind = kPropGrandstand,
+                .variant = static_cast<wope::u8>(idx),
             });
         }
     }
 
-    // Scatter deterministic trees (skip open harbor water on Monaco).
-    if (!track.palette.has_water_backdrop) {
-        wope::DeterministicRng rng{0x9E3779B9ULL + static_cast<wope::u64>(track.id) * 1337ULL};
-        for (wope::u32 i = 0U; i < 160U; ++i) {
+    // Bridge entrance/exit tower pylons on Bridge Islands.
+    if (theme == TrackTheme::Islands && !track.samples.empty()) {
+        const wope::usize n = track.samples.size();
+        for (wope::usize i = 0U; i < n; ++i) {
+            const auto& a = track.samples[i];
+            const auto& b = track.samples[(i + 1U) % n];
+            if (a.is_bridge != b.is_bridge) {
+                const wope::Vec2 mid = wope::lerp(a.pos, b.pos, 0.5F);
+                const wope::f32 off = track.corridor_half_width + 11.0F;
+                for (wope::f32 side : {-1.0F, 1.0F}) {
+                    const wope::Vec2 pp = mid + a.normal * (side * off);
+                    if (pp.x > 14.0F && pp.x < static_cast<wope::f32>(kTrackWidth) - 14.0F &&
+                        pp.y > 14.0F && pp.y < static_cast<wope::f32>(kTrackHeight) - 14.0F) {
+                        track.props.push_back(TrackProp{
+                            .pos = pp,
+                            .size = {14.0F, 14.0F},
+                            .kind = kPropBridgePylon,
+                            .variant = static_cast<wope::u8>(a.is_bridge ? 1U : 0U),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    wope::DeterministicRng rng{0x9E3779B9ULL + static_cast<wope::u64>(track.id) * 1337ULL};
+
+    // Theme-specific landmark buildings / mesas / towers / peaks / planets.
+    if (theme == TrackTheme::City) {
+        // Urban skyscrapers & waterfront apartment towers on Monaco City quay.
+        for (wope::u32 i = 0U; i < 65U; ++i) {
+            const wope::f32 px = 36.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 72.0F);
+            const wope::f32 py = 36.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 72.0F);
+            const TrackQueryResult q = track.sample_at({px, py});
+            if (std::abs(q.signed_offset) > track.corridor_half_width + 20.0F) {
+                continue;  // Keep skyscrapers on the stone quay, not in open harbor water.
+            }
+            const wope::f32 w = 22.0F + rng.next_unit_f32() * 18.0F;
+            const wope::f32 h = 18.0F + rng.next_unit_f32() * 16.0F;
+            if (is_clear({px, py}, std::max(w, h) * 0.55F, true)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {w, h},
+                    .kind = kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 4U),
+                });
+            }
+        }
+        // Plus inner city-block skyscrapers inside the circuit loop!
+        for (wope::u32 i = 0U; i < 45U; ++i) {
+            const wope::f32 px = 220.0F + rng.next_unit_f32() * 560.0F;
+            const wope::f32 py = 200.0F + rng.next_unit_f32() * 340.0F;
+            const wope::f32 w = 26.0F + rng.next_unit_f32() * 20.0F;
+            const wope::f32 h = 20.0F + rng.next_unit_f32() * 18.0F;
+            if (is_clear({px, py}, std::max(w, h) * 0.6F, true)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {w, h},
+                    .kind = kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 4U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Village) {
+        // Charming cottages, barns, and windmills.
+        for (wope::u32 i = 0U; i < 48U; ++i) {
+            const wope::f32 px = 38.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 76.0F);
+            const wope::f32 py = 38.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 76.0F);
+            const bool is_mill = (i % 7U == 0U);
+            const wope::f32 w = is_mill ? 22.0F : (20.0F + rng.next_unit_f32() * 14.0F);
+            const wope::f32 h = is_mill ? 22.0F : (14.0F + rng.next_unit_f32() * 10.0F);
+            if (is_clear({px, py}, std::max(w, h) * 0.65F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {w, h},
+                    .kind = is_mill ? kPropScenic : kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Beach) {
+        // Colorful striped beach umbrellas, beach huts, and surfboards.
+        for (wope::u32 i = 0U; i < 60U; ++i) {
+            const wope::f32 px = 36.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 72.0F);
+            const wope::f32 py = 36.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 72.0F);
+            const bool is_hut = (i % 6U == 0U);
+            const wope::f32 sz = is_hut ? 24.0F : (12.0F + rng.next_unit_f32() * 6.0F);
+            if (is_clear({px, py}, sz * 0.65F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = is_hut ? kPropBuilding : kPropScenic,
+                    .variant = static_cast<wope::u8>(i % 4U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Desert) {
+        // Red sandstone mesas & rock outcrops.
+        for (wope::u32 i = 0U; i < 40U; ++i) {
+            const wope::f32 px = 42.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 84.0F);
+            const wope::f32 py = 42.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 84.0F);
+            const wope::f32 w = 24.0F + rng.next_unit_f32() * 22.0F;
+            const wope::f32 h = 18.0F + rng.next_unit_f32() * 18.0F;
+            if (is_clear({px, py}, std::max(w, h) * 0.6F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {w, h},
+                    .kind = (i % 3U == 0U) ? kPropScenic : kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Islands) {
+        // Central lagoon scenic islet lighthouse + tiki huts on the 4 islands!
+        if (is_clear({512.0F, 375.0F}, 16.0F, true)) {
+            track.props.push_back(TrackProp{
+                .pos = {512.0F, 375.0F},
+                .size = {20.0F, 20.0F},
+                .kind = kPropScenic,
+                .variant = 0U,
+            });
+        }
+        for (wope::u32 i = 0U; i < 64U; ++i) {
             const wope::f32 px = 28.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 56.0F);
             const wope::f32 py = 28.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 56.0F);
-            const wope::f32 sz = 12.0F + rng.next_unit_f32() * 8.0F;
+            const wope::f32 sz = 14.0F;
+            if (is_clear({px, py}, sz * 0.55F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = (i % 3U == 0U) ? kPropBuilding : kPropTree,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Mountains) {
+        // Jagged snow-capped mountain crags & alpine chalets.
+        for (wope::u32 i = 0U; i < 46U; ++i) {
+            const wope::f32 px = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 80.0F);
+            const wope::f32 py = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 80.0F);
+            const wope::f32 sz = 22.0F + rng.next_unit_f32() * 18.0F;
+            if (is_clear({px, py}, sz * 0.62F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = (i % 5U == 0U) ? kPropScenic : kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Volcano) {
+        // Obsidian rock spires & glowing volcanic magma vents.
+        for (wope::u32 i = 0U; i < 90U; ++i) {
+            const wope::f32 px = 34.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 68.0F);
+            const wope::f32 py = 34.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 68.0F);
+            const wope::f32 sz = 16.0F + rng.next_unit_f32() * 14.0F;
+            if (is_clear({px, py}, sz * 0.55F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = (i % 2U == 0U) ? kPropScenic : kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Clouds) {
+        // Fluffy sunlit cumulus cloud puffs & golden sky-temple pillars.
+        for (wope::u32 i = 0U; i < 96U; ++i) {
+            const wope::f32 px = 38.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 76.0F);
+            const wope::f32 py = 38.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 76.0F);
+            const bool is_temple = (i % 4U == 0U);
+            const wope::f32 w = is_temple ? 18.0F : (28.0F + rng.next_unit_f32() * 20.0F);
+            const wope::f32 h = is_temple ? 18.0F : (20.0F + rng.next_unit_f32() * 14.0F);
+            if (is_clear({px, py}, std::max(w, h) * 0.50F, true)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {w, h},
+                    .kind = is_temple ? kPropScenic : kPropBuilding,
+                    .variant = static_cast<wope::u8>(i % 4U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Galaxy) {
+        // Guaranteed showcase ringed planets in the central cosmic void + scattered planets & asteroids!
+        const std::array<std::pair<wope::Vec2, wope::u8>, 4> showcase_planets = {{
+            {{390.0F, 340.0F}, 0U},
+            {{555.0F, 435.0F}, 2U},
+            {{520.0F, 265.0F}, 1U},
+            {{345.0F, 480.0F}, 4U},
+        }};
+        for (const auto& [ppos, pvar] : showcase_planets) {
+            const wope::f32 sz = (pvar % 2U == 0U) ? 38.0F : 28.0F;
+            if (is_clear(ppos, sz * 0.45F, true)) {
+                track.props.push_back(TrackProp{
+                    .pos = ppos,
+                    .size = {sz, sz},
+                    .kind = kPropBuilding,
+                    .variant = pvar,
+                });
+            }
+        }
+        for (wope::u32 i = 0U; i < 84U; ++i) {
+            const wope::f32 px = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 80.0F);
+            const wope::f32 py = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 80.0F);
+            const bool is_planet = (i < 18U);
+            const wope::f32 sz = is_planet ? (26.0F + rng.next_unit_f32() * 14.0F)
+                                           : (12.0F + rng.next_unit_f32() * 9.0F);
+            if (is_clear({px, py}, sz * 0.55F, true)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = is_planet ? kPropBuilding : kPropScenic,
+                    .variant = static_cast<wope::u8>(i % 5U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Park) {
+        // Ornate park fountains & flowerbeds scattered around Monza Park.
+        for (wope::u32 i = 0U; i < 20U; ++i) {
+            const wope::f32 px = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 80.0F);
+            const wope::f32 py = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 80.0F);
+            const wope::f32 sz = 16.0F + rng.next_unit_f32() * 8.0F;
+            if (is_clear({px, py}, sz * 0.65F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = kPropScenic,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Forest) {
+        // Mossy forest boulders & fallen logs.
+        for (wope::u32 i = 0U; i < 24U; ++i) {
+            const wope::f32 px = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 80.0F);
+            const wope::f32 py = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 80.0F);
+            const wope::f32 sz = 13.0F + rng.next_unit_f32() * 8.0F;
+            if (is_clear({px, py}, sz * 0.65F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = kPropScenic,
+                    .variant = static_cast<wope::u8>(i % 3U),
+                });
+            }
+        }
+    } else if (theme == TrackTheme::Arctic) {
+        // Glacial ice-crystal formations & snow igloos.
+        for (wope::u32 i = 0U; i < 18U; ++i) {
+            const wope::f32 px = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 80.0F);
+            const wope::f32 py = 40.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 80.0F);
+            const wope::f32 sz = 15.0F + rng.next_unit_f32() * 8.0F;
+            if (is_clear({px, py}, sz * 0.65F)) {
+                track.props.push_back(TrackProp{
+                    .pos = {px, py},
+                    .size = {sz, sz},
+                    .kind = kPropScenic,
+                    .variant = static_cast<wope::u8>(i % 2U),
+                });
+            }
+        }
+    }
+
+    // Scatter deterministic trees / palms / cacti / alpine pines on vegetated themes.
+    const bool has_trees = (theme == TrackTheme::Park || theme == TrackTheme::Forest ||
+                            theme == TrackTheme::Arctic || theme == TrackTheme::Beach ||
+                            theme == TrackTheme::Village || theme == TrackTheme::Desert ||
+                            theme == TrackTheme::Islands || theme == TrackTheme::Mountains);
+    if (has_trees) {
+        const wope::u32 tree_attempts =
+            (theme == TrackTheme::Forest)
+                ? 260U
+                : ((theme == TrackTheme::Desert || theme == TrackTheme::Beach) ? 110U : 160U);
+        for (wope::u32 i = 0U; i < tree_attempts; ++i) {
+            const wope::f32 px = 28.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackWidth) - 56.0F);
+            const wope::f32 py = 28.0F + rng.next_unit_f32() * (static_cast<wope::f32>(kTrackHeight) - 56.0F);
+            const wope::f32 sz = (theme == TrackTheme::Desert)
+                                     ? (10.0F + rng.next_unit_f32() * 6.0F)
+                                     : (12.0F + rng.next_unit_f32() * 8.0F);
             if (is_clear(wope::Vec2{px, py}, sz * 0.65F)) {
                 track.props.push_back(TrackProp{
                     .pos = {px, py},
                     .size = {sz, sz},
-                    .kind = 1U,
+                    .kind = kPropTree,
+                    .variant = static_cast<wope::u8>(i % 3U),
                 });
             }
         }
@@ -252,18 +581,20 @@ void build_destructible_props(TrackData& track) {
     const wope::u32 num_spots = 26U;
     for (wope::u32 i = 0U; i < num_spots; ++i) {
         // Skip the start/finish straight grid area so spawning cars never hit props immediately.
-        const wope::f32 frac = 0.08F + (static_cast<wope::f32>(i) / static_cast<wope::f32>(num_spots)) * 0.84F;
+        const wope::f32 frac =
+            0.08F + (static_cast<wope::f32>(i) / static_cast<wope::f32>(num_spots)) * 0.84F;
         const wope::f32 s = frac * track.total_length;
         const SplineSample smp = track.sample_at_distance(s);
         const wope::f32 side = (i % 2U == 0U) ? 1.0F : -1.0F;
         const wope::f32 edge_band = track.road_half_width + 1.5F + rng.next_unit_f32() * 9.5F;
-        const wope::f32 max_safe = std::max(track.road_half_width + 2.0F, track.corridor_half_width - 6.0F);
+        const wope::f32 max_safe =
+            std::max(track.road_half_width + 2.0F, track.corridor_half_width - 6.0F);
         const wope::f32 off = std::min(edge_band, max_safe) * side;
         const wope::Vec2 pos = smp.pos + smp.normal * off;
 
         wope::u8 kind = static_cast<wope::u8>(i % 4U);
-        if (edge_band < track.road_half_width + 4.5F) {
-            // Keep tight kerb edge to light cones and foam bollards.
+        if (edge_band < track.road_half_width + 4.5F || smp.is_bridge) {
+            // Keep tight kerb edge and bridge shoulders to light cones and foam bollards.
             kind = (i % 2U == 0U) ? 0U : 1U;
         }
         if (track.palette.has_water_backdrop && kind == 2U) {
@@ -305,6 +636,14 @@ void build_goal_spectators(TrackData& track) {
         {102U, 72U, 152U, 255U},
         {228U, 236U, 244U, 255U},
     }};
+    const std::array<wope::Color, 6> space_suits = {{
+        {232U, 238U, 248U, 255U},
+        {76U, 214U, 246U, 255U},
+        {214U, 102U, 248U, 255U},
+        {248U, 188U, 54U, 255U},
+        {94U, 236U, 156U, 255U},
+        {244U, 92U, 136U, 255U},
+    }};
     const std::array<wope::Color, 4> skin_tones = {{
         {238U, 196U, 158U, 255U},
         {214U, 166U, 126U, 255U},
@@ -320,8 +659,10 @@ void build_goal_spectators(TrackData& track) {
         {68U, 216U, 118U, 255U},
     }};
 
-    const bool is_winter = track.palette.is_ice_track;
-    const auto& outfits = is_winter ? winter_parkas : summer_shirts;
+    const bool is_winter =
+        track.palette.is_ice_track || track.palette.theme == TrackTheme::Mountains;
+    const bool is_space = (track.palette.theme == TrackTheme::Galaxy);
+    const auto& outfits = is_space ? space_suits : (is_winter ? winter_parkas : summer_shirts);
     const wope::f32 max_x = static_cast<wope::f32>(kTrackWidth) - 16.0F;
     const wope::f32 max_y = static_cast<wope::f32>(kTrackHeight) - 16.0F;
 
@@ -340,8 +681,8 @@ void build_goal_spectators(TrackData& track) {
             const SplineSample b = track.sample_at_distance(s1);
             const wope::Vec2 p0 = a.pos + a.normal * fence_off;
             const wope::Vec2 p1 = b.pos + b.normal * fence_off;
-            if (p0.x < 16.0F || p0.x > max_x || p0.y < 16.0F || p0.y > max_y ||
-                p1.x < 16.0F || p1.x > max_x || p1.y < 16.0F || p1.y > max_y) {
+            if (p0.x < 16.0F || p0.x > max_x || p0.y < 16.0F || p0.y > max_y || p1.x < 16.0F ||
+                p1.x > max_x || p1.y < 16.0F || p1.y > max_y) {
                 continue;
             }
             track.goal_fences.push_back(GoalFenceSegment{
@@ -364,7 +705,9 @@ void build_goal_spectators(TrackData& track) {
                 .pos = pos,
                 .side = side,
                 .shirt_color = outfits[rng.next_range(static_cast<wope::u32>(outfits.size()))],
-                .head_color = skin_tones[rng.next_range(static_cast<wope::u32>(skin_tones.size()))],
+                .head_color = is_space
+                                  ? wope::Color{174U, 232U, 255U, 255U}
+                                  : skin_tones[rng.next_range(static_cast<wope::u32>(skin_tones.size()))],
                 .accent_color = accents[rng.next_range(static_cast<wope::u32>(accents.size()))],
                 .phase = rng.next_unit_f32() * kTwoPi,
                 .has_flag = (idx % 5U == 0U),
@@ -375,6 +718,14 @@ void build_goal_spectators(TrackData& track) {
 }
 
 }  // namespace
+
+wope::f32 TrackData::land_signed_distance(wope::Vec2 world_pos) const noexcept {
+    return evaluate_zones_sdf(land_zones, world_pos);
+}
+
+wope::f32 TrackData::feature_signed_distance(wope::Vec2 world_pos) const noexcept {
+    return evaluate_zones_sdf(feature_zones, world_pos);
+}
 
 TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
     if (grid.empty() || samples.empty()) {
@@ -413,6 +764,7 @@ TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
         .tangent = smp.tangent,
         .normal = smp.normal,
         .corridor_half_width = corridor_half_width,
+        .on_bridge = (cell.flags & kTrackCellBridge) != 0U,
     };
 }
 
@@ -457,26 +809,31 @@ SplineSample TrackData::sample_at_distance(wope::f32 s) const noexcept {
         .arc_s = wrapped,
         .curvature = a.curvature + (b.curvature - a.curvature) * t,
         .half_width = a.half_width + (b.half_width - a.half_width) * t,
+        .is_bridge = (t < 0.5F) ? a.is_bridge : b.is_bridge,
     };
 }
 
 TrackData build_track(CircuitId id) {
     TrackData track{};
     track.id = id;
+    track.cup = cup_of_circuit(id);
     std::vector<wope::Vec2> control_points{};
 
     switch (id) {
+        // =========================================================================
+        // CUP 1: CLASSIC CUP (Park, City, Forest, Arctic)
+        // =========================================================================
         case CircuitId::Monza:
-            track.name = "MONZA SPEEDWAY";
+            track.name = "MONZA ROYAL PARK";
             track.short_name = "MONZA";
-            track.subtitle = "FAST STRAIGHTS AND PARABOLICA";
+            track.subtitle = "LUSH PARK STRAIGHTS AND PARABOLICA";
             track.road_half_width = 34.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 10.0F;
             track.corridor_half_width = 52.0F;
             track.palette = TrackPalette{
-                .turf_a = {52U, 118U, 54U, 255U},
-                .turf_b = {44U, 102U, 46U, 255U},
+                .turf_a = {58U, 132U, 60U, 255U},
+                .turf_b = {48U, 114U, 50U, 255U},
                 .gravel_a = {196U, 178U, 134U, 255U},
                 .gravel_b = {174U, 156U, 114U, 255U},
                 .asphalt_a = {58U, 62U, 68U, 255U},
@@ -487,9 +844,18 @@ TrackData build_track(CircuitId id) {
                 .kerb_b = {240U, 240U, 236U, 255U},
                 .barrier_a = {218U, 44U, 42U, 255U},
                 .barrier_b = {234U, 236U, 240U, 255U},
-                .water_a = {26U, 112U, 152U, 255U},
-                .water_b = {36U, 132U, 174U, 255U},
+                .water_a = {40U, 146U, 184U, 255U},
+                .water_b = {56U, 166U, 202U, 255U},
+                .accent_a = {214U, 198U, 158U, 255U},
+                .accent_b = {184U, 168U, 132U, 255U},
                 .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Park,
+            };
+            // Ornamental royal park ponds in the lush infield.
+            track.feature_zones = {
+                {{410.0F, 365.0F}, 76.0F, 52.0F, 0.4F},
+                {{615.0F, 480.0F}, 58.0F, 42.0F, 2.1F},
             };
             control_points = {
                 {300.0F, 135.0F}, {520.0F, 135.0F}, {760.0F, 135.0F}, {885.0F, 190.0F},
@@ -500,9 +866,9 @@ TrackData build_track(CircuitId id) {
             break;
 
         case CircuitId::Monaco:
-            track.name = "MONACO HARBOR";
+            track.name = "MONACO HARBOR CITY";
             track.short_name = "MONACO";
-            track.subtitle = "TIGHT BARRIERS AND HAIRPINS";
+            track.subtitle = "TIGHT CITY STREETS AND HARBOR QUAY";
             track.road_half_width = 30.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 7.0F;
@@ -522,7 +888,11 @@ TrackData build_track(CircuitId id) {
                 .barrier_b = {236U, 240U, 244U, 255U},
                 .water_a = {22U, 118U, 156U, 255U},
                 .water_b = {34U, 148U, 184U, 255U},
+                .accent_a = {196U, 206U, 218U, 255U},
+                .accent_b = {84U, 96U, 112U, 255U},
                 .has_water_backdrop = true,
+                .is_ice_track = false,
+                .theme = TrackTheme::City,
             };
             control_points = {
                 {250.0F, 125.0F}, {480.0F, 125.0F}, {750.0F, 125.0F}, {890.0F, 175.0F},
@@ -534,30 +904,37 @@ TrackData build_track(CircuitId id) {
             break;
 
         case CircuitId::Suzuka:
-            track.name = "SUZUKA TECHNICAL";
+            track.name = "SUZUKA DEEP FOREST";
             track.short_name = "SUZUKA";
-            track.subtitle = "FLOWING ESSES AND SPOON CURVE";
+            track.subtitle = "WOODLAND ESSES AND PINE CANOPY";
             track.road_half_width = 32.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 9.0F;
             track.corridor_half_width = 49.0F;
             track.palette = TrackPalette{
-                .turf_a = {38U, 114U, 72U, 255U},
-                .turf_b = {30U, 96U, 60U, 255U},
-                .gravel_a = {198U, 168U, 118U, 255U},
-                .gravel_b = {176U, 146U, 98U, 255U},
-                .asphalt_a = {56U, 60U, 66U, 255U},
-                .asphalt_b = {48U, 52U, 58U, 255U},
-                .groove = {40U, 43U, 48U, 255U},
+                .turf_a = {34U, 96U, 58U, 255U},
+                .turf_b = {26U, 78U, 46U, 255U},
+                .gravel_a = {174U, 146U, 102U, 255U},
+                .gravel_b = {152U, 124U, 82U, 255U},
+                .asphalt_a = {54U, 58U, 64U, 255U},
+                .asphalt_b = {46U, 50U, 56U, 255U},
+                .groove = {38U, 41U, 46U, 255U},
                 .line_white = {234U, 238U, 240U, 255U},
                 .kerb_a = {206U, 42U, 36U, 255U},
                 .kerb_b = {236U, 238U, 232U, 255U},
-                .barrier_a = {228U, 178U, 44U, 255U},
-                .barrier_b = {40U, 46U, 54U, 255U},
-                .water_a = {24U, 108U, 144U, 255U},
-                .water_b = {34U, 128U, 166U, 255U},
+                .barrier_a = {154U, 104U, 56U, 255U},
+                .barrier_b = {228U, 198U, 124U, 255U},
+                .water_a = {26U, 114U, 134U, 255U},
+                .water_b = {40U, 136U, 156U, 255U},
+                .accent_a = {196U, 124U, 44U, 255U},
+                .accent_b = {74U, 138U, 58U, 255U},
                 .has_water_backdrop = false,
                 .is_ice_track = false,
+                .theme = TrackTheme::Forest,
+            };
+            // Quiet woodland stream pond inside the forest clearing.
+            track.feature_zones = {
+                {{520.0F, 355.0F}, 72.0F, 44.0F, 1.3F},
             };
             control_points = {
                 {280.0F, 130.0F}, {510.0F, 130.0F}, {770.0F, 130.0F}, {895.0F, 195.0F},
@@ -590,8 +967,11 @@ TrackData build_track(CircuitId id) {
                 .barrier_b = {238U, 246U, 255U, 255U},
                 .water_a = {46U, 108U, 152U, 255U},
                 .water_b = {58U, 126U, 172U, 255U},
+                .accent_a = {244U, 252U, 255U, 255U},
+                .accent_b = {142U, 198U, 236U, 255U},
                 .has_water_backdrop = false,
                 .is_ice_track = true,
+                .theme = TrackTheme::Arctic,
             };
             control_points = {
                 {270.0F, 132.0F}, {520.0F, 132.0F}, {770.0F, 132.0F},
@@ -599,6 +979,335 @@ TrackData build_track(CircuitId id) {
                 {865.0F, 485.0F}, {850.0F, 635.0F}, {655.0F, 655.0F},
                 {515.0F, 535.0F}, {365.0F, 645.0F}, {175.0F, 615.0F},
                 {130.0F, 470.0F}, {255.0F, 365.0F}, {140.0F, 245.0F},
+            };
+            break;
+
+        // =========================================================================
+        // CUP 2: HORIZON CUP (Beach, Village, Desert, Islands with Bridges)
+        // =========================================================================
+        case CircuitId::Beach:
+            track.name = "CORAL BAY BEACH";
+            track.short_name = "CORAL";
+            track.subtitle = "GOLDEN SAND DUNES AND TURQUOISE SURF";
+            track.road_half_width = 33.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 10.0F;
+            track.corridor_half_width = 50.0F;
+            track.palette = TrackPalette{
+                .turf_a = {236U, 210U, 146U, 255U},
+                .turf_b = {222U, 192U, 126U, 255U},
+                .gravel_a = {244U, 224U, 166U, 255U},
+                .gravel_b = {216U, 186U, 124U, 255U},
+                .asphalt_a = {70U, 74U, 82U, 255U},
+                .asphalt_b = {62U, 66U, 74U, 255U},
+                .groove = {52U, 56U, 62U, 255U},
+                .line_white = {246U, 248U, 244U, 255U},
+                .kerb_a = {244U, 102U, 78U, 255U},
+                .kerb_b = {252U, 244U, 222U, 255U},
+                .barrier_a = {42U, 188U, 194U, 255U},
+                .barrier_b = {252U, 244U, 226U, 255U},
+                .water_a = {28U, 168U, 198U, 255U},
+                .water_b = {44U, 196U, 218U, 255U},
+                .accent_a = {234U, 248U, 250U, 255U},
+                .accent_b = {68U, 212U, 214U, 255U},
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Beach,
+            };
+            // Large sandy peninsula surrounded by turquoise ocean bays along the outer coastline.
+            track.land_zones = {
+                {{512.0F, 375.0F}, 470.0F, 338.0F, 0.8F},
+            };
+            control_points = {
+                {265.0F, 132.0F}, {525.0F, 132.0F}, {765.0F, 132.0F}, {885.0F, 195.0F},
+                {875.0F, 345.0F}, {760.0F, 415.0F}, {865.0F, 535.0F}, {805.0F, 648.0F},
+                {615.0F, 660.0F}, {430.0F, 625.0F}, {255.0F, 655.0F}, {145.0F, 560.0F},
+                {165.0F, 420.0F}, {245.0F, 325.0F}, {145.0F, 225.0F},
+            };
+            break;
+
+        case CircuitId::Village:
+            track.name = "VALLEY VILLAGE";
+            track.short_name = "VALLEY";
+            track.subtitle = "COTTAGES, WHEAT FIELDS AND COBBLES";
+            track.road_half_width = 31.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 9.0F;
+            track.corridor_half_width = 47.0F;
+            track.palette = TrackPalette{
+                .turf_a = {86U, 142U, 64U, 255U},
+                .turf_b = {72U, 124U, 52U, 255U},
+                .gravel_a = {182U, 168U, 144U, 255U},
+                .gravel_b = {156U, 142U, 120U, 255U},
+                .asphalt_a = {84U, 82U, 80U, 255U},
+                .asphalt_b = {72U, 70U, 68U, 255U},
+                .groove = {62U, 60U, 58U, 255U},
+                .line_white = {240U, 236U, 224U, 255U},
+                .kerb_a = {196U, 76U, 52U, 255U},
+                .kerb_b = {238U, 228U, 206U, 255U},
+                .barrier_a = {166U, 114U, 64U, 255U},
+                .barrier_b = {236U, 228U, 210U, 255U},
+                .water_a = {48U, 136U, 168U, 255U},
+                .water_b = {62U, 154U, 186U, 255U},
+                .accent_a = {216U, 182U, 84U, 255U},
+                .accent_b = {192U, 156U, 64U, 255U},
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Village,
+            };
+            control_points = {
+                {280.0F, 130.0F}, {520.0F, 130.0F}, {745.0F, 132.0F}, {880.0F, 185.0F},
+                {890.0F, 315.0F}, {765.0F, 375.0F}, {650.0F, 320.0F}, {630.0F, 455.0F},
+                {795.0F, 520.0F}, {855.0F, 635.0F}, {670.0F, 662.0F}, {480.0F, 620.0F},
+                {320.0F, 658.0F}, {150.0F, 600.0F}, {135.0F, 445.0F}, {255.0F, 345.0F},
+                {145.0F, 225.0F},
+            };
+            break;
+
+        case CircuitId::Desert:
+            track.name = "SAHARA CANYON DESERT";
+            track.short_name = "SAHARA";
+            track.subtitle = "RED SANDSTONE MESAS AND OASIS HAIRPIN";
+            track.road_half_width = 34.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 10.0F;
+            track.corridor_half_width = 52.0F;
+            track.palette = TrackPalette{
+                .turf_a = {220U, 166U, 96U, 255U},
+                .turf_b = {198U, 142U, 76U, 255U},
+                .gravel_a = {232U, 184U, 114U, 255U},
+                .gravel_b = {206U, 154U, 88U, 255U},
+                .asphalt_a = {76U, 68U, 64U, 255U},
+                .asphalt_b = {66U, 58U, 54U, 255U},
+                .groove = {56U, 49U, 46U, 255U},
+                .line_white = {248U, 236U, 206U, 255U},
+                .kerb_a = {202U, 78U, 42U, 255U},
+                .kerb_b = {246U, 228U, 188U, 255U},
+                .barrier_a = {196U, 86U, 46U, 255U},
+                .barrier_b = {244U, 222U, 178U, 255U},
+                .water_a = {32U, 158U, 178U, 255U},
+                .water_b = {48U, 184U, 200U, 255U},
+                .accent_a = {172U, 88U, 52U, 255U},
+                .accent_b = {136U, 64U, 38U, 255U},
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Desert,
+            };
+            // Shimmering turquoise desert oasis tucked beside the central canyon hairpin.
+            track.feature_zones = {
+                {{495.0F, 285.0F}, 72.0F, 46.0F, 1.1F},
+            };
+            control_points = {
+                {250.0F, 134.0F}, {520.0F, 134.0F}, {790.0F, 134.0F}, {900.0F, 215.0F},
+                {880.0F, 390.0F}, {865.0F, 585.0F}, {720.0F, 662.0F}, {585.0F, 545.0F},
+                {495.0F, 405.0F}, {405.0F, 545.0F}, {275.0F, 658.0F}, {135.0F, 575.0F},
+                {130.0F, 385.0F}, {145.0F, 215.0F},
+            };
+            break;
+
+        case CircuitId::Islands:
+            track.name = "ARCHIPELAGO ISLANDS";
+            track.short_name = "ISLANDS";
+            track.subtitle = "FOUR TROPICAL ISLANDS LINKED BY BRIDGES";
+            track.road_half_width = 33.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 9.0F;
+            track.corridor_half_width = 50.0F;
+            track.palette = TrackPalette{
+                .turf_a = {62U, 148U, 74U, 255U},
+                .turf_b = {50U, 128U, 62U, 255U},
+                .gravel_a = {234U, 210U, 148U, 255U},
+                .gravel_b = {212U, 186U, 124U, 255U},
+                .asphalt_a = {62U, 66U, 74U, 255U},
+                .asphalt_b = {54U, 58U, 66U, 255U},
+                .groove = {44U, 48U, 56U, 255U},
+                .line_white = {244U, 246U, 242U, 255U},
+                .kerb_a = {242U, 166U, 42U, 255U},
+                .kerb_b = {246U, 246U, 242U, 255U},
+                .barrier_a = {206U, 56U, 44U, 255U},
+                .barrier_b = {242U, 244U, 246U, 255U},
+                .water_a = {20U, 126U, 174U, 255U},
+                .water_b = {32U, 152U, 198U, 255U},
+                .accent_a = {164U, 114U, 68U, 255U},  // Timber bridge deck planks
+                .accent_b = {128U, 86U, 48U, 255U},   // Bridge plank seam/shadow
+                .has_water_backdrop = true,
+                .is_ice_track = false,
+                .theme = TrackTheme::Islands,
+            };
+            // Four distinct islands separated by open ocean bridge channels.
+            track.land_zones = {
+                {{512.0F, 138.0F}, 244.0F, 82.0F, 0.2F},   // North Start Island
+                {{845.0F, 395.0F}, 126.0F, 132.0F, 1.7F},  // East Atoll Island
+                {{512.0F, 622.0F}, 224.0F, 92.0F, 3.1F},   // South Lagoon Island
+                {{178.0F, 395.0F}, 126.0F, 132.0F, 4.6F},  // West Lighthouse Island
+            };
+            // Tiny central coral islet in the middle of the lagoon for the lighthouse.
+            track.feature_zones = {
+                {{512.0F, 375.0F}, 46.0F, 34.0F, 2.5F},
+            };
+            control_points = {
+                {300.0F, 134.0F}, {525.0F, 134.0F}, {715.0F, 134.0F}, {855.0F, 225.0F},
+                {892.0F, 335.0F}, {785.0F, 405.0F}, {885.0F, 505.0F}, {755.0F, 618.0F},
+                {645.0F, 654.0F}, {512.0F, 575.0F}, {380.0F, 654.0F}, {245.0F, 595.0F},
+                {138.0F, 485.0F}, {235.0F, 395.0F}, {142.0F, 290.0F}, {195.0F, 195.0F},
+            };
+            break;
+
+        // =========================================================================
+        // CUP 3: EXTREME CUP (Mountains, Volcano, Clouds, Galaxy)
+        // =========================================================================
+        case CircuitId::Mountains:
+            track.name = "ALPINE MOUNTAINS";
+            track.short_name = "ALPINE";
+            track.subtitle = "HIGH GRANITE SWITCHBACKS AND PEAKS";
+            track.road_half_width = 30.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 8.0F;
+            track.corridor_half_width = 45.0F;
+            track.palette = TrackPalette{
+                .turf_a = {104U, 110U, 118U, 255U},
+                .turf_b = {86U, 92U, 102U, 255U},
+                .gravel_a = {144U, 148U, 154U, 255U},
+                .gravel_b = {122U, 126U, 134U, 255U},
+                .asphalt_a = {52U, 56U, 64U, 255U},
+                .asphalt_b = {44U, 48U, 56U, 255U},
+                .groove = {36U, 40U, 46U, 255U},
+                .line_white = {246U, 224U, 94U, 255U},
+                .kerb_a = {220U, 46U, 42U, 255U},
+                .kerb_b = {242U, 246U, 250U, 255U},
+                .barrier_a = {234U, 174U, 42U, 255U},
+                .barrier_b = {48U, 54U, 64U, 255U},
+                .water_a = {54U, 118U, 156U, 255U},
+                .water_b = {68U, 136U, 174U, 255U},
+                .accent_a = {232U, 240U, 248U, 255U},
+                .accent_b = {146U, 156U, 170U, 255U},
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Mountains,
+            };
+            control_points = {
+                {260.0F, 130.0F}, {520.0F, 130.0F}, {760.0F, 130.0F}, {890.0F, 185.0F},
+                {845.0F, 290.0F}, {675.0F, 295.0F}, {670.0F, 415.0F}, {865.0F, 455.0F},
+                {875.0F, 605.0F}, {710.0F, 660.0F}, {520.0F, 645.0F}, {360.0F, 560.0F},
+                {210.0F, 648.0F}, {130.0F, 535.0F}, {255.0F, 445.0F}, {140.0F, 325.0F},
+                {150.0F, 195.0F},
+            };
+            break;
+
+        case CircuitId::Volcano:
+            track.name = "MAGMA VOLCANO";
+            track.short_name = "MAGMA";
+            track.subtitle = "BASALT CALDERA AND MOLTEN LAVA RIVERS";
+            track.road_half_width = 31.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 9.0F;
+            track.corridor_half_width = 46.0F;
+            track.palette = TrackPalette{
+                .turf_a = {54U, 42U, 42U, 255U},
+                .turf_b = {40U, 30U, 32U, 255U},
+                .gravel_a = {86U, 66U, 58U, 255U},
+                .gravel_b = {68U, 50U, 44U, 255U},
+                .asphalt_a = {46U, 44U, 48U, 255U},
+                .asphalt_b = {38U, 36U, 40U, 255U},
+                .groove = {30U, 28U, 32U, 255U},
+                .line_white = {252U, 198U, 98U, 255U},
+                .kerb_a = {252U, 112U, 28U, 255U},
+                .kerb_b = {36U, 32U, 34U, 255U},
+                .barrier_a = {232U, 66U, 26U, 255U},
+                .barrier_b = {52U, 46U, 48U, 255U},
+                .water_a = {216U, 52U, 18U, 255U},
+                .water_b = {252U, 128U, 26U, 255U},
+                .accent_a = {255U, 224U, 72U, 255U},  // Molten lava core
+                .accent_b = {168U, 32U, 18U, 255U},   // Cooled magma crust
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Volcano,
+            };
+            // Glowing central magma caldera lake and twin volcanic lava pools.
+            track.feature_zones = {
+                {{520.0F, 365.0F}, 168.0F, 108.0F, 0.9F},
+                {{72.0F, 68.0F}, 85.0F, 62.0F, 2.2F},
+                {{956.0F, 696.0F}, 92.0F, 68.0F, 4.1F},
+            };
+            control_points = {
+                {275.0F, 132.0F}, {525.0F, 132.0F}, {770.0F, 135.0F}, {890.0F, 215.0F},
+                {845.0F, 345.0F}, {895.0F, 495.0F}, {815.0F, 635.0F}, {640.0F, 660.0F},
+                {510.0F, 565.0F}, {380.0F, 660.0F}, {195.0F, 630.0F}, {130.0F, 485.0F},
+                {215.0F, 370.0F}, {135.0F, 240.0F},
+            };
+            break;
+
+        case CircuitId::Clouds:
+            track.name = "SKYWAY CLOUDS";
+            track.short_name = "SKYWAY";
+            track.subtitle = "FLOATING SKY TRACK ABOVE SUNLIT CLOUDS";
+            track.road_half_width = 33.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 9.0F;
+            track.corridor_half_width = 48.0F;
+            track.palette = TrackPalette{
+                .turf_a = {112U, 182U, 242U, 255U},
+                .turf_b = {96U, 168U, 234U, 255U},
+                .gravel_a = {228U, 236U, 250U, 255U},
+                .gravel_b = {206U, 220U, 242U, 255U},
+                .asphalt_a = {216U, 224U, 238U, 255U},
+                .asphalt_b = {200U, 210U, 228U, 255U},
+                .groove = {184U, 196U, 218U, 255U},
+                .line_white = {252U, 212U, 78U, 255U},
+                .kerb_a = {250U, 198U, 54U, 255U},
+                .kerb_b = {252U, 252U, 255U, 255U},
+                .barrier_a = {250U, 206U, 72U, 255U},
+                .barrier_b = {244U, 248U, 255U, 255U},
+                .water_a = {92U, 162U, 232U, 255U},
+                .water_b = {118U, 188U, 246U, 255U},
+                .accent_a = {252U, 252U, 255U, 255U},  // Sunlit cumulus cloud top
+                .accent_b = {196U, 212U, 238U, 255U},  // Soft cloud underside
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Clouds,
+            };
+            control_points = {
+                {265.0F, 132.0F}, {525.0F, 132.0F}, {775.0F, 136.0F}, {895.0F, 225.0F},
+                {865.0F, 375.0F}, {725.0F, 435.0F}, {845.0F, 555.0F}, {760.0F, 660.0F},
+                {550.0F, 650.0F}, {385.0F, 550.0F}, {245.0F, 650.0F}, {135.0F, 555.0F},
+                {150.0F, 395.0F}, {250.0F, 290.0F}, {155.0F, 200.0F},
+            };
+            break;
+
+        case CircuitId::Galaxy:
+            track.name = "NEBULA GALAXY";
+            track.short_name = "NEBULA";
+            track.subtitle = "COSMIC STARWAY AND NEON ENERGY RAILS";
+            track.road_half_width = 33.0F;
+            track.kerb_width = 4.0F;
+            track.gravel_margin = 9.0F;
+            track.corridor_half_width = 49.0F;
+            track.palette = TrackPalette{
+                .turf_a = {14U, 14U, 30U, 255U},
+                .turf_b = {20U, 16U, 42U, 255U},
+                .gravel_a = {46U, 36U, 78U, 255U},
+                .gravel_b = {34U, 26U, 62U, 255U},
+                .asphalt_a = {34U, 38U, 58U, 255U},
+                .asphalt_b = {28U, 32U, 50U, 255U},
+                .groove = {44U, 58U, 88U, 255U},
+                .line_white = {68U, 232U, 255U, 255U},
+                .kerb_a = {218U, 76U, 252U, 255U},
+                .kerb_b = {58U, 224U, 252U, 255U},
+                .barrier_a = {62U, 228U, 255U, 255U},
+                .barrier_b = {196U, 64U, 248U, 255U},
+                .water_a = {16U, 14U, 36U, 255U},
+                .water_b = {32U, 22U, 64U, 255U},
+                .accent_a = {166U, 66U, 228U, 255U},  // Nebula violet glow
+                .accent_b = {44U, 178U, 236U, 255U},  // Nebula cyan glow
+                .has_water_backdrop = false,
+                .is_ice_track = false,
+                .theme = TrackTheme::Galaxy,
+            };
+            control_points = {
+                {255.0F, 130.0F}, {525.0F, 130.0F}, {785.0F, 130.0F}, {895.0F, 200.0F},
+                {875.0F, 320.0F}, {720.0F, 355.0F}, {870.0F, 455.0F}, {865.0F, 615.0F},
+                {680.0F, 662.0F}, {485.0F, 635.0F}, {290.0F, 658.0F}, {140.0F, 565.0F},
+                {135.0F, 410.0F}, {245.0F, 320.0F}, {140.0F, 215.0F},
             };
             break;
 
