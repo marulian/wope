@@ -9,13 +9,17 @@ add_library(wope_engine STATIC
     src/ecs/systems/render_system.cpp
     src/ecs/systems/sprite_animation_system.cpp
     src/ecs/systems/transform_system.cpp
+    src/math/sdf2d.cpp
     src/math/spline2d.cpp
     src/platform/window.cpp
     src/platform/input.cpp
     src/renderer/bitmap_font.cpp
     src/renderer/effects.cpp
+    src/renderer/pixel_buffer.cpp
+    src/renderer/pixel_canvas_stack.cpp
     src/renderer/renderer.cpp
     src/renderer/ui.cpp
+    src/renderer/weather_fx.cpp
     src/audio/audio_device.cpp
     src/net/loopback_transport.cpp
     src/net/online_controller.cpp

@@ -12,29 +12,6 @@ namespace f1_racer {
 
 namespace {
 
-[[nodiscard]] wope::f32 evaluate_zones_sdf(const std::vector<IslandZone>& zones,
-                                           wope::Vec2 world_pos) noexcept {
-    if (zones.empty()) {
-        return 1000.0F;
-    }
-    wope::f32 best = 1000.0F;
-    for (const auto& z : zones) {
-        const wope::Vec2 d = world_pos - z.center;
-        const wope::f32 theta = std::atan2(d.y, d.x);
-        const wope::f32 wobble = 1.0F + 0.06F * std::sin(3.0F * theta + z.wobble_phase) +
-                                 0.035F * std::cos(5.0F * theta - z.wobble_phase * 0.7F);
-        const wope::f32 rx = std::max(8.0F, z.radius_x * wobble);
-        const wope::f32 ry = std::max(8.0F, z.radius_y * wobble);
-        const wope::f32 nx = d.x / rx;
-        const wope::f32 ny = d.y / ry;
-        const wope::f32 norm_r = std::sqrt(nx * nx + ny * ny);
-        const wope::f32 avg_r = 0.5F * (rx + ry);
-        const wope::f32 sdf = (norm_r - 1.0F) * avg_r;
-        best = std::min(best, sdf);
-    }
-    return best;
-}
-
 void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
     const auto& src = spline.samples();
     track.samples.clear();
@@ -248,101 +225,13 @@ void bake_track_grid(TrackData& track) {
     }
 
     // Bake exact 2D Signed Euclidean Distance Field to the visible barrier boundary
-    // (abs_off == corridor_half_width) using the two-pass Felzenszwalb-Huttenlocher EDT.
-    // This guarantees wall collisions match visible barriers on razor-sharp concave corners
-    // without invisible V-tip cushions or flipped normals.
-    constexpr wope::f32 kEdtInf = 1.0e7F;
-    constexpr wope::f32 kZInf = 1.0e20F;
-    constexpr wope::i32 kW = static_cast<wope::i32>(kGridWidth);
-    constexpr wope::i32 kH = static_cast<wope::i32>(kGridHeight);
-
-    std::vector<wope::i32> edt_v(static_cast<wope::usize>(std::max(kW, kH)), 0);
-    std::vector<wope::f32> edt_z(static_cast<wope::usize>(std::max(kW, kH) + 1), 0.0F);
-    std::vector<wope::f32> col_in(static_cast<wope::usize>(kH), 0.0F);
-    std::vector<wope::f32> col_out(static_cast<wope::usize>(kH), 0.0F);
-    std::vector<wope::f32> tmp(total_cells, 0.0F);
-
-    auto edt_1d = [&](const wope::f32* f, wope::f32* out, wope::i32 len) noexcept {
-        wope::i32 k = 0;
-        edt_v[0] = 0;
-        edt_z[0] = -kZInf;
-        edt_z[1] = kZInf;
-        for (wope::i32 q = 1; q < len; ++q) {
-            const wope::f32 fq = f[q] + static_cast<wope::f32>(q * q);
-            while (true) {
-                const wope::i32 vk = edt_v[static_cast<wope::usize>(k)];
-                const wope::f32 fvk = f[vk] + static_cast<wope::f32>(vk * vk);
-                const wope::f32 s = (fq - fvk) / static_cast<wope::f32>(2 * (q - vk));
-                if (s <= edt_z[static_cast<wope::usize>(k)]) {
-                    --k;
-                    if (k < 0) {
-                        k = 0;
-                        edt_v[0] = q;
-                        edt_z[0] = -kZInf;
-                        edt_z[1] = kZInf;
-                        break;
-                    }
-                } else {
-                    ++k;
-                    edt_v[static_cast<wope::usize>(k)] = q;
-                    edt_z[static_cast<wope::usize>(k)] = s;
-                    edt_z[static_cast<wope::usize>(k + 1)] = kZInf;
-                    break;
-                }
-            }
-        }
-        k = 0;
-        for (wope::i32 q = 0; q < len; ++q) {
-            const wope::f32 qf = static_cast<wope::f32>(q);
-            while (edt_z[static_cast<wope::usize>(k + 1)] < qf) {
-                ++k;
-            }
-            const wope::i32 vk = edt_v[static_cast<wope::usize>(k)];
-            const wope::f32 dq = qf - static_cast<wope::f32>(vk);
-            out[q] = dq * dq + f[vk];
-        }
-    };
-
-    auto compute_edt_2d = [&](std::vector<wope::f32>& field) {
-        for (wope::i32 x = 0; x < kW; ++x) {
-            for (wope::i32 y = 0; y < kH; ++y) {
-                col_in[static_cast<wope::usize>(y)] =
-                    field[static_cast<wope::usize>(y) * kGridWidth + static_cast<wope::usize>(x)];
-            }
-            edt_1d(col_in.data(), col_out.data(), kH);
-            for (wope::i32 y = 0; y < kH; ++y) {
-                tmp[static_cast<wope::usize>(y) * kGridWidth + static_cast<wope::usize>(x)] =
-                    col_out[static_cast<wope::usize>(y)];
-            }
-        }
-        for (wope::i32 y = 0; y < kH; ++y) {
-            const wope::usize row = static_cast<wope::usize>(y) * kGridWidth;
-            edt_1d(&tmp[row], &field[row], kW);
-        }
-    };
-
-    std::vector<wope::f32> dist_in_sq(total_cells, kEdtInf);
-    std::vector<wope::f32> dist_out_sq(total_cells, kEdtInf);
+    // (abs_off == corridor_half_width) via WOPE's Felzenszwalb-Huttenlocher EDT.
+    std::vector<wope::u8> inside_mask(total_cells, 0U);
     for (wope::usize idx = 0U; idx < total_cells; ++idx) {
-        if (std::abs(best_signed[idx]) < track.corridor_half_width) {
-            dist_out_sq[idx] = 0.0F;
-        } else {
-            dist_in_sq[idx] = 0.0F;
-        }
+        inside_mask[idx] = (std::abs(best_signed[idx]) < track.corridor_half_width) ? 1U : 0U;
     }
-    compute_edt_2d(dist_in_sq);
-    compute_edt_2d(dist_out_sq);
-
-    track.barrier_sdf_q.resize(total_cells);
-    for (wope::usize idx = 0U; idx < total_cells; ++idx) {
-        const bool inside = std::abs(best_signed[idx]) < track.corridor_half_width;
-        const wope::f32 sdf = inside ? ((std::sqrt(dist_in_sq[idx]) - 0.5F) * cell_f)
-                                     : -((std::sqrt(dist_out_sq[idx]) - 0.5F) * cell_f);
-        const wope::f32 clamped_q =
-            std::clamp(sdf * 16.0F, static_cast<wope::f32>(INT16_MIN),
-                       static_cast<wope::f32>(INT16_MAX));
-        track.barrier_sdf_q[idx] = static_cast<wope::i16>(std::lround(clamped_q));
-    }
+    track.barrier_sdf =
+        wope::SignedDistanceField2D::build_from_mask(kGridWidth, kGridHeight, cell_f, inside_mask);
 }
 
 void build_track_props(TrackData& track) {
@@ -871,11 +760,11 @@ void build_goal_spectators(TrackData& track) {
 }  // namespace
 
 wope::f32 TrackData::land_signed_distance(wope::Vec2 world_pos) const noexcept {
-    return evaluate_zones_sdf(land_zones, world_pos);
+    return wope::evaluate_organic_zones_sdf(land_zones, world_pos);
 }
 
 wope::f32 TrackData::feature_signed_distance(wope::Vec2 world_pos) const noexcept {
-    return evaluate_zones_sdf(feature_zones, world_pos);
+    return wope::evaluate_organic_zones_sdf(feature_zones, world_pos);
 }
 
 TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
@@ -920,7 +809,7 @@ TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
 }
 
 BarrierQueryResult TrackData::sample_barrier(wope::Vec2 world_pos) const noexcept {
-    if (barrier_sdf_q.size() != static_cast<wope::usize>(kGridWidth) * kGridHeight) {
+    if (barrier_sdf.empty()) {
         const TrackQueryResult q = sample_at(world_pos);
         const wope::f32 sign = q.signed_offset >= 0.0F ? 1.0F : -1.0F;
         return BarrierQueryResult{
@@ -929,50 +818,13 @@ BarrierQueryResult TrackData::sample_barrier(wope::Vec2 world_pos) const noexcep
         };
     }
 
-    constexpr wope::f32 kCellF = static_cast<wope::f32>(kGridCellSize);
-    constexpr wope::f32 kMaxX = static_cast<wope::f32>(kGridWidth - 2U);
-    constexpr wope::f32 kMaxY = static_cast<wope::f32>(kGridHeight - 2U);
-
-    auto eval_sdf = [&](wope::Vec2 p) noexcept -> wope::f32 {
-        const wope::f32 fx = std::clamp(p.x / kCellF - 0.5F, 0.0F, kMaxX);
-        const wope::f32 fy = std::clamp(p.y / kCellF - 0.5F, 0.0F, kMaxY);
-        const wope::usize x0 = static_cast<wope::usize>(fx);
-        const wope::usize y0 = static_cast<wope::usize>(fy);
-        const wope::f32 tx = fx - static_cast<wope::f32>(x0);
-        const wope::f32 ty = fy - static_cast<wope::f32>(y0);
-
-        const wope::usize row0 = y0 * static_cast<wope::usize>(kGridWidth);
-        const wope::usize row1 = (y0 + 1U) * static_cast<wope::usize>(kGridWidth);
-        const wope::f32 s00 = static_cast<wope::f32>(barrier_sdf_q[row0 + x0]) / 16.0F;
-        const wope::f32 s10 = static_cast<wope::f32>(barrier_sdf_q[row0 + x0 + 1U]) / 16.0F;
-        const wope::f32 s01 = static_cast<wope::f32>(barrier_sdf_q[row1 + x0]) / 16.0F;
-        const wope::f32 s11 = static_cast<wope::f32>(barrier_sdf_q[row1 + x0 + 1U]) / 16.0F;
-
-        const wope::f32 top = s00 + tx * (s10 - s00);
-        const wope::f32 bot = s01 + tx * (s11 - s01);
-        return top + ty * (bot - top);
-    };
-
-    const wope::f32 sdf = eval_sdf(world_pos);
-    const wope::f32 gx = eval_sdf({world_pos.x + kCellF, world_pos.y}) -
-                         eval_sdf({world_pos.x - kCellF, world_pos.y});
-    const wope::f32 gy = eval_sdf({world_pos.x, world_pos.y + kCellF}) -
-                         eval_sdf({world_pos.x, world_pos.y - kCellF});
-    const wope::f32 glen = std::sqrt(gx * gx + gy * gy);
-
-    wope::Vec2 inward_n{0.0F, 0.0F};
-    if (glen > 1.0e-4F) {
-        inward_n = {gx / glen, gy / glen};
-    } else {
+    BarrierQueryResult res = barrier_sdf.sample(world_pos);
+    if (wope::length_sq(res.inward_normal) <= 1.0e-6F) {
         const TrackQueryResult q = sample_at(world_pos);
         const wope::f32 sign = q.signed_offset >= 0.0F ? 1.0F : -1.0F;
-        inward_n = q.normal * (-sign);
+        res.inward_normal = q.normal * (-sign);
     }
-
-    return BarrierQueryResult{
-        .signed_distance = sdf,
-        .inward_normal = inward_n,
-    };
+    return res;
 }
 
 SplineSample TrackData::sample_at_distance(wope::f32 s) const noexcept {

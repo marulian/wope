@@ -18,6 +18,7 @@
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/effects.hpp"
 #include "wope/renderer/renderer.hpp"
+#include "wope/renderer/weather_fx.hpp"
 
 namespace f1_racer {
 
@@ -2627,177 +2628,50 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
 
     // World-space overhead weather atmosphere (100% cutout-safe pixel art & dithering).
     if (state.weather == WeatherType::Rain) {
-        // Multi-layer diagonal falling rain streaks across the visible high-res world canvas.
-        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
-        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        constexpr wope::u32 kRainDrops = 104U;
-        for (wope::u32 i = 0U; i < kRainDrops; ++i) {
-            const wope::u32 h = wope::hash_2d(i, 7919U, 31U);
-            const bool foreground = (i % 3U) == 0U;
-            const wope::f32 fall_speed = (foreground ? 265.0F : 190.0F) * kS;
-            const wope::f32 wind_speed = (foreground ? -68.0F : -48.0F) * kS;
-            const wope::f32 base_x = static_cast<wope::f32>(h % kWorldCanvasWidth);
-            const wope::f32 base_y = static_cast<wope::f32>((h >> 9U) % kWorldCanvasHeight);
-
-            wope::f32 rx =
-                std::fmod(base_x - frame.world_origin.x * (foreground ? 1.12F : 0.88F) +
-                              state.visual_clock * wind_speed,
-                          cw);
-            if (rx < 0.0F) {
-                rx += cw;
-            }
-            wope::f32 ry =
-                std::fmod(base_y - frame.world_origin.y * (foreground ? 1.12F : 0.88F) +
-                              state.visual_clock * fall_speed,
-                          ch);
-            if (ry < 0.0F) {
-                ry += ch;
-            }
-
-            const wope::f32 dx = (foreground ? -3.0F : -2.0F) * kS;
-            const wope::f32 dy = (foreground ? 9.0F : 6.0F) * kS;
-            const wope::Color drop_col =
-                foreground ? wope::Color{194U, 232U, 255U, 255U}
-                           : wope::Color{122U, 174U, 220U, 255U};
-            renderer_.draw_line({rx, ry}, {rx + dx, ry + dy}, drop_col);
-        }
+        wope::fx::draw_parallax_rain(renderer_, frame.world_origin, kCanvasSize, state.visual_clock,
+                                     wope::fx::ParallaxRainConfig{.pixels_per_unit = kS});
     } else if (state.weather == WeatherType::Cloudy) {
-        // Large drifting cutout-dithered cloud shadows blitted from pre-baked texture.
-        if (cloud_shadow_tex_.valid()) {
-            constexpr wope::u32 kCloudCount = 5U;
-            const wope::f32 wrap_w = static_cast<wope::f32>(kTrackWidth) + 280.0F;
-            const wope::f32 wrap_h = static_cast<wope::f32>(kTrackHeight) + 220.0F;
-            constexpr wope::RectF kCloudSrc{0.0F, 0.0F, static_cast<wope::f32>(kCloudShadowWidth),
-                                            static_cast<wope::f32>(kCloudShadowHeight)};
-            for (wope::u32 ci = 0U; ci < kCloudCount; ++ci) {
-                const wope::u32 h = wope::hash_2d(ci, 4099U, 17U);
-                const wope::f32 sx = static_cast<wope::f32>(h % 900U);
-                const wope::f32 sy = static_cast<wope::f32>((h >> 10U) % 700U);
-                const wope::f32 drift_x = 18.0F + static_cast<wope::f32>(ci) * 3.2F;
-                const wope::f32 drift_y = 6.0F + static_cast<wope::f32>(ci & 1U) * 3.0F;
-                const wope::f32 wx =
-                    std::fmod(sx + state.visual_clock * drift_x, wrap_w) - 140.0F;
-                const wope::f32 wy =
-                    std::fmod(sy + state.visual_clock * drift_y, wrap_h) - 110.0F;
-
-                const wope::Vec2 cp = to_canvas({wx, wy});
-                if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize,
-                                                            96.0F * kS)) {
-                    continue;
-                }
-                const wope::f32 w = static_cast<wope::f32>(kCloudShadowWidth);
-                const wope::f32 ht = static_cast<wope::f32>(kCloudShadowHeight);
-                const wope::FlipMode flip =
-                    (ci & 1U) == 0U ? wope::FlipMode::None : wope::FlipMode::Horizontal;
-                renderer_.draw_texture(cloud_shadow_tex_, kCloudSrc,
-                                       {std::round(cp.x - w * 0.5F), std::round(cp.y - ht * 0.5F),
-                                        w, ht},
-                                       flip);
-            }
-        }
-
-        // Brisk overcast wind-gust streaks drifting across the playfield.
-        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
-        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        for (wope::u32 wi = 0U; wi < 14U; ++wi) {
-            const wope::u32 h = wope::hash_2d(wi, 613U, 9U);
-            const wope::f32 spd = (88.0F + static_cast<wope::f32>(h % 45U)) * kS;
-            wope::f32 gx =
-                std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) + state.visual_clock * spd -
-                              frame.world_origin.x * 0.65F,
-                          cw);
-            if (gx < 0.0F) {
-                gx += cw;
-            }
-            wope::f32 gy =
-                std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) +
-                              state.visual_clock * 14.0F * kS - frame.world_origin.y * 0.65F,
-                          ch);
-            if (gy < 0.0F) {
-                gy += ch;
-            }
-            const wope::f32 pulse = std::sin(state.visual_clock * 2.4F + static_cast<wope::f32>(wi) * 1.1F);
-            if (pulse > 0.25F) {
-                const wope::f32 len = (7.0F + (pulse - 0.25F) * 10.0F) * kS;
-                renderer_.draw_line({gx, gy}, {gx + len, gy + 1.5F * kS},
-                                    {198U, 214U, 230U, 255U});
-            }
-        }
+        wope::fx::draw_drifting_cloud_shadows(
+            renderer_, cloud_shadow_tex_, frame.world_origin, kCanvasSize, state.visual_clock,
+            wope::fx::CloudShadowLayerConfig{
+                .cloud_count = 5U,
+                .world_size = {static_cast<wope::f32>(kTrackWidth),
+                               static_cast<wope::f32>(kTrackHeight)},
+                .texture_size = {static_cast<wope::f32>(kCloudShadowWidth),
+                                 static_cast<wope::f32>(kCloudShadowHeight)},
+                .pixels_per_unit = kS,
+            });
+        wope::fx::draw_parallax_wind_gusts(renderer_, frame.world_origin, kCanvasSize,
+                                           state.visual_clock,
+                                           wope::fx::WindGustConfig{.pixels_per_unit = kS});
     } else {
-        // WeatherType::Sunshine: drifting warm golden sunlit motes in clear air.
-        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
-        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        for (wope::u32 si = 0U; si < 24U; ++si) {
-            const wope::u32 h = wope::hash_2d(si, 2029U, 5U);
-            wope::f32 mx = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) +
-                                         state.visual_clock * 11.0F * kS - frame.world_origin.x * 0.75F,
-                                     cw);
-            if (mx < 0.0F) {
-                mx += cw;
-            }
-            wope::f32 my = std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) +
-                                         std::sin(state.visual_clock * 1.6F +
-                                                  static_cast<wope::f32>(si)) *
-                                             5.0F * kS -
-                                         frame.world_origin.y * 0.75F,
-                                     ch);
-            if (my < 0.0F) {
-                my += ch;
-            }
-            const wope::f32 twinkle =
-                std::sin(state.visual_clock * 3.8F + static_cast<wope::f32>(si) * 0.9F);
-            if (twinkle > 0.15F) {
-                const wope::Color mote_col =
-                    twinkle > 0.72F ? wope::Color{255U, 248U, 192U, 255U}
-                                    : wope::Color{252U, 218U, 96U, 255U};
-                renderer_.draw_rect_filled({mx, my, 2.0F, 2.0F}, mote_col);
-            }
-        }
+        wope::fx::draw_parallax_motes(renderer_, frame.world_origin, kCanvasSize,
+                                      state.visual_clock,
+                                      wope::fx::AmbientMotesConfig{.pixels_per_unit = kS});
     }
 
     // Biome-specific overhead atmosphere (rising volcanic embers, cosmic shooting stars).
     if (track_->palette.theme == TrackTheme::Volcano) {
-        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
-        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        for (wope::u32 ei = 0U; ei < 28U; ++ei) {
-            const wope::u32 h = wope::hash_2d(ei, 3137U, 13U);
-            wope::f32 ex = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) +
-                                         std::sin(state.visual_clock * 2.1F +
-                                                  static_cast<wope::f32>(ei)) *
-                                             12.0F * kS -
-                                         frame.world_origin.x * 0.85F,
-                                     cw);
-            if (ex < 0.0F) {
-                ex += cw;
-            }
-            wope::f32 ey = std::fmod(static_cast<wope::f32>((h >> 8U) % kWorldCanvasHeight) -
-                                         state.visual_clock * (24.0F + static_cast<wope::f32>(h % 18U)) * kS -
-                                         frame.world_origin.y * 0.85F,
-                                     ch);
-            if (ey < 0.0F) {
-                ey += ch;
-            }
-            const wope::Color ecol = (ei % 3U == 0U)
-                                         ? wope::Color{255U, 232U, 88U, 255U}
-                                         : wope::Color{255U, 118U, 32U, 255U};
-            renderer_.draw_rect_filled({ex, ey, 2.0F, 2.0F}, ecol);
-        }
+        wope::fx::draw_parallax_motes(
+            renderer_, frame.world_origin, kCanvasSize, state.visual_clock,
+            wope::fx::AmbientMotesConfig{
+                .count = 28U,
+                .hash_salt_y = 3137U,
+                .hash_seed = 13U,
+                .pixels_per_unit = kS,
+                .parallax = 0.85F,
+                .drift_vel = {0.0F, -24.0F},
+                .vertical_speed_spread = -18.0F,
+                .sway_amp = {12.0F, 0.0F},
+                .sway_freq = {2.1F, 0.0F},
+                .pixel_size = 2.0F,
+                .primary_color = {255U, 118U, 32U, 255U},
+                .highlight_color = {255U, 232U, 88U, 255U},
+                .use_twinkle = false,
+                .highlight_stride = 3U,
+            });
     } else if (track_->palette.theme == TrackTheme::Galaxy) {
-        const wope::f32 cw = static_cast<wope::f32>(kWorldCanvasWidth);
-        const wope::f32 ch = static_cast<wope::f32>(kWorldCanvasHeight);
-        for (wope::u32 si = 0U; si < 4U; ++si) {
-            const wope::f32 cycle = std::fmod(state.visual_clock * 0.55F + static_cast<wope::f32>(si) * 0.37F, 1.0F);
-            if (cycle > 0.24F) {
-                continue;
-            }
-            const wope::u32 h = wope::hash_2d(si, 8191U, 7U);
-            const wope::f32 t = cycle / 0.24F;
-            const wope::f32 sx = std::fmod(static_cast<wope::f32>(h % kWorldCanvasWidth) + t * 140.0F * kS, cw);
-            const wope::f32 sy = std::fmod(static_cast<wope::f32>((h >> 9U) % kWorldCanvasHeight) + t * 64.0F * kS, ch);
-            renderer_.draw_line({sx, sy}, {sx - 12.0F * kS, sy - 5.5F * kS},
-                                {142U, 236U, 255U, 255U});
-            renderer_.draw_rect_filled({sx, sy, 2.0F, 2.0F}, {252U, 252U, 255U, 255U});
-        }
+        wope::fx::draw_shooting_stars(renderer_, kCanvasSize, state.visual_clock, 4U, kS);
     }
 
     if (state.show_debug) {

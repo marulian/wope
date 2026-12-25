@@ -381,7 +381,7 @@ int test_physics_and_barriers() {
     // and valid inward normals on tight-hairpin tracks (Suzuka & Coral Beach).
     for (const auto cid : {f1_racer::CircuitId::Suzuka, f1_racer::CircuitId::Beach}) {
         const auto tr = f1_racer::build_track(cid);
-        if (tr.barrier_sdf_q.size() !=
+        if (tr.barrier_sdf.quantized_values().size() !=
             static_cast<wope::usize>(f1_racer::kGridWidth) * f1_racer::kGridHeight) {
             return 37;
         }

@@ -2074,5 +2074,183 @@ int main() {
         }
     }
 
+    // 93. SignedDistanceField2D (Felzenszwalb-Huttenlocher EDT) and OrganicZone2D union SDF.
+    {
+        constexpr wope::u32 kW = 32U;
+        constexpr wope::u32 kH = 32U;
+        constexpr wope::f32 kCell = 2.0F;
+        std::vector<wope::u8> mask(static_cast<wope::usize>(kW) * kH, 0U);
+        // Solid square interior covering cells [8, 24) x [8, 24) -> world [16, 48) x [16, 48).
+        for (wope::u32 y = 8U; y < 24U; ++y) {
+            for (wope::u32 x = 8U; x < 24U; ++x) {
+                mask[static_cast<wope::usize>(y) * kW + x] = 1U;
+            }
+        }
+        const auto sdf = wope::SignedDistanceField2D::build_from_mask(kW, kH, kCell, mask);
+        if (sdf.empty() || sdf.width() != kW || sdf.height() != kH || sdf.cell_size() != kCell) {
+            return 93;
+        }
+        // Center of [16, 48) x [16, 48) is (32, 32): exact distance to nearest wall is 16 px.
+        const auto center_q = sdf.sample({32.0F, 32.0F});
+        if (std::abs(center_q.signed_distance - 16.0F) > 1.25F) {
+            return 93;
+        }
+        // Point near left wall (x = 18, y = 32): inside (~2 px), inward normal must point +X.
+        const auto left_q = sdf.sample({18.0F, 32.0F});
+        if (left_q.signed_distance <= 0.5F || left_q.signed_distance >= 4.0F ||
+            left_q.inward_normal.x < 0.90F || std::abs(left_q.inward_normal.y) > 0.25F) {
+            return 93;
+        }
+        // Point outside right wall (x = 54, y = 32): negative (~-6 px), inward normal points -X.
+        const auto right_q = sdf.sample({54.0F, 32.0F});
+        if (right_q.signed_distance >= -3.0F || right_q.inward_normal.x > -0.90F) {
+            return 93;
+        }
+        // Invalid/empty mask returns empty SDF safely.
+        const auto bad_sdf = wope::SignedDistanceField2D::build_from_mask(4U, 4U, 1.0F, {});
+        if (!bad_sdf.empty()) {
+            return 93;
+        }
+
+        // OrganicZone2D union SDF checks.
+        if (wope::evaluate_organic_zones_sdf({}, {0.0F, 0.0F}) < 999.0F) {
+            return 93;
+        }
+        const std::array<wope::OrganicZone2D, 2> zones = {{
+            {.center = {100.0F, 100.0F}, .radius_x = 40.0F, .radius_y = 30.0F, .wobble_phase = 0.4F},
+            {.center = {220.0F, 100.0F}, .radius_x = 30.0F, .radius_y = 30.0F, .wobble_phase = 1.2F},
+        }};
+        if (wope::evaluate_organic_zones_sdf(zones, {100.0F, 100.0F}) >= -20.0F ||
+            wope::evaluate_organic_zones_sdf(zones, {220.0F, 100.0F}) >= -20.0F ||
+            wope::evaluate_organic_zones_sdf(zones, {165.0F, 100.0F}) <= 0.0F) {
+            return 93;
+        }
+    }
+
+    // 94. PixelBuffer bounds-checked drawing primitives and cutout alpha sanitization.
+    {
+        wope::PixelBuffer pb(16U, 16U);
+        if (pb.empty() || pb.width() != 16U || pb.height() != 16U ||
+            pb.bytes().size() != 16U * 16U * 4U) {
+            return 94;
+        }
+        // Out-of-bounds writes must safely no-op.
+        pb.set_pixel(-1, 0, {255U, 0U, 0U, 255U});
+        pb.set_pixel(16, 16, {255U, 0U, 0U, 255U});
+        pb.fill_rect(2, 2, 4, 4, {10U, 20U, 30U, 200U});
+        pb.stroke_rect(8, 8, 5, 5, {200U, 100U, 50U, 255U});
+        pb.fill_circle(12, 3, 2, {40U, 180U, 90U, 64U});  // Low alpha -> stripped by Cutout.
+        pb.draw_line({0.0F, 15.0F}, {5.0F, 15.0F}, {250U, 250U, 250U, 255U}, 1);
+
+        if (pb.get_pixel(3, 3) != wope::Color{10U, 20U, 30U, 200U} ||
+            pb.get_pixel(8, 8) != wope::Color{200U, 100U, 50U, 255U} ||
+            pb.get_pixel(10, 10) != wope::Color{0U, 0U, 0U, 0U} ||
+            pb.get_pixel(2, 15) != wope::Color{250U, 250U, 250U, 255U}) {
+            return 94;
+        }
+
+        const auto cutout = pb.take_sanitized(wope::TextureAlphaMode::Cutout);
+        if (cutout.size() != 16U * 16U * 4U || !pb.empty()) {
+            return 94;
+        }
+        // (3,3) had alpha 200 -> 255; (12,3) had alpha 64 -> cleared to {0,0,0,0}.
+        const wope::usize idx_keep = (3U * 16U + 3U) * 4U;
+        const wope::usize idx_drop = (3U * 16U + 12U) * 4U;
+        if (cutout[idx_keep + 3U] != 255U || cutout[idx_drop + 3U] != 0U ||
+            cutout[idx_drop + 0U] != 0U) {
+            return 94;
+        }
+    }
+
+    // 95. mix_seed_u64 deterministic avalanche and make_runtime_seed salt separation.
+    {
+        const wope::u64 m0 = wope::mix_seed_u64(0ULL);
+        const wope::u64 m1 = wope::mix_seed_u64(1ULL);
+        const wope::u64 m2 = wope::mix_seed_u64(2ULL);
+        if (m0 != wope::mix_seed_u64(0ULL) || m0 == m1 || m1 == m2 || m0 == 0ULL) {
+            return 95;
+        }
+        const wope::u64 r1 = wope::make_runtime_seed(0x1111ULL);
+        const wope::u64 r2 = wope::make_runtime_seed(0x2222ULL);
+        if (r1 == r2) {
+            return 95;
+        }
+    }
+
+    // 96. wope::fx::build_cloud_shadow_rgba cutout transparency invariant at 1x and 2x scale.
+    {
+        for (const wope::u32 scale : {1U, 2U}) {
+            const wope::u32 cw = 128U * scale;
+            const wope::u32 ch = 72U * scale;
+            const auto cloud = wope::fx::build_cloud_shadow_rgba(cw, ch, static_cast<wope::f32>(scale));
+            if (cloud.size() != static_cast<wope::usize>(cw) * ch * 4U) {
+                return 96;
+            }
+            bool saw_zero = false;
+            bool saw_full = false;
+            for (wope::usize i = 3U; i < cloud.size(); i += 4U) {
+                if (cloud[i] == 0U) {
+                    saw_zero = true;
+                } else if (cloud[i] == 255U) {
+                    saw_full = true;
+                } else {
+                    return 96;
+                }
+            }
+            if (!saw_zero || !saw_full) {
+                return 96;
+            }
+        }
+    }
+
+    // 97. AmbientNoiseParams factory presets (silent, rain, overcast_wind).
+    {
+        const auto silent = wope::AmbientNoiseParams::silent();
+        const auto rain = wope::AmbientNoiseParams::rain();
+        const auto wind = wope::AmbientNoiseParams::overcast_wind();
+        if (silent.volume != 0.0F || rain.volume <= 0.0F || wind.volume <= 0.0F ||
+            wind.lowpass_hz >= rain.lowpass_hz || rain.droplet_rate <= 0.0F ||
+            wind.droplet_rate != 0.0F) {
+            return 97;
+        }
+    }
+
+    // 98. apply_camera_zoom_input and ColliderDebugRenderSystem pixels_per_unit support.
+    {
+        wope::Input zoom_in{};
+        wope::components::CameraComponent cam{
+            .zoom = 1.0F,
+            .min_zoom = 0.75F,
+            .max_zoom = 1.25F,
+            .is_primary = true,
+        };
+        zoom_in.begin_frame();
+        zoom_in.set_key_state(wope::KeyCode::Equals, true);
+        if (!wope::systems::apply_camera_zoom_input(zoom_in, cam, 1.0F, 0.125F, 0.08F) ||
+            std::abs(cam.zoom - 1.125F) > 0.0001F) {
+            return 98;
+        }
+        zoom_in.begin_frame();
+        zoom_in.set_key_state(wope::KeyCode::Equals, false);
+        zoom_in.add_scroll_delta(10.0F);
+        if (!wope::systems::apply_camera_zoom_input(zoom_in, cam, 1.0F, 0.125F, 0.08F) ||
+            std::abs(cam.zoom - 1.25F) > 0.0001F) {
+            return 98;
+        }
+        zoom_in.begin_frame();
+        zoom_in.set_key_state(wope::KeyCode::Num0, true);
+        if (!wope::systems::apply_camera_zoom_input(zoom_in, cam, 1.0F, 0.125F, 0.08F) ||
+            std::abs(cam.zoom - 1.0F) > 0.0001F) {
+            return 98;
+        }
+
+        wope::Renderer dummy_renderer{};
+        wope::systems::ColliderDebugRenderSystem dbg_2x(dummy_renderer, {320.0F, 220.0F}, 2.0F);
+        wope::systems::ColliderDebugRenderSystem dbg_clamped(dummy_renderer, {320.0F, 220.0F}, 0.0F);
+        if (dbg_2x.pixels_per_unit() != 2.0F || dbg_clamped.pixels_per_unit() != 1.0F) {
+            return 98;
+        }
+    }
+
     return 0;
 }
