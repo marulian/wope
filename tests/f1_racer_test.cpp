@@ -181,11 +181,11 @@ int test_tracks_and_art() {
             return 29;
         }
 
-        // Art buffer checks.
+        // Art buffer checks (high-res 2x track texture with sub-grid spline refinement).
         const auto track_rgba = f1_racer::build_track_texture_rgba(track);
         const wope::usize expected_track_bytes =
-            static_cast<wope::usize>(f1_racer::kTrackWidth) *
-            static_cast<wope::usize>(f1_racer::kTrackHeight) * 4U;
+            static_cast<wope::usize>(f1_racer::kTrackTexWidth) *
+            static_cast<wope::usize>(f1_racer::kTrackTexHeight) * 4U;
         if (track_rgba.size() != expected_track_bytes) {
             return 24;
         }
@@ -197,6 +197,27 @@ int test_tracks_and_art() {
             }
         }
         if (!any_opaque) {
+            return 25;
+        }
+
+        // Verify genuine sub-cell detail: adjacent high-res texels inside the same coarse
+        // kGridCellSize cell must differ along curved track boundaries (no 2x2/4x4 blockiness).
+        constexpr wope::u32 kTexPerGrid = f1_racer::kGridCellSize * f1_racer::kWorldArtScale;
+        wope::u32 subcell_transitions = 0U;
+        for (wope::u32 y = 0U; y < f1_racer::kTrackTexHeight; y += kTexPerGrid) {
+            for (wope::u32 x = 0U; x + 1U < f1_racer::kTrackTexWidth; x += kTexPerGrid) {
+                const wope::usize i0 =
+                    (static_cast<wope::usize>(y) * f1_racer::kTrackTexWidth + x) * 4U;
+                const wope::usize i1 = i0 + 4U;
+                if (track_rgba[i0] != track_rgba[i1] || track_rgba[i0 + 1U] != track_rgba[i1 + 1U] ||
+                    track_rgba[i0 + 2U] != track_rgba[i1 + 2U]) {
+                    ++subcell_transitions;
+                }
+            }
+        }
+        if (subcell_transitions < 1000U) {
+            std::fprintf(stderr, "Track %s lacks high-res sub-cell detail (%u transitions)\n",
+                         track.short_name, subcell_transitions);
             return 25;
         }
     }
@@ -296,6 +317,41 @@ int test_physics_and_barriers() {
         }
         if (p.forward_speed <= 80.0F || p.ers_energy >= 0.90F) {
             return 35;
+        }
+
+        // Draining ERS completely while continuing to hold the button must NOT recharge it
+        // (even while braking), until the ERS button is released.
+        for (int i = 0; i < 180; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.ers_energy != 0.0F || p.ers_active) {
+            return 36;
+        }
+        reg.get<f1_racer::CarInputComponent>(car) = {
+            .throttle = 0.0F, .brake = 1.0F, .steer = 0.0F, .ers = true};
+        for (int i = 0; i < 60; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.ers_energy != 0.0F || p.ers_active) {
+            return 36;
+        }
+
+        // Holding ERS below the 5% activation threshold also prevents recharging.
+        p.ers_energy = 0.03F;
+        for (int i = 0; i < 30; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (std::abs(p.ers_energy - 0.03F) > 1.0e-5F || p.ers_active) {
+            return 36;
+        }
+
+        // Releasing ERS resumes normal recharging.
+        reg.get<f1_racer::CarInputComponent>(car).ers = false;
+        for (int i = 0; i < 30; ++i) {
+            world.run_phase(wope::ecs::SystemPhase::Update, kDt);
+        }
+        if (p.ers_energy <= 0.05F) {
+            return 36;
         }
     }
 

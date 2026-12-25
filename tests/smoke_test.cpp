@@ -1987,7 +1987,7 @@ int main() {
         std::vector<wope::f32> rain_buf(kSamples, 0.0F);
         wope::AudioDevice::synthesize_ambient_samples(
             wope::AmbientNoiseParams{
-                .volume = 0.14F,
+                .volume = 0.095F,
                 .lowpass_hz = 2250.0F,
                 .highpass_hz = 380.0F,
                 .modulation_hz = 0.16F,
@@ -2012,7 +2012,7 @@ int main() {
             }
         }
         const wope::f32 rain_rms = std::sqrt(sum_sq / static_cast<wope::f32>(rain_buf.size()));
-        if (max_abs > 0.25F || rain_rms < 0.004F || rain_rms > 0.07F) {
+        if (max_abs > 0.25F || rain_rms < 0.003F || rain_rms > 0.06F) {
             return 92;
         }
 
@@ -2039,7 +2039,7 @@ int main() {
         std::vector<wope::f32> breeze_buf(kSamples, 0.0F);
         wope::AudioDevice::synthesize_ambient_samples(
             wope::AmbientNoiseParams{
-                .volume = 0.055F,
+                .volume = 0.040F,
                 .lowpass_hz = 560.0F,
                 .highpass_hz = 160.0F,
                 .modulation_hz = 0.12F,

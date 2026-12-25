@@ -18,21 +18,30 @@ inline constexpr wope::u32 kHudHeight = 20U;
 inline constexpr wope::u32 kPlayfieldHeight = kScreenHeight - kHudHeight;
 inline constexpr wope::u32 kWindowScale = 3U;
 
+inline constexpr wope::u32 kWorldArtScale = 2U;
+inline constexpr wope::f32 kWorldArtScaleF = static_cast<wope::f32>(kWorldArtScale);
+inline constexpr wope::u32 kDisplayWidth = kScreenWidth * kWorldArtScale;
+inline constexpr wope::u32 kDisplayHeight = kScreenHeight * kWorldArtScale;
+inline constexpr wope::u32 kDisplayHudHeight = kHudHeight * kWorldArtScale;
+inline constexpr wope::u32 kDisplayPlayfieldHeight = kPlayfieldHeight * kWorldArtScale;
+
 inline constexpr wope::f32 kMinCameraZoom = 0.75F;
 inline constexpr wope::f32 kMaxCameraZoom = 1.25F;
 inline constexpr wope::f32 kDefaultCameraZoom = 1.0F;
 
-// Sized for min_zoom = 0.75x (320 / 0.75 + 2, 220 / 0.75 + 2).
-inline constexpr wope::u32 kWorldCanvasWidth = 430U;
-inline constexpr wope::u32 kWorldCanvasHeight = 296U;
+// Sized for min_zoom = 0.75x in art pixels ((320 / 0.75 + 2) * kWorldArtScale, etc.).
+inline constexpr wope::u32 kWorldCanvasWidth = 430U * kWorldArtScale;
+inline constexpr wope::u32 kWorldCanvasHeight = 296U * kWorldArtScale;
 
 inline constexpr wope::u32 kTrackWidth = 1024U;
 inline constexpr wope::u32 kTrackHeight = 768U;
+inline constexpr wope::u32 kTrackTexWidth = kTrackWidth * kWorldArtScale;
+inline constexpr wope::u32 kTrackTexHeight = kTrackHeight * kWorldArtScale;
 inline constexpr wope::u32 kGridCellSize = 2U;
 inline constexpr wope::u32 kGridWidth = kTrackWidth / kGridCellSize;
 inline constexpr wope::u32 kGridHeight = kTrackHeight / kGridCellSize;
 
-inline constexpr wope::u32 kCarSpriteSize = 24U;
+inline constexpr wope::u32 kCarSpriteSize = 24U * kWorldArtScale;
 inline constexpr wope::u32 kCarAngleCount = 32U;
 inline constexpr wope::u32 kCarCount = 6U;
 inline constexpr wope::u32 kTotalLaps = 3U;
