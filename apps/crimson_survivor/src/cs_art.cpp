@@ -1,0 +1,709 @@
+#include "cs_art.hpp"
+
+#include <cmath>
+
+#include "wope/core/rng.hpp"
+#include "wope/renderer/pixel_buffer.hpp"
+#include "wope/renderer/render_types.hpp"
+
+namespace crimson_survivor {
+
+namespace {
+
+using wope::Color;
+using wope::PixelBuffer;
+
+constexpr Color kTransparent{0U, 0U, 0U, 0U};
+constexpr Color kOutline{14U, 12U, 20U, 255U};
+constexpr Color kWhite{248U, 248U, 252U, 255U};
+constexpr Color kSilver{196U, 208U, 224U, 255U};
+constexpr Color kSteel{114U, 126U, 146U, 255U};
+constexpr Color kSteelDark{66U, 74U, 92U, 255U};
+constexpr Color kCrimson{216U, 42U, 62U, 255U};
+constexpr Color kCrimsonDark{128U, 22U, 38U, 255U};
+constexpr Color kCrimsonBright{252U, 92U, 108U, 255U};
+constexpr Color kGold{246U, 204U, 68U, 255U};
+constexpr Color kGoldDark{168U, 118U, 34U, 255U};
+constexpr Color kAmber{248U, 134U, 44U, 255U};
+constexpr Color kCyan{84U, 212U, 252U, 255U};
+constexpr Color kCyanDark{38U, 118U, 178U, 255U};
+constexpr Color kBlue{58U, 136U, 238U, 255U};
+constexpr Color kIndigo{44U, 48U, 96U, 255U};
+constexpr Color kViolet{156U, 72U, 214U, 255U};
+constexpr Color kVioletDark{84U, 36U, 128U, 255U};
+constexpr Color kGreen{76U, 212U, 118U, 255U};
+constexpr Color kGreenDark{36U, 112U, 64U, 255U};
+constexpr Color kZombieSkin{128U, 166U, 114U, 255U};
+constexpr Color kZombieDark{74U, 104U, 68U, 255U};
+constexpr Color kSkin{236U, 194U, 158U, 255U};
+constexpr Color kLeather{116U, 72U, 48U, 255U};
+constexpr Color kBone{232U, 224U, 202U, 255U};
+constexpr Color kBoneShade{166U, 156U, 136U, 255U};
+
+void add_outline_region(PixelBuffer& buf, wope::i32 x0, wope::i32 y0, wope::i32 w, wope::i32 h,
+                        Color outline_col = kOutline) {
+    // Copy current alpha mask of region so outlines only wrap existing opaque pixels.
+    std::vector<wope::u8> mask(static_cast<wope::usize>(w) * static_cast<wope::usize>(h), 0U);
+    for (wope::i32 y = 0; y < h; ++y) {
+        for (wope::i32 x = 0; x < w; ++x) {
+            if (buf.get_pixel(x0 + x, y0 + y).a > 0U) {
+                mask[static_cast<wope::usize>(y) * static_cast<wope::usize>(w) +
+                     static_cast<wope::usize>(x)] = 1U;
+            }
+        }
+    }
+    const auto is_solid = [&](wope::i32 x, wope::i32 y) -> bool {
+        if (x < 0 || y < 0 || x >= w || y >= h) {
+            return false;
+        }
+        return mask[static_cast<wope::usize>(y) * static_cast<wope::usize>(w) +
+                    static_cast<wope::usize>(x)] != 0U;
+    };
+    for (wope::i32 y = 0; y < h; ++y) {
+        for (wope::i32 x = 0; x < w; ++x) {
+            if (is_solid(x, y)) {
+                continue;
+            }
+            if (is_solid(x - 1, y) || is_solid(x + 1, y) || is_solid(x, y - 1) ||
+                is_solid(x, y + 1)) {
+                buf.set_pixel(x0 + x, y0 + y, outline_col);
+            }
+        }
+    }
+}
+
+void draw_cobble_base(PixelBuffer& buf, wope::i32 ox, Color base, Color mortar, Color highlight,
+                      wope::u32 seed) {
+    buf.fill_rect(ox, 0, 16, 16, base);
+    // Horizontal & staggered brick mortar seams.
+    for (wope::i32 x = 0; x < 16; ++x) {
+        buf.set_pixel(ox + x, 0, mortar);
+        buf.set_pixel(ox + x, 8, mortar);
+    }
+    for (wope::i32 y = 0; y < 8; ++y) {
+        buf.set_pixel(ox + 0, y, mortar);
+        buf.set_pixel(ox + 8, y, mortar);
+    }
+    for (wope::i32 y = 8; y < 16; ++y) {
+        buf.set_pixel(ox + 4, y, mortar);
+        buf.set_pixel(ox + 12, y, mortar);
+    }
+    // Subtle stone texture speckles.
+    for (wope::i32 y = 1; y < 15; ++y) {
+        for (wope::i32 x = 1; x < 15; ++x) {
+            if (y == 8) {
+                continue;
+            }
+            const wope::u32 h = wope::hash_2d(static_cast<wope::u32>(x), static_cast<wope::u32>(y),
+                                              seed);
+            if ((h & 31U) == 0U) {
+                buf.set_pixel(ox + x, y, highlight);
+            } else if ((h & 31U) == 1U) {
+                buf.set_pixel(ox + x, y, mortar);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<wope::u8> build_tileset_rgba() {
+    PixelBuffer buf(kTilesetWidth, kTilesetHeight, Color{24U, 24U, 34U, 255U});
+
+    const Color stone_base{34U, 36U, 50U, 255U};
+    const Color stone_mortar{22U, 22U, 32U, 255U};
+    const Color stone_hi{48U, 52U, 70U, 255U};
+
+    // 0: Cobble
+    draw_cobble_base(buf, 0 * 16, stone_base, stone_mortar, stone_hi, 11U);
+
+    // 1: CobbleCracked
+    draw_cobble_base(buf, 1 * 16, stone_base, stone_mortar, stone_hi, 29U);
+    buf.draw_line({16.0F + 3.0F, 3.0F}, {16.0F + 8.0F, 7.0F}, Color{14U, 14U, 22U, 255U});
+    buf.draw_line({16.0F + 8.0F, 7.0F}, {16.0F + 12.0F, 13.0F}, Color{14U, 14U, 22U, 255U});
+    buf.draw_line({16.0F + 8.0F, 7.0F}, {16.0F + 5.0F, 12.0F}, Color{14U, 14U, 22U, 255U});
+
+    // 2: CobbleMoss
+    draw_cobble_base(buf, 2 * 16, stone_base, stone_mortar, stone_hi, 47U);
+    const Color moss_dark{26U, 58U, 42U, 255U};
+    const Color moss_mid{42U, 88U, 58U, 255U};
+    buf.fill_rect(2 * 16 + 2, 1, 5, 3, moss_dark);
+    buf.set_pixel(2 * 16 + 3, 2, moss_mid);
+    buf.set_pixel(2 * 16 + 5, 2, moss_mid);
+    buf.fill_rect(2 * 16 + 9, 9, 5, 4, moss_dark);
+    buf.set_pixel(2 * 16 + 10, 10, moss_mid);
+    buf.set_pixel(2 * 16 + 12, 11, moss_mid);
+
+    // 3: GrassDark
+    const wope::i32 gx = 3 * 16;
+    buf.fill_rect(gx, 0, 16, 16, Color{22U, 36U, 34U, 255U});
+    for (wope::i32 y = 0; y < 16; ++y) {
+        for (wope::i32 x = 0; x < 16; ++x) {
+            const wope::u32 h = wope::hash_2d(static_cast<wope::u32>(x), static_cast<wope::u32>(y),
+                                              77U);
+            if ((h % 11U) == 0U) {
+                buf.set_pixel(gx + x, y, Color{34U, 58U, 48U, 255U});
+            } else if ((h % 13U) == 0U) {
+                buf.set_pixel(gx + x, y, Color{16U, 26U, 26U, 255U});
+            }
+        }
+    }
+
+    // 4: PathStone
+    draw_cobble_base(buf, 4 * 16, Color{46U, 46U, 62U, 255U}, Color{28U, 28U, 40U, 255U},
+                     Color{64U, 66U, 86U, 255U}, 103U);
+
+    // 5: RitualFloor (dark stone inlaid with muted crimson occult runes)
+    draw_cobble_base(buf, 5 * 16, Color{38U, 26U, 36U, 255U}, Color{22U, 14U, 22U, 255U},
+                     Color{58U, 36U, 48U, 255U}, 131U);
+    buf.stroke_rect(5 * 16 + 3, 3, 10, 10, Color{118U, 28U, 44U, 255U});
+    buf.set_pixel(5 * 16 + 7, 7, kCrimson);
+    buf.set_pixel(5 * 16 + 8, 8, kCrimson);
+    buf.set_pixel(5 * 16 + 8, 7, kCrimsonDark);
+    buf.set_pixel(5 * 16 + 7, 8, kCrimsonDark);
+
+    // 6: WallFence (solid wrought-iron gothic perimeter wall)
+    const wope::i32 wx = 6 * 16;
+    buf.fill_rect(wx, 0, 16, 16, Color{24U, 22U, 34U, 255U});
+    buf.fill_rect(wx, 10, 16, 6, Color{48U, 50U, 66U, 255U});
+    buf.fill_rect(wx, 10, 16, 1, Color{78U, 82U, 104U, 255U});
+    for (wope::i32 px = 2; px < 16; px += 4) {
+        buf.fill_rect(wx + px, 2, 2, 9, Color{62U, 68U, 86U, 255U});
+        buf.set_pixel(wx + px, 1, kSilver);
+        buf.set_pixel(wx + px + 1, 2, kSteel);
+    }
+    buf.fill_rect(wx, 5, 16, 1, kSteel);
+
+    // 7: StonePillar (solid carved gothic column)
+    const wope::i32 px = 7 * 16;
+    buf.fill_rect(px, 0, 16, 16, stone_base);
+    buf.fill_rect(px + 2, 1, 12, 14, Color{62U, 66U, 86U, 255U});
+    buf.fill_rect(px + 3, 2, 10, 3, Color{96U, 102U, 126U, 255U});
+    buf.fill_rect(px + 4, 5, 8, 8, Color{74U, 80U, 102U, 255U});
+    buf.fill_rect(px + 6, 5, 2, 8, Color{96U, 104U, 128U, 255U});
+    buf.fill_rect(px + 2, 13, 12, 2, Color{42U, 44U, 58U, 255U});
+    buf.stroke_rect(px + 2, 1, 12, 14, kOutline);
+
+    // 8: Gravestone (solid carved tombstone)
+    const wope::i32 tx = 8 * 16;
+    buf.fill_rect(tx, 0, 16, 16, Color{24U, 34U, 34U, 255U});
+    buf.fill_rect(tx + 3, 12, 10, 3, Color{34U, 28U, 28U, 255U});
+    buf.fill_rect(tx + 4, 4, 8, 9, Color{88U, 94U, 114U, 255U});
+    buf.fill_rect(tx + 5, 3, 6, 1, Color{114U, 122U, 144U, 255U});
+    // Cross engraving on gravestone
+    buf.fill_rect(tx + 7, 5, 2, 5, Color{44U, 48U, 62U, 255U});
+    buf.fill_rect(tx + 6, 6, 4, 1, Color{44U, 48U, 62U, 255U});
+    buf.stroke_rect(tx + 4, 4, 8, 9, kOutline);
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Opaque);
+}
+
+std::vector<wope::u8> build_hero_sheet_rgba() {
+    PixelBuffer buf(kHeroSheetWidth, kHeroSheetHeight, kTransparent);
+
+    auto draw_hero = [&](wope::i32 row, wope::i32 frame, Color cloak, Color cloak_hi, Color armor,
+                         Color hat_or_helm, Color weapon_accent) {
+        const wope::i32 ox = frame * 16;
+        const wope::i32 oy = row * 16;
+        const wope::i32 bob = frame == 1 ? 1 : 0;
+
+        // Flowing cape behind hero
+        buf.fill_rect(ox + 3, oy + 6 + bob, 4, 7 - bob, cloak);
+        buf.set_pixel(ox + 2, oy + 10, cloak_hi);
+        buf.set_pixel(ox + 3, oy + 7 + bob, cloak_hi);
+
+        // Boots (stride animation)
+        if (frame == 0) {
+            buf.fill_rect(ox + 5, oy + 12, 2, 3, kLeather);
+            buf.fill_rect(ox + 9, oy + 12, 2, 3, kLeather);
+        } else {
+            buf.fill_rect(ox + 4, oy + 12, 2, 3, kLeather);
+            buf.fill_rect(ox + 10, oy + 11, 2, 3, kLeather);
+        }
+
+        // Torso armor
+        buf.fill_rect(ox + 5, oy + 6 + bob, 6, 6, armor);
+        buf.fill_rect(ox + 6, oy + 7 + bob, 4, 2, cloak_hi);  // scarf / sash
+        buf.fill_rect(ox + 5, oy + 10 + bob, 6, 1, kGoldDark);  // belt
+
+        // Head & hair/hood
+        buf.fill_rect(ox + 6, oy + 3 + bob, 4, 3, kSkin);
+        buf.set_pixel(ox + 9, oy + 4 + bob, kOutline);  // eye facing right
+        buf.fill_rect(ox + 5, oy + 2 + bob, 6, 2, hat_or_helm);
+        buf.fill_rect(ox + 6, oy + 1 + bob, 4, 1, hat_or_helm);
+
+        // Held weapon accent on right hand
+        buf.fill_rect(ox + 11, oy + 7 + bob, 2, 4, weapon_accent);
+        buf.set_pixel(ox + 12, oy + 6 + bob, kWhite);
+
+        add_outline_region(buf, ox, oy, 16, 16);
+    };
+
+    for (wope::i32 f = 0; f < 2; ++f) {
+        // Row 0: Belmont (Hunter)
+        draw_hero(0, f, kCrimsonDark, kCrimson, kLeather, Color{72U, 42U, 28U, 255U}, kGold);
+        // Row 1: Lyra (Arcanist)
+        draw_hero(1, f, kIndigo, kCyan, Color{54U, 64U, 128U, 255U}, kBlue, kCyan);
+        // Row 2: Aldric (Paladin)
+        draw_hero(2, f, kGreenDark, kGreen, kSteel, kSilver, kGold);
+    }
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
+}
+
+std::vector<wope::u8> build_enemy_sheet_rgba() {
+    PixelBuffer buf(kEnemySheetWidth, kEnemySheetHeight, kTransparent);
+
+    // Row 0: Shadow Bat (2 wing flap frames)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 0 * 16;
+        const Color bat_body{66U, 36U, 88U, 255U};
+        const Color bat_wing{98U, 48U, 132U, 255U};
+        buf.fill_rect(ox + 6, oy + 6, 4, 4, bat_body);
+        buf.set_pixel(ox + 6, oy + 5, bat_wing);  // ears
+        buf.set_pixel(ox + 9, oy + 5, bat_wing);
+        buf.set_pixel(ox + 7, oy + 7, kCrimsonBright);  // eyes
+        buf.set_pixel(ox + 8, oy + 7, kCrimsonBright);
+        if (f == 0) {
+            // Wings up/wide
+            buf.fill_rect(ox + 2, oy + 4, 4, 3, bat_wing);
+            buf.fill_rect(ox + 10, oy + 4, 4, 3, bat_wing);
+            buf.set_pixel(ox + 1, oy + 5, bat_body);
+            buf.set_pixel(ox + 14, oy + 5, bat_body);
+        } else {
+            // Wings swept down
+            buf.fill_rect(ox + 2, oy + 8, 4, 3, bat_wing);
+            buf.fill_rect(ox + 10, oy + 8, 4, 3, bat_wing);
+            buf.set_pixel(ox + 3, oy + 11, bat_body);
+            buf.set_pixel(ox + 12, oy + 11, bat_body);
+        }
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 1: Risen Skeleton
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 1 * 16;
+        const wope::i32 bob = f;
+        // Skull
+        buf.fill_rect(ox + 5, oy + 2 + bob, 6, 4, kBone);
+        buf.set_pixel(ox + 6, oy + 4 + bob, kOutline);
+        buf.set_pixel(ox + 9, oy + 4 + bob, kOutline);
+        // Ribcage
+        buf.fill_rect(ox + 6, oy + 6 + bob, 4, 5, kBoneShade);
+        buf.fill_rect(ox + 5, oy + 7 + bob, 6, 1, kBone);
+        buf.fill_rect(ox + 5, oy + 9 + bob, 6, 1, kBone);
+        // Legs
+        buf.fill_rect(ox + 5 + f, oy + 11, 2, 4, kBone);
+        buf.fill_rect(ox + 9 - f, oy + 11, 2, 4, kBone);
+        // Rusty sword
+        buf.fill_rect(ox + 12, oy + 5 + bob, 1, 5, kSilver);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 2: Zombie / Ghoul
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 2 * 16;
+        const wope::i32 bob = f;
+        buf.fill_rect(ox + 5, oy + 2 + bob, 6, 4, kZombieSkin);
+        buf.set_pixel(ox + 6, oy + 4 + bob, kCrimsonBright);
+        buf.set_pixel(ox + 9, oy + 4 + bob, kCrimsonBright);
+        buf.fill_rect(ox + 4, oy + 6 + bob, 8, 6, kVioletDark);
+        buf.fill_rect(ox + 5, oy + 7 + bob, 6, 2, kZombieDark);
+        // Outstretched arms
+        buf.fill_rect(ox + 11, oy + 6 + bob, 3, 2, kZombieSkin);
+        buf.fill_rect(ox + 5, oy + 12, 2, 3 - bob, kZombieDark);
+        buf.fill_rect(ox + 9, oy + 11 + bob, 2, 3, kZombieDark);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 3: Crimson Ghost (dithered ethereal cutout silhouette)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 3 * 16;
+        const Color ghost_core{198U, 214U, 238U, 255U};
+        const Color ghost_edge{122U, 152U, 204U, 255U};
+        buf.fill_circle(ox + 8, oy + 6 + f, 4, ghost_core);
+        for (wope::i32 y = 7; y <= 13; ++y) {
+            for (wope::i32 x = 4; x <= 11; ++x) {
+                if (((x + y + f) & 1) == 0) {
+                    buf.set_pixel(ox + x, oy + y, y < 11 ? ghost_core : ghost_edge);
+                }
+            }
+        }
+        buf.set_pixel(ox + 6, oy + 6 + f, kCrimsonBright);
+        buf.set_pixel(ox + 9, oy + 6 + f, kCrimsonBright);
+        add_outline_region(buf, ox, oy, 16, 16, Color{36U, 46U, 72U, 255U});
+    }
+
+    // Row 4: Bone Cultist (ranged mage)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 4 * 16;
+        const wope::i32 bob = f;
+        // Hooded crimson robe
+        buf.fill_rect(ox + 5, oy + 2 + bob, 6, 4, kCrimsonDark);
+        buf.fill_rect(ox + 6, oy + 4 + bob, 4, 2, kOutline);
+        buf.set_pixel(ox + 7, oy + 4 + bob, kGold);
+        buf.set_pixel(ox + 9, oy + 4 + bob, kGold);
+        buf.fill_rect(ox + 4, oy + 6 + bob, 8, 8 - bob, kCrimsonDark);
+        buf.fill_rect(ox + 7, oy + 6 + bob, 2, 8 - bob, kGoldDark);
+        // Glowing staff
+        buf.fill_rect(ox + 12, oy + 3, 1, 11, kLeather);
+        buf.fill_rect(ox + 11, oy + 2 + f, 3, 2, kCrimsonBright);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 5: Armored Knight (heavy elite)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 5 * 16;
+        const wope::i32 bob = f;
+        // Plume & Greathelm
+        buf.fill_rect(ox + 6, oy + 1 + bob, 4, 2, kCrimson);
+        buf.fill_rect(ox + 4, oy + 3 + bob, 8, 4, kSilver);
+        buf.fill_rect(ox + 5, oy + 5 + bob, 6, 1, kOutline);  // visor slit
+        buf.set_pixel(ox + 7, oy + 5 + bob, kCrimsonBright);
+        // Heavy plate torso & tower shield
+        buf.fill_rect(ox + 3, oy + 7 + bob, 10, 5, kSteel);
+        buf.fill_rect(ox + 2, oy + 6 + bob, 4, 7, kSteelDark);
+        buf.fill_rect(ox + 3, oy + 7 + bob, 2, 5, kGold);
+        // Greaves
+        buf.fill_rect(ox + 4 + f, oy + 12, 3, 3, kSteelDark);
+        buf.fill_rect(ox + 9 - f, oy + 12, 3, 3, kSteelDark);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
+}
+
+std::vector<wope::u8> build_boss_sheet_rgba() {
+    PixelBuffer buf(kBossSheetWidth, kBossSheetHeight, kTransparent);
+
+    // Row 0: Mini-Boss — Blood Warden (24x24 silhouette inside 32x32 cell)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 32;
+        const wope::i32 oy = 0;
+        const wope::i32 bob = f == 1 ? 1 : 0;
+
+        // Tattered crimson reaper cloak
+        buf.fill_rect(ox + 8, oy + 11 + bob, 16, 15 - bob, kCrimsonDark);
+        buf.fill_rect(ox + 10, oy + 12 + bob, 12, 12 - bob, Color{78U, 18U, 34U, 255U});
+        // Bone pauldrons
+        buf.fill_rect(ox + 6, oy + 10 + bob, 5, 4, kBone);
+        buf.fill_rect(ox + 21, oy + 10 + bob, 5, 4, kBone);
+        // Hood & glowing eyes
+        buf.fill_rect(ox + 11, oy + 4 + bob, 10, 7, kCrimsonDark);
+        buf.fill_rect(ox + 12, oy + 6 + bob, 8, 4, kOutline);
+        buf.fill_rect(ox + 13, oy + 7 + bob, 2, 2, kGold);
+        buf.fill_rect(ox + 17, oy + 7 + bob, 2, 2, kGold);
+        // Massive reaper scythe
+        buf.fill_rect(ox + 25, oy + 4 + bob, 2, 22 - bob, kSteelDark);
+        buf.fill_rect(ox + 19, oy + 3 + bob, 8, 3, kSilver);
+        buf.fill_rect(ox + 17, oy + 5 + bob, 4, 2, kCrimsonBright);
+
+        add_outline_region(buf, ox, oy, 32, 32);
+    }
+
+    // Row 1: Final Boss — Lord Malakor, The Crimson Sovereign (full 32x32)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 32;
+        const wope::i32 oy = 32;
+        const wope::i32 bob = f == 1 ? 1 : 0;
+
+        // Billowing bat-like sovereign wings
+        const Color wing_dark{58U, 14U, 34U, 255U};
+        const Color wing_mid{112U, 24U, 48U, 255U};
+        buf.fill_rect(ox + 1, oy + 8 - bob, 8, 13, wing_dark);
+        buf.fill_rect(ox + 23, oy + 8 - bob, 8, 13, wing_dark);
+        buf.fill_rect(ox + 3, oy + 9 - bob, 5, 9, wing_mid);
+        buf.fill_rect(ox + 24, oy + 9 - bob, 5, 9, wing_mid);
+        // Wing spikes
+        buf.fill_rect(ox + 1, oy + 5 - bob, 2, 4, kCrimson);
+        buf.fill_rect(ox + 29, oy + 5 - bob, 2, 4, kCrimson);
+
+        // Regal mantle & armored obsidian torso
+        buf.fill_rect(ox + 8, oy + 12 + bob, 16, 16 - bob, Color{34U, 22U, 42U, 255U});
+        buf.fill_rect(ox + 10, oy + 13 + bob, 12, 13 - bob, kCrimsonDark);
+        // Crimson chest core sigil
+        buf.fill_rect(ox + 14, oy + 15 + bob, 4, 5, kCrimsonBright);
+        buf.fill_rect(ox + 15, oy + 16 + bob, 2, 3, kGold);
+        // Gold shoulder armor
+        buf.fill_rect(ox + 7, oy + 11 + bob, 5, 4, kGold);
+        buf.fill_rect(ox + 20, oy + 11 + bob, 5, 4, kGold);
+
+        // Pale vampire face & blazing eyes
+        buf.fill_rect(ox + 12, oy + 6 + bob, 8, 6, Color{216U, 206U, 226U, 255U});
+        buf.fill_rect(ox + 13, oy + 8 + bob, 2, 2, kCrimsonBright);
+        buf.fill_rect(ox + 17, oy + 8 + bob, 2, 2, kCrimsonBright);
+        // Golden horned crown
+        buf.fill_rect(ox + 11, oy + 4 + bob, 10, 3, kGold);
+        buf.fill_rect(ox + 11, oy + 2 + bob, 2, 3, kGold);
+        buf.fill_rect(ox + 15, oy + 1 + bob, 2, 4, kCrimsonBright);
+        buf.fill_rect(ox + 19, oy + 2 + bob, 2, 3, kGold);
+
+        add_outline_region(buf, ox, oy, 32, 32);
+    }
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
+}
+
+std::vector<wope::u8> build_props_sheet_rgba() {
+    PixelBuffer buf(kPropSheetWidth, kPropSheetHeight, kTransparent);
+
+    auto cell_origin = [](wope::u32 idx) -> std::pair<wope::i32, wope::i32> {
+        return {static_cast<wope::i32>((idx % kPropSheetCols) * kPropSpriteSize),
+                static_cast<wope::i32>((idx / kPropSheetCols) * kPropSpriteSize)};
+    };
+
+    // 0: Magic Bolt
+    {
+        auto [ox, oy] = cell_origin(prop_index::kMagicBolt);
+        buf.fill_circle(ox + 8, oy + 8, 3, kCyan);
+        buf.fill_rect(ox + 7, oy + 7, 3, 3, kWhite);
+        buf.set_pixel(ox + 4, oy + 8, kCyanDark);
+        add_outline_region(buf, ox, oy, 16, 16, Color{20U, 52U, 96U, 255U});
+    }
+
+    // 1: Holy Wand Bolt (evolved)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kHolyBolt);
+        buf.fill_circle(ox + 8, oy + 8, 4, kGold);
+        buf.fill_circle(ox + 8, oy + 8, 2, kWhite);
+        buf.fill_rect(ox + 3, oy + 7, 11, 2, kCyan);
+        buf.fill_rect(ox + 7, oy + 3, 2, 11, kCyan);
+        add_outline_region(buf, ox, oy, 16, 16, kOutline);
+    }
+
+    // 2: Silver Knife
+    {
+        auto [ox, oy] = cell_origin(prop_index::kSilverKnife);
+        buf.fill_rect(ox + 3, oy + 7, 3, 2, kLeather);
+        buf.fill_rect(ox + 6, oy + 6, 1, 4, kGold);
+        buf.fill_rect(ox + 7, oy + 7, 6, 2, kSilver);
+        buf.set_pixel(ox + 13, oy + 7, kWhite);
+        buf.set_pixel(ox + 12, oy + 7, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 3: Thousand Edge (evolved)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kThousandEdge);
+        buf.fill_rect(ox + 2, oy + 7, 3, 2, kCrimson);
+        buf.fill_rect(ox + 5, oy + 5, 2, 6, kGold);
+        buf.fill_rect(ox + 7, oy + 6, 7, 4, kWhite);
+        buf.fill_rect(ox + 7, oy + 8, 6, 1, kCyan);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 4: Orbital Grimoire
+    {
+        auto [ox, oy] = cell_origin(prop_index::kGrimoire);
+        buf.fill_rect(ox + 4, oy + 3, 8, 10, kBlue);
+        buf.fill_rect(ox + 5, oy + 4, 6, 8, kIndigo);
+        buf.fill_rect(ox + 4, oy + 3, 2, 10, kGold);
+        buf.fill_rect(ox + 7, oy + 6, 3, 4, kCyan);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 5: Unholy Vespers (evolved grimoire)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kUnholyVespers);
+        buf.fill_rect(ox + 3, oy + 2, 10, 12, kCrimson);
+        buf.fill_rect(ox + 5, oy + 4, 6, 8, kCrimsonDark);
+        buf.fill_rect(ox + 3, oy + 2, 2, 12, kGold);
+        buf.fill_rect(ox + 7, oy + 6, 3, 4, kGold);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 6: Enemy Cultist Orb
+    {
+        auto [ox, oy] = cell_origin(prop_index::kEnemyOrb);
+        buf.fill_circle(ox + 8, oy + 8, 3, kCrimson);
+        buf.fill_rect(ox + 7, oy + 7, 2, 2, kGold);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 7: Boss Blood Orb
+    {
+        auto [ox, oy] = cell_origin(prop_index::kBossOrb);
+        buf.fill_circle(ox + 8, oy + 8, 4, kCrimsonDark);
+        buf.fill_circle(ox + 8, oy + 8, 3, kCrimsonBright);
+        buf.fill_rect(ox + 7, oy + 7, 2, 2, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 8, 9, 10: XP Gems (Blue, Green, Red)
+    auto draw_gem = [&](wope::u32 idx, Color dark_col, Color main_col, Color hi_col,
+                        wope::i32 half_h) {
+        auto [ox, oy] = cell_origin(idx);
+        for (wope::i32 dy = -half_h; dy <= half_h; ++dy) {
+            const wope::i32 span = half_h - std::abs(dy);
+            for (wope::i32 dx = -span; dx <= span; ++dx) {
+                Color col = main_col;
+                if (dx < 0 && dy < 0) {
+                    col = hi_col;
+                } else if (dx > 0 && dy > 0) {
+                    col = dark_col;
+                }
+                buf.set_pixel(ox + 8 + dx, oy + 8 + dy, col);
+            }
+        }
+        buf.set_pixel(ox + 7, oy + 7, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    };
+    draw_gem(prop_index::kGemBlue, kCyanDark, kBlue, kCyan, 3);
+    draw_gem(prop_index::kGemGreen, kGreenDark, kGreen, Color{180U, 252U, 194U, 255U}, 4);
+    draw_gem(prop_index::kGemRed, kCrimsonDark, kCrimson, kGold, 5);
+
+    // 11: Roast Chicken (heal)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kChicken);
+        buf.fill_rect(ox + 3, oy + 10, 10, 2, kSilver);  // plate
+        buf.fill_circle(ox + 7, oy + 8, 3, Color{198U, 114U, 46U, 255U});
+        buf.fill_rect(ox + 6, oy + 6, 3, 2, kAmber);
+        buf.fill_rect(ox + 10, oy + 8, 3, 2, kBone);  // bone
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 12: Magnet Orb
+    {
+        auto [ox, oy] = cell_origin(prop_index::kMagnet);
+        buf.fill_rect(ox + 4, oy + 5, 2, 6, kBlue);
+        buf.fill_rect(ox + 10, oy + 5, 2, 6, kCrimson);
+        buf.fill_rect(ox + 4, oy + 10, 8, 2, kSteel);
+        buf.fill_rect(ox + 4, oy + 4, 2, 2, kSilver);
+        buf.fill_rect(ox + 10, oy + 4, 2, 2, kSilver);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 13: Holy Rosary (nuke)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kRosary);
+        buf.fill_rect(ox + 7, oy + 3, 2, 10, kGold);
+        buf.fill_rect(ox + 4, oy + 5, 8, 2, kGold);
+        buf.set_pixel(ox + 7, oy + 5, kWhite);
+        buf.set_pixel(ox + 8, oy + 6, kCyan);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 14: Treasure Chest (mini-boss reward)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kChest);
+        buf.fill_rect(ox + 3, oy + 5, 10, 7, kCrimsonDark);
+        buf.fill_rect(ox + 3, oy + 4, 10, 2, kGold);
+        buf.fill_rect(ox + 3, oy + 8, 10, 1, kGold);
+        buf.fill_rect(ox + 7, oy + 7, 2, 3, kWhite);  // clasp
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 15: Torch Brazier
+    {
+        auto [ox, oy] = cell_origin(prop_index::kTorch);
+        buf.fill_rect(ox + 6, oy + 9, 4, 5, kSteelDark);
+        buf.fill_rect(ox + 5, oy + 8, 6, 2, kSteel);
+        buf.fill_circle(ox + 8, oy + 6, 3, kAmber);
+        buf.fill_rect(ox + 7, oy + 4, 2, 3, kGold);
+        buf.set_pixel(ox + 8, oy + 3, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
+}
+
+std::vector<wope::u8> build_icon_sheet_rgba() {
+    PixelBuffer buf(kIconSheetWidth, kIconSheetHeight, kTransparent);
+
+    auto draw_icon_bg = [&](wope::u32 idx, Color border) {
+        const wope::i32 ox = static_cast<wope::i32>(idx * kIconSize);
+        buf.fill_rect(ox, 0, 12, 12, Color{24U, 20U, 34U, 255U});
+        buf.stroke_rect(ox, 0, 12, 12, border);
+        // Chamfered 1px transparent corners for a crisp 16-bit icon frame.
+        buf.set_pixel(ox, 0, kTransparent);
+        buf.set_pixel(ox + 11, 0, kTransparent);
+        buf.set_pixel(ox, 11, kTransparent);
+        buf.set_pixel(ox + 11, 11, kTransparent);
+    };
+
+    // 0: Whip
+    draw_icon_bg(0U, kCrimson);
+    buf.draw_line({2.0F, 9.0F}, {5.0F, 6.0F}, kLeather);
+    buf.draw_line({5.0F, 6.0F}, {9.0F, 3.0F}, kCrimsonBright);
+    buf.draw_line({9.0F, 3.0F}, {10.0F, 7.0F}, kWhite);
+
+    // 1: Magic Wand
+    draw_icon_bg(1U, kCyan);
+    buf.draw_line({12.0F + 2.0F, 9.0F}, {12.0F + 8.0F, 3.0F}, kGold);
+    buf.fill_rect(12 + 7, 2, 3, 3, kCyan);
+    buf.set_pixel(12 + 8, 3, kWhite);
+
+    // 2: Silver Knife
+    draw_icon_bg(2U, kSilver);
+    buf.draw_line({24.0F + 2.0F, 9.0F}, {24.0F + 4.0F, 7.0F}, kLeather);
+    buf.draw_line({24.0F + 4.0F, 7.0F}, {24.0F + 9.0F, 2.0F}, kWhite);
+
+    // 3: Garlic Aura
+    draw_icon_bg(3U, kGreen);
+    buf.fill_circle(36 + 6, 6, 3, kBone);
+    buf.set_pixel(36 + 6, 2, kGreen);
+    buf.set_pixel(36 + 5, 5, kWhite);
+
+    // 4: Orbital Grimoire
+    draw_icon_bg(4U, kGold);
+    buf.fill_rect(48 + 3, 2, 6, 8, kBlue);
+    buf.fill_rect(48 + 3, 2, 2, 8, kGold);
+    buf.fill_rect(48 + 6, 4, 2, 4, kCyan);
+
+    // 5: Storm Ring (Lightning)
+    draw_icon_bg(5U, kCyan);
+    buf.draw_line({60.0F + 7.0F, 2.0F}, {60.0F + 4.0F, 6.0F}, kCyan);
+    buf.draw_line({60.0F + 4.0F, 6.0F}, {60.0F + 7.0F, 6.0F}, kWhite);
+    buf.draw_line({60.0F + 7.0F, 6.0F}, {60.0F + 4.0F, 10.0F}, kGold);
+
+    // Passives (indices 6..12)
+    // 6: Hollow Heart
+    draw_icon_bg(6U, kCrimsonBright);
+    buf.fill_rect(72 + 3, 3, 2, 3, kCrimsonBright);
+    buf.fill_rect(72 + 7, 3, 2, 3, kCrimsonBright);
+    buf.fill_rect(72 + 4, 5, 4, 3, kCrimson);
+    buf.fill_rect(72 + 5, 8, 2, 2, kCrimsonDark);
+
+    // 7: Empty Tome
+    draw_icon_bg(7U, kCyan);
+    buf.fill_rect(84 + 3, 2, 6, 8, kCyanDark);
+    buf.fill_rect(84 + 4, 3, 4, 6, kWhite);
+
+    // 8: Swift Boots
+    draw_icon_bg(8U, kGreen);
+    buf.fill_rect(96 + 4, 3, 3, 5, kGreen);
+    buf.fill_rect(96 + 4, 7, 5, 2, kGold);
+    buf.set_pixel(96 + 3, 4, kWhite);
+
+    // 9: Iron Plate
+    draw_icon_bg(9U, kSilver);
+    buf.fill_rect(108 + 3, 2, 6, 6, kSteel);
+    buf.fill_rect(108 + 4, 3, 4, 4, kSilver);
+    buf.fill_rect(108 + 5, 8, 2, 2, kSteelDark);
+
+    // 10: Crimson Might
+    draw_icon_bg(10U, kAmber);
+    buf.fill_rect(120 + 5, 2, 2, 8, kAmber);
+    buf.fill_rect(120 + 3, 5, 6, 2, kGold);
+    buf.set_pixel(120 + 5, 3, kWhite);
+
+    // 11: Duplicator
+    draw_icon_bg(11U, kGold);
+    buf.stroke_rect(132 + 3, 3, 6, 6, kGold);
+    buf.fill_rect(132 + 5, 2, 2, 2, kCyan);
+
+    // 12: Attractorb
+    draw_icon_bg(12U, kViolet);
+    buf.fill_circle(144 + 6, 6, 3, kViolet);
+    buf.set_pixel(144 + 5, 5, kWhite);
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
+}
+
+}  // namespace crimson_survivor
