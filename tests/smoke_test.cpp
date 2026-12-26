@@ -2345,17 +2345,18 @@ int main() {
 
     // 101. wope::spatial::resolve_circle_tilemap & UniformGrid2D.
     {
-        wope::components::TilemapComponent map{};
-        map.width = 4U;
-        map.height = 4U;
-        map.tile_size = 16U;
-        map.tiles.assign(16U, 0U);
-        map.solid_tiles = {0U, wope::tile_flag::kSolid};
+        wope::components::TilemapComponent circle_map{};
+        circle_map.width = 4U;
+        circle_map.height = 4U;
+        circle_map.tile_size = 16U;
+        circle_map.tiles.assign(16U, 0U);
+        circle_map.solid_tiles = {0U, wope::tile_flag::kSolid};
         // Solid wall at tile (2, 1): world [32..48) x [16..32).
-        map.tiles[1U * 4U + 2U] = 1U;
+        circle_map.tiles[1U * 4U + 2U] = 1U;
 
         // Circle pressing into left side of solid tile (2,1) from x=29, y=24, radius=6.
-        const wope::Vec2 pushed = wope::spatial::resolve_circle_tilemap(map, {29.0F, 24.0F}, 6.0F);
+        const wope::Vec2 pushed =
+            wope::spatial::resolve_circle_tilemap(circle_map, {29.0F, 24.0F}, 6.0F);
         if (pushed.x > 26.01F || std::abs(pushed.y - 24.0F) > 0.01F) {
             return 101;
         }
@@ -2363,18 +2364,19 @@ int main() {
         // Non-zero map_origin shifts solid tile to [132..148) x [66..82).
         const wope::Vec2 origin{100.0F, 50.0F};
         const wope::Vec2 pushed_origin = wope::spatial::resolve_circle_tilemap(
-            map, {129.0F, 74.0F}, 6.0F, wope::tile_flag::kSolid, true, origin);
+            circle_map, {129.0F, 74.0F}, 6.0F, wope::tile_flag::kSolid, true, origin);
         if (pushed_origin.x > 126.01F || std::abs(pushed_origin.y - 74.0F) > 0.01F) {
             return 101;
         }
 
         // NaN radius/center guard returns input without crashing; clamp_to_map clamps inside [r, size-r].
-        const wope::Vec2 clamped = wope::spatial::resolve_circle_tilemap(map, {-10.0F, 200.0F}, 6.0F);
+        const wope::Vec2 clamped =
+            wope::spatial::resolve_circle_tilemap(circle_map, {-10.0F, 200.0F}, 6.0F);
         if (clamped.x < 5.99F || clamped.y > 58.01F) {
             return 101;
         }
         const wope::Vec2 bad_r = wope::spatial::resolve_circle_tilemap(
-            map, {20.0F, 20.0F}, std::numeric_limits<wope::f32>::quiet_NaN());
+            circle_map, {20.0F, 20.0F}, std::numeric_limits<wope::f32>::quiet_NaN());
         if (std::abs(bad_r.x - 20.0F) > 0.01F) {
             return 101;
         }
@@ -2732,6 +2734,62 @@ int main() {
         wope::ui::BannerState ok_banner{};
         ok_banner.show("OK", 1.0F, {255U, 255U, 255U, 255U});
         wope::ui::draw_banner(dummy_renderer, ok_banner, kNaN, 10.0F, 100.0F, {0U, 0U, 0U, 255U});
+
+        // 106h. resolve_circle_tilemap escapes inward from a solid perimeter wall column.
+        wope::components::TilemapComponent wall_map{};
+        wall_map.width = 4U;
+        wall_map.height = 4U;
+        wall_map.tile_size = 16U;
+        wall_map.tiles.assign(16U, 0U);
+        wall_map.solid_tiles = {0U, wope::tile_flag::kSolid};
+        for (wope::u32 ty = 0U; ty < 4U; ++ty) {
+            wall_map.tiles[ty * 4U + 0U] = 1U;  // solid left perimeter column
+        }
+        const wope::Vec2 escaped =
+            wope::spatial::resolve_circle_tilemap(wall_map, {2.0F, 24.0F}, 6.0F);
+        if (escaped.x < 21.99F || std::abs(escaped.y - 24.0F) > 0.01F) {
+            return 106;
+        }
+
+        // 106i. UniformGrid2D exact max-boundary point query finds item placed on max edge.
+        wope::spatial::UniformGrid2D edge_grid(256.0F, 256.0F, 32.0F, {-128.0F, -128.0F});
+        edge_grid.insert(42U, {128.0F, 128.0F});
+        bool found_edge = false;
+        edge_grid.query_radius({128.0F, 128.0F}, 0.0F, [&](wope::u32 id) {
+            if (id == 42U) {
+                found_edge = true;
+            }
+        });
+        if (!found_edge) {
+            return 106;
+        }
+
+        // 106j. AudioDevice::synthesize_tone_samples handles huge sample_rate without u32 overflow.
+        std::array<wope::f32, 16> huge_sr_samples{};
+        wope::AudioDevice::synthesize_tone_samples(
+            wope::ToneParams{
+                .freq_start_hz = 440.0F,
+                .freq_end_hz = 440.0F,
+                .duration_sec = 30.0F,
+                .volume = 0.25F,
+                .waveform = wope::SynthWaveform::Triangle,
+                .delay_sec = 30.0F,
+            },
+            1000000000U, huge_sr_samples.data(), huge_sr_samples.size());
+        for (wope::f32 s : huge_sr_samples) {
+            if (!std::isfinite(s) || s < -1.0F || s > 1.0F) {
+                return 106;
+            }
+        }
+
+        // 106k. draw_banner truncates long text cleanly on narrow max_width without crashing.
+        wope::ui::BannerState long_banner{};
+        long_banner.show("LORD MALAKOR HAS AWAKENED IN THE CRIMSON CITADEL", 2.0F,
+                         {250U, 210U, 68U, 255U});
+        wope::ui::draw_banner(dummy_renderer, long_banner, 160.0F, 30.0F, 48.0F,
+                              {16U, 14U, 24U, 255U});
+        wope::ui::draw_banner(dummy_renderer, long_banner, 160.0F, 30.0F, 6.0F,
+                              {16U, 14U, 24U, 255U});
     }
 
     return 0;
