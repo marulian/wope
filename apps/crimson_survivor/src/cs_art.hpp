@@ -23,9 +23,9 @@ inline constexpr wope::u32 kHeroSheetWidth = 2U * kHeroSpriteSize;
 inline constexpr wope::u32 kHeroSheetHeight =
     static_cast<wope::u32>(HeroId::Count) * kHeroSpriteSize;
 
-// Standard enemies: 2 anim frames x 6 archetypes (16x16 each).
+// Standard enemies: 2 anim frames x 12 archetypes (16x16 each).
 inline constexpr wope::u32 kEnemySpriteSize = 16U;
-inline constexpr wope::u32 kStandardEnemyRows = 6U;
+inline constexpr wope::u32 kStandardEnemyRows = 12U;
 inline constexpr wope::u32 kEnemySheetWidth = 2U * kEnemySpriteSize;
 inline constexpr wope::u32 kEnemySheetHeight = kStandardEnemyRows * kEnemySpriteSize;
 

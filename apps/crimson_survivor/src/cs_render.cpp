@@ -157,7 +157,9 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
             renderer_.draw_rect_outline(RectF{sp.x + 2.0F, sp.y + 2.0F, size - 4.0F, size - 4.0F},
                                         kWhite);
         }
-        if ((ec.kind == EnemyKind::Knight || ec.kind == EnemyKind::MiniBoss) &&
+        if ((ec.kind == EnemyKind::Knight || ec.kind == EnemyKind::Gargoyle ||
+             ec.kind == EnemyKind::Necromancer || ec.kind == EnemyKind::VampireSpawn ||
+             ec.kind == EnemyKind::MiniBoss) &&
             ec.hp < ec.max_hp) {
             const wope::f32 bar_w = ec.is_boss ? 26.0F : 14.0F;
             const wope::f32 ratio = std::clamp(ec.hp / std::max(1.0F, ec.max_hp), 0.0F, 1.0F);

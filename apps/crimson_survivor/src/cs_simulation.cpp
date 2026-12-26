@@ -540,7 +540,7 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
         }
     }
 
-    // Periodic Bat V-flock swarm bursts for classic Vampire Survivors excitement!
+    // Periodic swarm bursts (Bat flocks, Werewolf hunting packs, Infernal Skull rings).
     if (!gs.final_boss_spawned) {
         gs.swarm_timer -= dt;
         if (gs.swarm_timer <= 0.0F) {
@@ -548,11 +548,22 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
             const wope::u32 active = active_enemy_count();
             if (active + 10U <= kMaxActiveEnemies) {
                 const wope::Vec2 flock_center = pick_perimeter_spawn_pos(165.0F, 195.0F);
-                const wope::u32 flock_size = 7U + gs.wave_index;
+                EnemyKind swarm_kind = EnemyKind::Bat;
+                wope::u32 flock_size = 7U + gs.wave_index;
+                if (gs.wave_index >= 2U) {
+                    const wope::u32 sroll = rng_.next_range(3U);
+                    if (sroll == 1U) {
+                        swarm_kind = EnemyKind::Werewolf;
+                        flock_size = 4U + gs.wave_index / 2U;
+                    } else if (sroll == 2U) {
+                        swarm_kind = EnemyKind::InfernalSkull;
+                        flock_size = 5U + gs.wave_index / 2U;
+                    }
+                }
                 for (wope::u32 i = 0U; i < flock_size; ++i) {
                     const wope::f32 angle = (static_cast<wope::f32>(i) / flock_size) * wope::kTwoPi;
                     const wope::Vec2 offset{std::cos(angle) * 18.0F, std::sin(angle) * 18.0F};
-                    (void)spawn_enemy(EnemyKind::Bat,
+                    (void)spawn_enemy(swarm_kind,
                                       {std::clamp(flock_center.x + offset.x, 32.0F,
                                                   kArenaWidthF - 32.0F),
                                        std::clamp(flock_center.y + offset.y, 32.0F,
@@ -579,9 +590,18 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
         gs.spawn_timer = 3.2F;
         if (active < 18U) {
             const wope::u32 roll = rng_.next_range(100U);
-            const EnemyKind kind = roll < 45U ? EnemyKind::Bat
-                                              : (roll < 80U ? EnemyKind::Skeleton
-                                                            : EnemyKind::Cultist);
+            EnemyKind kind = EnemyKind::Bat;
+            if (roll < 30U) {
+                kind = EnemyKind::Bat;
+            } else if (roll < 55U) {
+                kind = EnemyKind::Werewolf;
+            } else if (roll < 75U) {
+                kind = EnemyKind::InfernalSkull;
+            } else if (roll < 90U) {
+                kind = EnemyKind::Cultist;
+            } else {
+                kind = EnemyKind::VampireSpawn;
+            }
             (void)spawn_enemy(kind, pick_perimeter_spawn_pos(165.0F, 210.0F));
         }
         return;
@@ -600,59 +620,93 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
         EnemyKind kind = EnemyKind::Bat;
         switch (gs.wave_index) {
             case 0U:
-                kind = (roll < 55U) ? EnemyKind::Bat : EnemyKind::Skeleton;
-                break;
-            case 1U:
-                if (roll < 30U) {
+                if (roll < 48U) {
                     kind = EnemyKind::Bat;
-                } else if (roll < 68U) {
+                } else if (roll < 86U) {
                     kind = EnemyKind::Skeleton;
                 } else {
+                    kind = EnemyKind::Werewolf;
+                }
+                break;
+            case 1U:
+                if (roll < 22U) {
+                    kind = EnemyKind::Bat;
+                } else if (roll < 48U) {
+                    kind = EnemyKind::Skeleton;
+                } else if (roll < 72U) {
                     kind = EnemyKind::Zombie;
+                } else if (roll < 88U) {
+                    kind = EnemyKind::Werewolf;
+                } else {
+                    kind = EnemyKind::BloatFiend;
                 }
                 break;
             case 2U:
-                if (roll < 20U) {
-                    kind = EnemyKind::Skeleton;
-                } else if (roll < 48U) {
+                if (roll < 16U) {
                     kind = EnemyKind::Zombie;
-                } else if (roll < 78U) {
+                } else if (roll < 34U) {
                     kind = EnemyKind::Ghost;
-                } else {
+                } else if (roll < 52U) {
                     kind = EnemyKind::Cultist;
+                } else if (roll < 68U) {
+                    kind = EnemyKind::BloatFiend;
+                } else if (roll < 86U) {
+                    kind = EnemyKind::InfernalSkull;
+                } else {
+                    kind = EnemyKind::Gargoyle;
                 }
                 break;
             case 3U:
-                if (roll < 25U) {
-                    kind = EnemyKind::Zombie;
-                } else if (roll < 50U) {
+                if (roll < 16U) {
+                    kind = EnemyKind::Werewolf;
+                } else if (roll < 32U) {
                     kind = EnemyKind::Ghost;
-                } else if (roll < 78U) {
+                } else if (roll < 48U) {
                     kind = EnemyKind::Cultist;
-                } else {
+                } else if (roll < 64U) {
+                    kind = EnemyKind::BloatFiend;
+                } else if (roll < 78U) {
+                    kind = EnemyKind::Gargoyle;
+                } else if (roll < 90U) {
                     kind = EnemyKind::Knight;
+                } else {
+                    kind = EnemyKind::Necromancer;
                 }
                 break;
             case 4U:
-                if (roll < 22U) {
-                    kind = EnemyKind::Bat;
-                } else if (roll < 45U) {
-                    kind = EnemyKind::Ghost;
-                } else if (roll < 72U) {
-                    kind = EnemyKind::Cultist;
-                } else {
+                if (roll < 14U) {
+                    kind = EnemyKind::Werewolf;
+                } else if (roll < 28U) {
+                    kind = EnemyKind::BloatFiend;
+                } else if (roll < 44U) {
+                    kind = EnemyKind::InfernalSkull;
+                } else if (roll < 60U) {
+                    kind = EnemyKind::Gargoyle;
+                } else if (roll < 76U) {
                     kind = EnemyKind::Knight;
+                } else if (roll < 88U) {
+                    kind = EnemyKind::Necromancer;
+                } else {
+                    kind = EnemyKind::VampireSpawn;
                 }
                 break;
             default:
-                if (roll < 20U) {
-                    kind = EnemyKind::Skeleton;
-                } else if (roll < 42U) {
-                    kind = EnemyKind::Ghost;
-                } else if (roll < 70U) {
+                if (roll < 12U) {
+                    kind = EnemyKind::Werewolf;
+                } else if (roll < 24U) {
+                    kind = EnemyKind::BloatFiend;
+                } else if (roll < 38U) {
+                    kind = EnemyKind::InfernalSkull;
+                } else if (roll < 52U) {
                     kind = EnemyKind::Cultist;
-                } else {
+                } else if (roll < 66U) {
+                    kind = EnemyKind::Gargoyle;
+                } else if (roll < 78U) {
                     kind = EnemyKind::Knight;
+                } else if (roll < 89U) {
+                    kind = EnemyKind::Necromancer;
+                } else {
+                    kind = EnemyKind::VampireSpawn;
                 }
                 break;
         }
@@ -725,6 +779,68 @@ entt::entity CrimsonSimulation::spawn_enemy(EnemyKind kind, wope::Vec2 pos) {
             ec.drop_tier = XpGemTier::Red;
             sort_layer = 15;
             break;
+        case EnemyKind::Werewolf:
+            ec.max_hp = 40.0F * time_scale;
+            ec.move_speed = 58.0F;
+            ec.contact_damage = 14.0F;
+            ec.radius = 6.5F;
+            ec.knockback_resist = 0.25F;
+            ec.ai_phase = rng_.next_unit_f32() * wope::kTwoPi;
+            ec.drop_tier = XpGemTier::Green;
+            sort_layer = 15;
+            break;
+        case EnemyKind::BloatFiend:
+            ec.max_hp = 38.0F * time_scale;
+            ec.move_speed = 32.0F;
+            ec.contact_damage = 12.0F;
+            ec.radius = 7.0F;
+            ec.knockback_resist = 0.35F;
+            ec.drop_tier = XpGemTier::Green;
+            break;
+        case EnemyKind::Gargoyle:
+            ec.max_hp = 76.0F * time_scale;
+            ec.move_speed = 40.0F;
+            ec.contact_damage = 16.0F;
+            ec.radius = 7.0F;
+            ec.knockback_resist = 0.65F;
+            ec.passes_walls = true;
+            ec.ai_timer = 2.4F + rng_.next_unit_f32() * 1.0F;
+            ec.drop_tier = XpGemTier::Red;
+            sort_layer = 16;
+            break;
+        case EnemyKind::Necromancer:
+            ec.max_hp = 58.0F * time_scale;
+            ec.move_speed = 26.0F;
+            ec.contact_damage = 12.0F;
+            ec.radius = 6.5F;
+            ec.knockback_resist = 0.40F;
+            ec.ai_timer = 2.6F + rng_.next_unit_f32() * 1.4F;
+            ec.drop_tier = XpGemTier::Red;
+            sort_layer = 15;
+            break;
+        case EnemyKind::VampireSpawn:
+            ec.max_hp = 64.0F * time_scale;
+            ec.move_speed = 48.0F;
+            ec.contact_damage = 16.0F;
+            ec.radius = 6.5F;
+            ec.knockback_resist = 0.45F;
+            ec.ai_timer = 2.2F + rng_.next_unit_f32() * 1.0F;
+            ec.ai_phase = rng_.next_range(2U) == 0U ? 1.0F : -1.0F;
+            ec.drop_tier = XpGemTier::Red;
+            sort_layer = 16;
+            break;
+        case EnemyKind::InfernalSkull:
+            ec.max_hp = 26.0F * time_scale;
+            ec.move_speed = 62.0F;
+            ec.contact_damage = 13.0F;
+            ec.radius = 5.5F;
+            ec.knockback_resist = 0.10F;
+            ec.passes_walls = true;
+            ec.ai_timer = 1.8F + rng_.next_unit_f32() * 1.0F;
+            ec.ai_phase = rng_.next_range(2U) == 0U ? 1.0F : -1.0F;
+            ec.drop_tier = XpGemTier::Green;
+            sort_layer = 17;
+            break;
         case EnemyKind::MiniBoss:
             ec.max_hp = 680.0F;
             ec.move_speed = 42.0F;
@@ -777,11 +893,13 @@ entt::entity CrimsonSimulation::spawn_enemy(EnemyKind kind, wope::Vec2 pos) {
                .sort_layer = sort_layer,
                .visible = true,
            });
+    const bool fast_anim = (kind == EnemyKind::Bat || kind == EnemyKind::Werewolf ||
+                            kind == EnemyKind::InfernalSkull);
     reg_.emplace<wope::components::SpriteAnimationComponent>(
         e, wope::components::SpriteAnimationComponent{
                .current_frame = 0U,
                .frame_count = 2U,
-               .frame_duration = kind == EnemyKind::Bat ? 0.12F : 0.22F,
+               .frame_duration = fast_anim ? 0.12F : 0.22F,
                .timer = rng_.next_unit_f32() * 0.2F,
                .playing = true,
                .loop = true,
@@ -1530,6 +1648,7 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
     for (auto e : reg_.view<EnemyComponent>()) {
         enemies.push_back(e);
     }
+    std::vector<wope::Vec2> pending_necro_summons{};
 
     // 1. Advance AI, knockback, and tile collision for every enemy.
     for (auto e : enemies) {
@@ -1569,6 +1688,7 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
             const wope::f32 dist = std::sqrt(to_player.x * to_player.x + to_player.y * to_player.y);
             const wope::Vec2 dir = dist > 0.01F ? wope::Vec2{to_player.x / dist, to_player.y / dist}
                                                 : wope::Vec2{1.0F, 0.0F};
+            const wope::Vec2 perp{-dir.y, dir.x};
 
             if (ec.kind == EnemyKind::Cultist) {
                 // Cultist keeps medium range and fires crimson bolts.
@@ -1600,6 +1720,101 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                         ec.charge_dir = dir;
                     }
                 }
+            } else if (ec.kind == EnemyKind::Werewolf) {
+                // Feral Werewolf weaves while flanking, then lunges straight in close quarters.
+                ec.ai_phase += dt * 4.6F;
+                if (dist > 58.0F) {
+                    const wope::f32 weave = std::sin(ec.ai_phase) * 0.55F;
+                    const wope::Vec2 move_dir = normalize_or_default(
+                        {dir.x + perp.x * weave, dir.y + perp.y * weave}, dir);
+                    pos.x += move_dir.x * ec.move_speed * dt;
+                    pos.y += move_dir.y * ec.move_speed * dt;
+                } else {
+                    pos.x += dir.x * (ec.move_speed * 1.22F) * dt;
+                    pos.y += dir.y * (ec.move_speed * 1.22F) * dt;
+                }
+            } else if (ec.kind == EnemyKind::Gargoyle) {
+                // Stone Gargoyle glides over obstacles and periodically dive-swoops.
+                if (ec.action_timer > 0.0F) {
+                    ec.action_timer -= dt;
+                    pos.x += ec.charge_dir.x * (ec.move_speed * 2.15F) * dt;
+                    pos.y += ec.charge_dir.y * (ec.move_speed * 2.15F) * dt;
+                } else {
+                    pos.x += dir.x * ec.move_speed * dt;
+                    pos.y += dir.y * ec.move_speed * dt;
+                    ec.ai_timer -= dt;
+                    if (ec.ai_timer <= 0.0F && dist < 140.0F) {
+                        ec.ai_timer = 3.4F;
+                        ec.action_timer = 0.62F;
+                        ec.charge_dir = dir;
+                    }
+                }
+            } else if (ec.kind == EnemyKind::Necromancer) {
+                // Necromancer kites at backline distance and summons Skeleton pairs.
+                if (dist > 142.0F) {
+                    pos.x += dir.x * ec.move_speed * dt;
+                    pos.y += dir.y * ec.move_speed * dt;
+                } else if (dist < 84.0F) {
+                    pos.x -= dir.x * (ec.move_speed * 0.72F) * dt;
+                    pos.y -= dir.y * (ec.move_speed * 0.72F) * dt;
+                }
+                ec.ai_timer -= dt;
+                if (ec.ai_timer <= 0.0F && dist < 215.0F) {
+                    ec.ai_timer = 4.8F;
+                    pulse_rings_.push_back(PulseRingFx{
+                        .center = pos,
+                        .radius = 22.0F,
+                        .color = wope::Color{110U, 214U, 255U, 255U},
+                        .life = 0.28F,
+                        .max_life = 0.28F,
+                    });
+                    emit_burst_particles(pos, wope::Color{136U, 224U, 255U, 255U}, 8U, 25.0F, 65.0F,
+                                         0.32F);
+                    pending_necro_summons.push_back({pos.x + perp.x * 16.0F, pos.y + perp.y * 16.0F});
+                    pending_necro_summons.push_back({pos.x - perp.x * 16.0F, pos.y - perp.y * 16.0F});
+                }
+            } else if (ec.kind == EnemyKind::VampireSpawn) {
+                // Vampire Spawn stalks swiftly and shadow-blinks to flank the player with a blood bolt.
+                pos.x += dir.x * ec.move_speed * dt;
+                pos.y += dir.y * ec.move_speed * dt;
+                ec.ai_timer -= dt;
+                if (ec.ai_timer <= 0.0F && dist > 45.0F && dist < 155.0F) {
+                    ec.ai_timer = 3.4F;
+                    const wope::f32 side = ec.ai_phase >= 0.0F ? 1.0F : -1.0F;
+                    ec.ai_phase = -side;
+                    wope::Vec2 blink_target{
+                        pc.x + perp.x * side * 52.0F - dir.x * 14.0F,
+                        pc.y + perp.y * side * 52.0F - dir.y * 14.0F,
+                    };
+                    blink_target = wope::spatial::resolve_circle_tilemap(tm, blink_target, ec.radius);
+                    const wope::f32 bdx = pc.x - blink_target.x;
+                    const wope::f32 bdy = pc.y - blink_target.y;
+                    if (bdx * bdx + bdy * bdy >= 34.0F * 34.0F) {
+                        emit_burst_particles(pos, wope::Color{198U, 36U, 64U, 255U}, 8U, 20.0F,
+                                             60.0F, 0.28F);
+                        pos = blink_target;
+                        emit_burst_particles(pos, wope::Color{240U, 64U, 96U, 255U}, 8U, 25.0F,
+                                             70.0F, 0.28F);
+                        const wope::Vec2 aim = normalize_or_default({pc.x - pos.x, pc.y - pos.y});
+                        spawn_enemy_orb(pos, {aim.x * 124.0F, aim.y * 124.0F}, 12.0F, false);
+                    }
+                }
+            } else if (ec.kind == EnemyKind::InfernalSkull) {
+                // Infernal Skull spirals around the player over obstacles and spits fire embers.
+                const wope::f32 spin_sign = ec.ai_phase >= 0.0F ? 1.0F : -1.0F;
+                const wope::f32 radial_w = dist > 44.0F ? 0.62F : 0.20F;
+                const wope::f32 tangent_w = dist > 44.0F ? 0.78F : 0.98F;
+                const wope::Vec2 spiral_dir = normalize_or_default(
+                    {dir.x * radial_w + perp.x * spin_sign * tangent_w,
+                     dir.y * radial_w + perp.y * spin_sign * tangent_w},
+                    dir);
+                pos.x += spiral_dir.x * ec.move_speed * dt;
+                pos.y += spiral_dir.y * ec.move_speed * dt;
+                ec.ai_timer -= dt;
+                if (ec.ai_timer <= 0.0F && dist < 118.0F) {
+                    ec.ai_timer = 2.6F;
+                    spawn_enemy_orb(pos, {dir.x * 116.0F, dir.y * 116.0F}, 10.0F, false);
+                }
             } else if (ec.kind == EnemyKind::MiniBoss) {
                 // Blood Warden stalks and fires 6-orb radial spreads.
                 pos.x += dir.x * ec.move_speed * dt;
@@ -1615,7 +1830,7 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                     }
                 }
             } else {
-                // Bat, Skeleton, Zombie, Ghost chase directly.
+                // Bat, Skeleton, Zombie, Ghost, BloatFiend chase directly.
                 pos.x += dir.x * ec.move_speed * dt;
                 pos.y += dir.y * ec.move_speed * dt;
             }
@@ -1638,6 +1853,19 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
         const wope::f32 hit_r = ec.radius + kPlayerRadius;
         if (dx * dx + dy * dy <= hit_r * hit_r) {
             damage_player(ec.contact_damage);
+        }
+    }
+
+    // Spawn deferred Necromancer skeleton summons safely outside the enemy component loop.
+    if (!pending_necro_summons.empty()) {
+        wope::u32 active = active_enemy_count();
+        for (const wope::Vec2& spos : pending_necro_summons) {
+            if (active >= kMaxActiveEnemies) {
+                break;
+            }
+            const auto summoned = spawn_enemy(EnemyKind::Skeleton, spos);
+            enemies.push_back(summoned);
+            ++active;
         }
     }
 
@@ -1774,8 +2002,14 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
                 std::clamp(pos.x + std::cos(ang) * 34.0F, 32.0F, kArenaWidthF - 32.0F),
                 std::clamp(pos.y + std::sin(ang) * 34.0F, 32.0F, kArenaHeightF - 32.0F),
             };
-            const EnemyKind escort =
-                (boss.phase == 3U && (i % 2U == 0U)) ? EnemyKind::Cultist : EnemyKind::Bat;
+            EnemyKind escort = EnemyKind::Bat;
+            if (boss.phase == 3U) {
+                escort = (i % 2U == 0U) ? EnemyKind::VampireSpawn : EnemyKind::InfernalSkull;
+            } else if (boss.phase == 2U) {
+                escort = (i % 2U == 0U) ? EnemyKind::Werewolf : EnemyKind::InfernalSkull;
+            } else {
+                escort = (i % 2U == 0U) ? EnemyKind::Werewolf : EnemyKind::Bat;
+            }
             (void)spawn_enemy(escort, spos);
         }
     }
@@ -1927,11 +2161,20 @@ void CrimsonSimulation::kill_enemy(entt::entity entity, const EnemyComponent& en
     }
     ++gs.kill_count;
 
-    emit_burst_particles(pos,
-                         enemy.kind == EnemyKind::Ghost ? wope::Color{170U, 208U, 252U, 255U}
-                                                        : wope::Color{232U, 218U, 196U, 255U},
-                         enemy.is_boss ? 28U : 7U, 30.0F, enemy.is_boss ? 130.0F : 85.0F,
-                         enemy.is_boss ? 0.65F : 0.32F);
+    wope::Color burst_col{232U, 218U, 196U, 255U};
+    if (enemy.kind == EnemyKind::Ghost) {
+        burst_col = wope::Color{170U, 208U, 252U, 255U};
+    } else if (enemy.kind == EnemyKind::BloatFiend) {
+        burst_col = wope::Color{168U, 242U, 92U, 255U};
+    } else if (enemy.kind == EnemyKind::InfernalSkull) {
+        burst_col = wope::Color{250U, 142U, 46U, 255U};
+    } else if (enemy.kind == EnemyKind::Necromancer) {
+        burst_col = wope::Color{110U, 214U, 255U, 255U};
+    } else if (enemy.kind == EnemyKind::VampireSpawn) {
+        burst_col = wope::Color{232U, 54U, 82U, 255U};
+    }
+    emit_burst_particles(pos, burst_col, enemy.is_boss ? 28U : 7U, 30.0F,
+                         enemy.is_boss ? 130.0F : 85.0F, enemy.is_boss ? 0.65F : 0.32F);
     emit_sfx(SfxKind::EnemyDie, enemy.is_boss ? 0.65F : (0.92F + rng_.next_unit_f32() * 0.16F));
 
     if (enemy.kind == EnemyKind::FinalBoss) {
@@ -2001,9 +2244,29 @@ void CrimsonSimulation::kill_enemy(entt::entity entity, const EnemyComponent& en
         return;
     }
 
+    // BloatFiend detonates into a 4-way acid nova on death!
+    if (enemy.kind == EnemyKind::BloatFiend && gs.phase == GamePhase::Playing) {
+        pulse_rings_.push_back(PulseRingFx{
+            .center = pos,
+            .radius = 28.0F,
+            .color = wope::Color{168U, 242U, 92U, 255U},
+            .life = 0.28F,
+            .max_life = 0.28F,
+        });
+        emit_burst_particles(pos, wope::Color{188U, 252U, 108U, 255U}, 10U, 40.0F, 105.0F, 0.36F);
+        const wope::f32 phase_off = (gs.kill_count & 1U) != 0U ? (wope::kPi * 0.25F) : 0.0F;
+        for (wope::i32 k = 0; k < 4; ++k) {
+            const wope::f32 ang = phase_off + static_cast<wope::f32>(k) * (wope::kTwoPi * 0.25F);
+            spawn_enemy_orb(pos, {std::cos(ang) * 78.0F, std::sin(ang) * 78.0F}, 11.0F, false);
+        }
+    }
+
     (void)spawn_xp_gem(pos, enemy.drop_tier);
-    // Small chance for regular elites to drop a roast chicken.
-    if (enemy.kind == EnemyKind::Knight && rng_.next_range(100U) < 18U) {
+    // Small chance for heavy elites to drop a roast chicken.
+    const bool is_heavy_elite =
+        (enemy.kind == EnemyKind::Knight || enemy.kind == EnemyKind::Gargoyle ||
+         enemy.kind == EnemyKind::Necromancer || enemy.kind == EnemyKind::VampireSpawn);
+    if (is_heavy_elite && rng_.next_range(100U) < 14U) {
         (void)spawn_pickup({pos.x + 6.0F, pos.y - 4.0F}, PickupKind::RoastChicken);
     }
     merge_excess_gems();

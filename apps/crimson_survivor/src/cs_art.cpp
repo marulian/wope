@@ -349,6 +349,170 @@ std::vector<wope::u8> build_enemy_sheet_rgba() {
         add_outline_region(buf, ox, oy, 16, 16);
     }
 
+    // Row 6: Feral Werewolf (fast weaving stalker)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 6 * 16;
+        const Color fur_dark{74U, 72U, 88U, 255U};
+        const Color fur_mid{122U, 120U, 138U, 255U};
+        const Color fur_light{172U, 170U, 188U, 255U};
+        const wope::i32 bob = f;
+        // Pointed wolf ears & snarling snout
+        buf.fill_rect(ox + 4, oy + 1 + bob, 2, 3, fur_dark);
+        buf.fill_rect(ox + 9, oy + 1 + bob, 2, 3, fur_dark);
+        buf.fill_rect(ox + 4, oy + 3 + bob, 7, 4, fur_mid);
+        buf.fill_rect(ox + 9, oy + 5 + bob, 4, 2, fur_light);  // snout
+        buf.set_pixel(ox + 6, oy + 4 + bob, kGold);            // amber eye
+        buf.set_pixel(ox + 9, oy + 4 + bob, kGold);
+        buf.set_pixel(ox + 11, oy + 6 + bob, kWhite);          // fang
+        buf.set_pixel(ox + 12, oy + 6 + bob, kCrimsonBright);  // jaw
+        // Hunched shaggy torso & mane
+        buf.fill_rect(ox + 3, oy + 7 + bob, 8, 5, fur_dark);
+        buf.fill_rect(ox + 5, oy + 7 + bob, 5, 3, fur_mid);
+        buf.fill_rect(ox + 2, oy + 8 + bob, 2, 3, fur_light);  // bushy tail
+        // Bounding clawed legs
+        buf.fill_rect(ox + 4 - f, oy + 12, 2, 3, fur_mid);
+        buf.fill_rect(ox + 9 + f, oy + 11 + bob, 3, 3, fur_light);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 7: Bloat Fiend (volatile acid detonator)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 7 * 16;
+        const Color bloat_dark{54U, 96U, 52U, 255U};
+        const Color bloat_mid{86U, 148U, 72U, 255U};
+        const Color acid_glow = (f == 0) ? Color{168U, 242U, 92U, 255U}
+                                         : Color{220U, 255U, 132U, 255U};
+        const Color pustule_vio{156U, 76U, 164U, 255U};
+        // Swollen bulbous body (expands slightly on frame 1)
+        buf.fill_circle(ox + 8, oy + 8, 5 + f, bloat_dark);
+        buf.fill_circle(ox + 8, oy + 8, 4, bloat_mid);
+        // Glowing toxic pustules
+        buf.fill_rect(ox + 4, oy + 5 + f, 2, 2, acid_glow);
+        buf.fill_rect(ox + 10, oy + 6 - f, 2, 2, acid_glow);
+        buf.fill_rect(ox + 6, oy + 10, 3, 2, pustule_vio);
+        buf.set_pixel(ox + 7, oy + 10, acid_glow);
+        // Sunken head & glowing eyes
+        buf.fill_rect(ox + 6, oy + 3, 4, 3, bloat_mid);
+        buf.set_pixel(ox + 6, oy + 4, kGold);
+        buf.set_pixel(ox + 9, oy + 4, kGold);
+        // Stubby legs
+        buf.fill_rect(ox + 5, oy + 13, 2, 2, bloat_dark);
+        buf.fill_rect(ox + 9, oy + 13, 2, 2, bloat_dark);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 8: Stone Gargoyle (flying swoop tank)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 8 * 16;
+        const Color stone_dark{66U, 70U, 82U, 255U};
+        const Color stone_mid{108U, 114U, 130U, 255U};
+        const Color stone_hi{156U, 162U, 178U, 255U};
+        // Flapping stone bat-wings
+        if (f == 0) {
+            buf.fill_rect(ox + 1, oy + 3, 4, 6, stone_dark);
+            buf.fill_rect(ox + 11, oy + 3, 4, 6, stone_dark);
+            buf.fill_rect(ox + 2, oy + 4, 2, 4, stone_mid);
+            buf.fill_rect(ox + 12, oy + 4, 2, 4, stone_mid);
+        } else {
+            buf.fill_rect(ox + 1, oy + 6, 4, 6, stone_dark);
+            buf.fill_rect(ox + 11, oy + 6, 4, 6, stone_dark);
+            buf.fill_rect(ox + 2, oy + 7, 2, 4, stone_mid);
+            buf.fill_rect(ox + 12, oy + 7, 2, 4, stone_mid);
+        }
+        // Horned head
+        buf.set_pixel(ox + 5, oy + 1, stone_hi);
+        buf.set_pixel(ox + 10, oy + 1, stone_hi);
+        buf.fill_rect(ox + 5, oy + 2, 6, 4, stone_mid);
+        buf.fill_rect(ox + 6, oy + 2, 4, 1, stone_hi);
+        buf.set_pixel(ox + 6, oy + 4, kCrimsonBright);
+        buf.set_pixel(ox + 9, oy + 4, kCrimsonBright);
+        // Sculpted stone torso & clawed feet
+        buf.fill_rect(ox + 5, oy + 6, 6, 6, stone_mid);
+        buf.fill_rect(ox + 6, oy + 7, 4, 3, stone_hi);
+        buf.fill_rect(ox + 5, oy + 12, 2, 3, stone_dark);
+        buf.fill_rect(ox + 9, oy + 12, 2, 3, stone_dark);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 9: Necromancer (bone summoner)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 9 * 16;
+        const wope::i32 bob = f;
+        const Color robe_dark{42U, 24U, 66U, 255U};
+        const Color robe_mid{78U, 44U, 118U, 255U};
+        // Hood & skull visage
+        buf.fill_rect(ox + 4, oy + 1 + bob, 8, 5, robe_dark);
+        buf.fill_rect(ox + 5, oy + 2 + bob, 6, 4, kBone);
+        buf.set_pixel(ox + 6, oy + 4 + bob, kCyan);
+        buf.set_pixel(ox + 9, oy + 4 + bob, kCyan);
+        // Tall lich mantle with cyan rune trim
+        buf.fill_rect(ox + 4, oy + 6 + bob, 8, 9 - bob, robe_dark);
+        buf.fill_rect(ox + 5, oy + 7 + bob, 6, 7 - bob, robe_mid);
+        buf.fill_rect(ox + 7, oy + 7 + bob, 2, 6 - bob, kCyanDark);
+        buf.set_pixel(ox + 7, oy + 8 + bob, kCyan);
+        buf.set_pixel(ox + 8, oy + 10 + bob, kCyan);
+        // Skull-topped necromantic staff
+        buf.fill_rect(ox + 13, oy + 3, 1, 12, kBoneShade);
+        buf.fill_rect(ox + 12, oy + 1 + f, 3, 3, kBone);
+        buf.set_pixel(ox + 13, oy + 2 + f, kCyan);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 10: Vampire Spawn (crimson shadow-blink duelist)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 10 * 16;
+        const wope::i32 bob = f;
+        const Color vamp_skin{222U, 214U, 232U, 255U};
+        const Color cloak_blk{28U, 22U, 36U, 255U};
+        // High upturned aristocratic collar & slicked hair
+        buf.fill_rect(ox + 3, oy + 2 + bob, 10, 5, cloak_blk);
+        buf.fill_rect(ox + 4, oy + 3 + bob, 8, 3, kCrimson);
+        buf.fill_rect(ox + 5, oy + 2 + bob, 6, 4, vamp_skin);
+        buf.fill_rect(ox + 5, oy + 1 + bob, 6, 2, cloak_blk);
+        buf.set_pixel(ox + 6, oy + 4 + bob, kCrimsonBright);
+        buf.set_pixel(ox + 9, oy + 4 + bob, kCrimsonBright);
+        buf.set_pixel(ox + 7, oy + 5 + bob, kWhite);  // fangs
+        buf.set_pixel(ox + 8, oy + 5 + bob, kWhite);
+        // Billowing black & crimson cape
+        buf.fill_rect(ox + 3 - f, oy + 7 + bob, 10 + f * 2, 7 - bob, cloak_blk);
+        buf.fill_rect(ox + 5, oy + 7 + bob, 6, 6 - bob, kCrimsonDark);
+        buf.fill_rect(ox + 7, oy + 7 + bob, 2, 5 - bob, kCrimsonBright);
+        buf.fill_rect(ox + 5, oy + 13, 2, 2, cloak_blk);
+        buf.fill_rect(ox + 9, oy + 13, 2, 2, cloak_blk);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 11: Infernal Skull (flaming spiral orbiter)
+    for (wope::i32 f = 0; f < 2; ++f) {
+        const wope::i32 ox = f * 16;
+        const wope::i32 oy = 11 * 16;
+        const Color flame_red{228U, 54U, 36U, 255U};
+        const Color flame_org{250U, 134U, 38U, 255U};
+        const Color flame_yel{255U, 224U, 88U, 255U};
+        // Flickering fire crown & aura
+        buf.fill_circle(ox + 8, oy + 8, 5, flame_red);
+        buf.fill_rect(ox + 5 + f, oy + 1, 2, 4, flame_org);
+        buf.fill_rect(ox + 7, oy + 1 + (1 - f), 2, 4, flame_yel);
+        buf.fill_rect(ox + 9 - f, oy + 2, 2, 3, flame_org);
+        buf.fill_rect(ox + 3, oy + 5 + f, 2, 4, flame_org);
+        buf.fill_rect(ox + 11, oy + 6 - f, 2, 4, flame_org);
+        // Glowing bone skull center
+        buf.fill_rect(ox + 5, oy + 5, 6, 6, kBone);
+        buf.fill_rect(ox + 6, oy + 11, 4, 2, kBoneShade);
+        buf.set_pixel(ox + 6, oy + 7, kOutline);
+        buf.set_pixel(ox + 9, oy + 7, kOutline);
+        buf.set_pixel(ox + 6, oy + 8, flame_yel);
+        buf.set_pixel(ox + 9, oy + 8, flame_yel);
+        buf.set_pixel(ox + 7, oy + 11, kOutline);
+        buf.set_pixel(ox + 8, oy + 11, kOutline);
+        add_outline_region(buf, ox, oy, 16, 16, Color{48U, 14U, 16U, 255U});
+    }
+
     return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
 }
 
