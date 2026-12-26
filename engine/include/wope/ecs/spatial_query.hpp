@@ -43,6 +43,8 @@ struct RaycastHit2D {
                                           Vec2 map_origin = Vec2{0.0F, 0.0F}) noexcept;
 
 /// Lightweight fixed-cell 2D uniform spatial hash grid for fast neighborhood & crowd queries.
+/// Spans [origin, origin + size]; out-of-bounds inserts clamp to border cells, while queries
+/// strictly outside [origin, origin + size] return no results.
 /// Reuses internal cell storage across frames via clear() to avoid per-tick heap churn.
 class UniformGrid2D {
 public:
@@ -74,7 +76,7 @@ public:
 
         const f32 grid_w = static_cast<f32>(cols_) * cell_size_;
         const f32 grid_h = static_cast<f32>(rows_) * cell_size_;
-        if (hi_x < 0.0F || lo_x >= grid_w || hi_y < 0.0F || lo_y >= grid_h) {
+        if (hi_x < 0.0F || lo_x > grid_w || hi_y < 0.0F || lo_y > grid_h) {
             return;
         }
 

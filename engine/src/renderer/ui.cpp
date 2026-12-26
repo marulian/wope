@@ -75,13 +75,35 @@ void draw_banner(Renderer& renderer, const BannerState& banner, f32 center_x, f3
         !std::isfinite(max_width) || max_width <= 4.0F) {
         return;
     }
-    const Vec2 text_sz = measure_pixel_text(banner.text, 1);
+    const f32 inner_max = std::max(0.0F, max_width - 8.0F);
+    const Vec2 raw_sz = measure_pixel_text(banner.text, 1);
+    std::string truncated{};
+    std::string_view display_text = banner.text;
+    Vec2 text_sz = raw_sz;
+
+    if (raw_sz.x > inner_max) {
+        const usize max_chars =
+            inner_max >= 3.0F ? static_cast<usize>(std::floor((inner_max + 1.0F) / 4.0F)) : 0U;
+        if (max_chars == 0U) {
+            display_text = {};
+        } else if (max_chars <= 3U || banner.text.size() <= max_chars) {
+            display_text = std::string_view(banner.text).substr(0U, max_chars);
+        } else {
+            truncated.assign(banner.text, 0U, max_chars - 3U);
+            truncated.append("...");
+            display_text = truncated;
+        }
+        text_sz = measure_pixel_text(display_text, 1);
+    }
+
     const f32 pw = std::min(max_width, text_sz.x + 18.0F);
     const f32 px = std::round(center_x - pw * 0.5F);
     const f32 py = std::round(y);
     draw_panel(renderer, RectF{px, py, pw, 15.0F}, bg_color, banner.color);
-    draw_centered_shadowed_text(renderer, center_x, py + 5.0F, banner.text, banner.color,
-                                shadow_color, 1);
+    if (!display_text.empty()) {
+        draw_centered_shadowed_text(renderer, center_x, py + 5.0F, display_text, banner.color,
+                                    shadow_color, 1);
+    }
 }
 
 void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 rollbacks, u32 desyncs,

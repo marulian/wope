@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "wope/core/log.hpp"
 
@@ -375,14 +376,19 @@ namespace {
     clean.delay_sec =
         std::isfinite(raw.delay_sec) ? std::clamp(raw.delay_sec, 0.0F, 30.0F) : 0.0F;
 
+    const f64 max_u32_d = static_cast<f64>(std::numeric_limits<u32>::max());
+    const f64 sr_d = static_cast<f64>(sample_rate);
+    const u32 delay_samples = static_cast<u32>(
+        std::clamp(static_cast<f64>(clean.delay_sec) * sr_d, 0.0, max_u32_d));
+    const u32 total_samples = static_cast<u32>(
+        std::clamp(static_cast<f64>(clean.duration_sec) * sr_d, 1.0, max_u32_d));
+
     out_voice = SynthVoice{
         .active = true,
         .params = clean,
-        .delay_samples =
-            static_cast<u32>(clean.delay_sec * static_cast<f32>(sample_rate)),
+        .delay_samples = delay_samples,
         .elapsed_samples = 0U,
-        .total_samples = static_cast<u32>(
-            std::max(1.0F, clean.duration_sec * static_cast<f32>(sample_rate))),
+        .total_samples = total_samples,
         .phase = 0.0F,
         .lfsr = 0xACE1U,
         .held_noise = 0.0F,

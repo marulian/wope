@@ -89,16 +89,17 @@ Vec2 resolve_circle_tilemap(const components::TilemapComponent& map,
 
     Vec2 local{center.x - map_origin.x, center.y - map_origin.y};
 
+    const f32 clamp_min_x = std::min(r, map_w * 0.5F);
+    const f32 clamp_max_x = std::max(clamp_min_x, map_w - r);
+    const f32 clamp_min_y = std::min(r, map_h * 0.5F);
+    const f32 clamp_max_y = std::max(clamp_min_y, map_h - r);
+
     auto clamp_local = [&]() {
         if (!clamp_to_map) {
             return;
         }
-        const f32 min_x = std::min(r, map_w * 0.5F);
-        const f32 max_x = std::max(min_x, map_w - r);
-        const f32 min_y = std::min(r, map_h * 0.5F);
-        const f32 max_y = std::max(min_y, map_h - r);
-        local.x = std::clamp(local.x, min_x, max_x);
-        local.y = std::clamp(local.y, min_y, max_y);
+        local.x = std::clamp(local.x, clamp_min_x, clamp_max_x);
+        local.y = std::clamp(local.y, clamp_min_y, clamp_max_y);
     };
 
     clamp_local();
@@ -148,21 +149,40 @@ Vec2 resolve_circle_tilemap(const components::TilemapComponent& map,
                             local.x += (dx / dist) * push;
                             local.y += (dy / dist) * push;
                         } else {
-                            const f32 overlap_l = local.x - rx0;
-                            const f32 overlap_r = rx1 - local.x;
-                            const f32 overlap_t = local.y - ry0;
-                            const f32 overlap_b = ry1 - local.y;
-                            const f32 min_o = std::min(std::min(overlap_l, overlap_r),
-                                                       std::min(overlap_t, overlap_b));
-                            if (min_o == overlap_l) {
-                                local.x = rx0 - r;
-                            } else if (min_o == overlap_r) {
-                                local.x = rx1 + r;
-                            } else if (min_o == overlap_t) {
-                                local.y = ry0 - r;
-                            } else {
-                                local.y = ry1 + r;
+                            // Prefer pushing toward an in-bounds, non-blocking neighbor so circles
+                            // inside perimeter walls escape inward rather than getting re-clamped.
+                            struct EscapeCandidate {
+                                Vec2 pos;
+                                f32 overlap;
+                                i32 tier;
+                            };
+                            auto make_candidate = [&](Vec2 pos, f32 overlap, i32 ntx,
+                                                      i32 nty) -> EscapeCandidate {
+                                const bool in_clamp =
+                                    !clamp_to_map ||
+                                    (pos.x >= clamp_min_x && pos.x <= clamp_max_x &&
+                                     pos.y >= clamp_min_y && pos.y <= clamp_max_y);
+                                const bool neighbor_open =
+                                    map.in_bounds(ntx, nty) &&
+                                    !map.has_tile_flag(ntx, nty, flag_mask);
+                                const i32 tier = in_clamp ? (neighbor_open ? 0 : 1) : 2;
+                                return EscapeCandidate{pos, overlap, tier};
+                            };
+                            const EscapeCandidate candidates[4] = {
+                                make_candidate({rx0 - r, local.y}, local.x - rx0, tx - 1, ty),
+                                make_candidate({rx1 + r, local.y}, rx1 - local.x, tx + 1, ty),
+                                make_candidate({local.x, ry0 - r}, local.y - ry0, tx, ty - 1),
+                                make_candidate({local.x, ry1 + r}, ry1 - local.y, tx, ty + 1),
+                            };
+                            const EscapeCandidate* best = &candidates[0];
+                            for (i32 ci = 1; ci < 4; ++ci) {
+                                if (candidates[ci].tier < best->tier ||
+                                    (candidates[ci].tier == best->tier &&
+                                     candidates[ci].overlap < best->overlap)) {
+                                    best = &candidates[ci];
+                                }
                             }
+                            local = best->pos;
                         }
                     }
                 }
