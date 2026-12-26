@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "cs_art.hpp"
@@ -174,48 +175,27 @@ protected:
             if (gs.phase == crimson_survivor::GamePhase::LevelUp ||
                 gs.phase == crimson_survivor::GamePhase::Victory ||
                 gs.phase == crimson_survivor::GamePhase::GameOver) {
-                modal_input_lock_timer_ = 0.25F;
+                modal_lock_.lock(0.25F);
             }
             if (gs.phase != crimson_survivor::GamePhase::Playing) {
                 queued_dash_ = false;
             }
             last_phase_ = gs.phase;
         }
-        if (modal_input_lock_timer_ > 0.0F) {
-            modal_input_lock_timer_ = std::max(0.0F, modal_input_lock_timer_ - dt);
-        }
-        const bool modal_ready = (modal_input_lock_timer_ <= 0.0F);
-
-        const bool press_confirm =
-            inp.is_key_pressed(wope::KeyCode::Enter) || inp.is_key_pressed(wope::KeyCode::Space) ||
-            inp.is_key_pressed(wope::KeyCode::Z) ||
-            inp.is_gamepad_pressed(0U, wope::GamepadButton::South);
-        const bool press_left =
-            inp.is_key_pressed(wope::KeyCode::Left) || inp.is_key_pressed(wope::KeyCode::A) ||
-            inp.is_gamepad_pressed(0U, wope::GamepadButton::DPadLeft);
-        const bool press_right =
-            inp.is_key_pressed(wope::KeyCode::Right) || inp.is_key_pressed(wope::KeyCode::D) ||
-            inp.is_gamepad_pressed(0U, wope::GamepadButton::DPadRight);
-        const bool press_up =
-            inp.is_key_pressed(wope::KeyCode::Up) || inp.is_key_pressed(wope::KeyCode::W) ||
-            inp.is_gamepad_pressed(0U, wope::GamepadButton::DPadUp);
-        const bool press_down =
-            inp.is_key_pressed(wope::KeyCode::Down) || inp.is_key_pressed(wope::KeyCode::S) ||
-            inp.is_gamepad_pressed(0U, wope::GamepadButton::DPadDown);
-        const bool press_pause =
-            inp.is_key_pressed(wope::KeyCode::P) || inp.is_key_pressed(wope::KeyCode::Escape) ||
-            inp.is_gamepad_pressed(0U, wope::GamepadButton::Start);
+        modal_lock_.update(dt);
+        const bool modal_ready = modal_lock_.ready();
+        const wope::MenuNavState nav = wope::sample_menu_input(inp, 0U);
 
         switch (gs.phase) {
             case crimson_survivor::GamePhase::Title: {
                 constexpr wope::u32 kHeroCount =
                     static_cast<wope::u32>(crimson_survivor::HeroId::Count);
                 wope::u32 cur = static_cast<wope::u32>(gs.selected_hero);
-                if (press_left) {
+                if (nav.left) {
                     cur = (cur + kHeroCount - 1U) % kHeroCount;
                     gs.selected_hero = static_cast<crimson_survivor::HeroId>(cur);
                     play_ui_tick();
-                } else if (press_right) {
+                } else if (nav.right) {
                     cur = (cur + 1U) % kHeroCount;
                     gs.selected_hero = static_cast<crimson_survivor::HeroId>(cur);
                     play_ui_tick();
@@ -229,7 +209,7 @@ protected:
                     gs.selected_hero = crimson_survivor::HeroId::Paladin;
                     play_ui_tick();
                 }
-                if (press_confirm) {
+                if (nav.confirm) {
                     queued_dash_ = false;
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
                     last_phase_ = sim_.state().phase;
@@ -239,7 +219,7 @@ protected:
             }
 
             case crimson_survivor::GamePhase::Playing: {
-                if (press_pause) {
+                if (nav.pause) {
                     queued_dash_ = false;
                     sim_.toggle_pause();
                     last_phase_ = sim_.state().phase;
@@ -260,11 +240,11 @@ protected:
 
             case crimson_survivor::GamePhase::LevelUp: {
                 if (gs.choice_count > 0U && modal_ready) {
-                    if (press_up || press_left) {
+                    if (nav.up || nav.left) {
                         gs.selected_choice =
                             (gs.selected_choice + gs.choice_count - 1U) % gs.choice_count;
                         play_ui_tick();
-                    } else if (press_down || press_right) {
+                    } else if (nav.down || nav.right) {
                         gs.selected_choice = (gs.selected_choice + 1U) % gs.choice_count;
                         play_ui_tick();
                     }
@@ -277,7 +257,7 @@ protected:
                     } else if (inp.is_key_pressed(wope::KeyCode::Num3) && gs.choice_count >= 3U) {
                         (void)sim_.select_upgrade(2U);
                         last_phase_ = sim_.state().phase;
-                    } else if (press_confirm) {
+                    } else if (nav.confirm) {
                         (void)sim_.select_upgrade(gs.selected_choice);
                         last_phase_ = sim_.state().phase;
                     }
@@ -286,7 +266,7 @@ protected:
             }
 
             case crimson_survivor::GamePhase::Paused: {
-                if (press_pause) {
+                if (nav.pause) {
                     sim_.toggle_pause();
                     last_phase_ = sim_.state().phase;
                     play_ui_tick(1.15F);
@@ -307,12 +287,11 @@ protected:
                 if (!modal_ready) {
                     break;
                 }
-                if (press_confirm || inp.is_key_pressed(wope::KeyCode::R)) {
+                if (nav.confirm || inp.is_key_pressed(wope::KeyCode::R)) {
                     queued_dash_ = false;
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
                     last_phase_ = sim_.state().phase;
-                } else if (inp.is_key_pressed(wope::KeyCode::Escape) ||
-                           inp.is_key_pressed(wope::KeyCode::Q)) {
+                } else if (nav.cancel || inp.is_key_pressed(wope::KeyCode::Q)) {
                     queued_dash_ = false;
                     sim_.set_phase(crimson_survivor::GamePhase::Title);
                     last_phase_ = sim_.state().phase;
@@ -432,142 +411,180 @@ private:
 
     void on_sfx(const crimson_survivor::SfxEvent& ev) {
         using crimson_survivor::SfxKind;
+        using wope::SynthWaveform;
+        using wope::ToneParams;
         const wope::f32 p = std::clamp(ev.pitch_scale, 0.5F, 2.0F);
         switch (ev.kind) {
-            case SfxKind::WhipSlash:
-                audio_.play_tone({.freq_start_hz = 460.0F * p,
-                                  .freq_end_hz = 130.0F * p,
-                                  .duration_sec = 0.085F,
-                                  .volume = 0.15F,
-                                  .waveform = wope::SynthWaveform::Noise});
-                audio_.play_tone({.freq_start_hz = 320.0F * p,
-                                  .freq_end_hz = 140.0F * p,
-                                  .duration_sec = 0.075F,
-                                  .volume = 0.12F,
-                                  .waveform = wope::SynthWaveform::Square});
+            case SfxKind::WhipSlash: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {460.0F, 130.0F, 0.085F, 0.15F, SynthWaveform::Noise, 0.00F},
+                    {320.0F, 140.0F, 0.075F, 0.12F, SynthWaveform::Square, 0.00F},
+                }};
+                audio_.play_sequence(kSeq, p);
                 break;
+            }
             case SfxKind::MagicCast:
                 audio_.play_tone({.freq_start_hz = 640.0F * p,
                                   .freq_end_hz = 980.0F * p,
                                   .duration_sec = 0.065F,
                                   .volume = 0.11F,
-                                  .waveform = wope::SynthWaveform::Triangle});
+                                  .waveform = SynthWaveform::Triangle});
                 break;
             case SfxKind::KnifeThrow:
                 audio_.play_tone({.freq_start_hz = 1100.0F * p,
                                   .freq_end_hz = 420.0F * p,
                                   .duration_sec = 0.045F,
                                   .volume = 0.09F,
-                                  .waveform = wope::SynthWaveform::Noise});
+                                  .waveform = SynthWaveform::Noise});
                 break;
             case SfxKind::GarlicPulse:
                 audio_.play_tone({.freq_start_hz = 180.0F * p,
                                   .freq_end_hz = 120.0F * p,
                                   .duration_sec = 0.09F,
                                   .volume = 0.11F,
-                                  .waveform = wope::SynthWaveform::Triangle});
+                                  .waveform = SynthWaveform::Triangle});
                 break;
-            case SfxKind::LightningStrike:
-                audio_.play_tone({.freq_start_hz = 880.0F * p,
-                                  .freq_end_hz = 110.0F * p,
-                                  .duration_sec = 0.18F,
-                                  .volume = 0.20F,
-                                  .waveform = wope::SynthWaveform::Noise});
-                audio_.play_tone({.freq_start_hz = 520.0F * p,
-                                  .freq_end_hz = 140.0F * p,
-                                  .duration_sec = 0.12F,
-                                  .volume = 0.14F,
-                                  .waveform = wope::SynthWaveform::Square});
+            case SfxKind::LightningStrike: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {880.0F, 110.0F, 0.18F, 0.20F, SynthWaveform::Noise, 0.00F},
+                    {520.0F, 140.0F, 0.12F, 0.14F, SynthWaveform::Square, 0.00F},
+                }};
+                audio_.play_sequence(kSeq, p);
                 break;
+            }
             case SfxKind::EnemyHit:
                 audio_.play_tone({.freq_start_hz = 260.0F * p,
                                   .freq_end_hz = 160.0F * p,
                                   .duration_sec = 0.035F,
                                   .volume = 0.08F,
-                                  .waveform = wope::SynthWaveform::Square});
+                                  .waveform = SynthWaveform::Square});
                 break;
             case SfxKind::EnemyDie:
                 audio_.play_tone({.freq_start_hz = 220.0F * p,
                                   .freq_end_hz = 82.0F * p,
                                   .duration_sec = 0.09F,
                                   .volume = 0.13F,
-                                  .waveform = wope::SynthWaveform::Noise});
+                                  .waveform = SynthWaveform::Noise});
                 break;
             case SfxKind::XpPickup:
                 audio_.play_tone({.freq_start_hz = 580.0F * p,
                                   .freq_end_hz = 820.0F * p,
                                   .duration_sec = 0.055F,
                                   .volume = 0.12F,
-                                  .waveform = wope::SynthWaveform::Triangle});
+                                  .waveform = SynthWaveform::Triangle});
                 break;
-            case SfxKind::LevelUp:
-                audio_.play_tone({523.25F, 523.25F, 0.09F, 0.18F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({659.25F, 659.25F, 0.09F, 0.18F, wope::SynthWaveform::Square, 0.08F});
-                audio_.play_tone({783.99F, 783.99F, 0.09F, 0.18F, wope::SynthWaveform::Square, 0.16F});
-                audio_.play_tone({1046.5F, 1046.5F, 0.22F, 0.20F, wope::SynthWaveform::Square, 0.24F});
+            case SfxKind::LevelUp: {
+                static constexpr std::array<ToneParams, 4> kSeq{{
+                    {523.25F, 523.25F, 0.09F, 0.18F, SynthWaveform::Square, 0.00F},
+                    {659.25F, 659.25F, 0.09F, 0.18F, SynthWaveform::Square, 0.08F},
+                    {783.99F, 783.99F, 0.09F, 0.18F, SynthWaveform::Square, 0.16F},
+                    {1046.5F, 1046.5F, 0.22F, 0.20F, SynthWaveform::Square, 0.24F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
-            case SfxKind::UpgradePick:
-                audio_.play_tone({659.25F, 880.0F, 0.08F, 0.16F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({880.0F, 1174.6F, 0.12F, 0.16F, wope::SynthWaveform::Triangle, 0.07F});
+            }
+            case SfxKind::UpgradePick: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {659.25F, 880.0F, 0.08F, 0.16F, SynthWaveform::Square, 0.00F},
+                    {880.0F, 1174.6F, 0.12F, 0.16F, SynthWaveform::Triangle, 0.07F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
-            case SfxKind::Evolution:
-                audio_.play_tone({440.0F, 440.0F, 0.09F, 0.20F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({554.37F, 554.37F, 0.09F, 0.20F, wope::SynthWaveform::Square, 0.08F});
-                audio_.play_tone({659.25F, 659.25F, 0.09F, 0.20F, wope::SynthWaveform::Square, 0.16F});
-                audio_.play_tone({880.0F, 880.0F, 0.12F, 0.22F, wope::SynthWaveform::Square, 0.24F});
-                audio_.play_tone({1108.7F, 1318.5F, 0.30F, 0.22F, wope::SynthWaveform::Square, 0.34F});
+            }
+            case SfxKind::Evolution: {
+                static constexpr std::array<ToneParams, 5> kSeq{{
+                    {440.0F, 440.0F, 0.09F, 0.20F, SynthWaveform::Square, 0.00F},
+                    {554.37F, 554.37F, 0.09F, 0.20F, SynthWaveform::Square, 0.08F},
+                    {659.25F, 659.25F, 0.09F, 0.20F, SynthWaveform::Square, 0.16F},
+                    {880.0F, 880.0F, 0.12F, 0.22F, SynthWaveform::Square, 0.24F},
+                    {1108.7F, 1318.5F, 0.30F, 0.22F, SynthWaveform::Square, 0.34F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
-            case SfxKind::PlayerHurt:
-                audio_.play_tone({190.0F, 75.0F, 0.16F, 0.22F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({260.0F, 95.0F, 0.14F, 0.16F, wope::SynthWaveform::Noise, 0.00F});
+            }
+            case SfxKind::PlayerHurt: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {190.0F, 75.0F, 0.16F, 0.22F, SynthWaveform::Square, 0.00F},
+                    {260.0F, 95.0F, 0.14F, 0.16F, SynthWaveform::Noise, 0.00F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
+            }
             case SfxKind::Dash:
-                audio_.play_tone({360.0F, 740.0F, 0.09F, 0.13F, wope::SynthWaveform::Noise, 0.00F});
+                audio_.play_tone({360.0F, 740.0F, 0.09F, 0.13F, SynthWaveform::Noise, 0.00F});
                 break;
             case SfxKind::TorchBreak:
-                audio_.play_tone({340.0F, 150.0F, 0.10F, 0.14F, wope::SynthWaveform::Noise, 0.00F});
+                audio_.play_tone({340.0F, 150.0F, 0.10F, 0.14F, SynthWaveform::Noise, 0.00F});
                 break;
-            case SfxKind::PickupHeal:
-                audio_.play_tone({523.25F, 659.25F, 0.08F, 0.16F, wope::SynthWaveform::Triangle, 0.00F});
-                audio_.play_tone({659.25F, 783.99F, 0.12F, 0.16F, wope::SynthWaveform::Triangle, 0.08F});
+            case SfxKind::PickupHeal: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {523.25F, 659.25F, 0.08F, 0.16F, SynthWaveform::Triangle, 0.00F},
+                    {659.25F, 783.99F, 0.12F, 0.16F, SynthWaveform::Triangle, 0.08F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
+            }
             case SfxKind::PickupMagnet:
-                audio_.play_tone({320.0F, 1240.0F, 0.22F, 0.16F, wope::SynthWaveform::Triangle, 0.00F});
+                audio_.play_tone({320.0F, 1240.0F, 0.22F, 0.16F, SynthWaveform::Triangle, 0.00F});
                 break;
-            case SfxKind::RosaryBlast:
-                audio_.play_tone({880.0F, 220.0F, 0.30F, 0.22F, wope::SynthWaveform::Noise, 0.00F});
-                audio_.play_tone({1046.5F, 523.25F, 0.26F, 0.18F, wope::SynthWaveform::Square, 0.04F});
+            case SfxKind::RosaryBlast: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {880.0F, 220.0F, 0.30F, 0.22F, SynthWaveform::Noise, 0.00F},
+                    {1046.5F, 523.25F, 0.26F, 0.18F, SynthWaveform::Square, 0.04F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
-            case SfxKind::ChestOpen:
-                audio_.play_tone({587.33F, 587.33F, 0.09F, 0.18F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({739.99F, 739.99F, 0.09F, 0.18F, wope::SynthWaveform::Square, 0.09F});
-                audio_.play_tone({880.0F, 880.0F, 0.09F, 0.18F, wope::SynthWaveform::Square, 0.18F});
-                audio_.play_tone({1174.6F, 1174.6F, 0.25F, 0.20F, wope::SynthWaveform::Square, 0.27F});
+            }
+            case SfxKind::ChestOpen: {
+                static constexpr std::array<ToneParams, 4> kSeq{{
+                    {587.33F, 587.33F, 0.09F, 0.18F, SynthWaveform::Square, 0.00F},
+                    {739.99F, 739.99F, 0.09F, 0.18F, SynthWaveform::Square, 0.09F},
+                    {880.0F, 880.0F, 0.09F, 0.18F, SynthWaveform::Square, 0.18F},
+                    {1174.6F, 1174.6F, 0.25F, 0.20F, SynthWaveform::Square, 0.27F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
-            case SfxKind::BossWarning:
-                audio_.play_tone({146.8F * p, 110.0F * p, 0.34F, 0.24F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({138.6F * p, 98.0F * p, 0.42F, 0.24F, wope::SynthWaveform::Square, 0.32F});
+            }
+            case SfxKind::BossWarning: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {146.8F, 110.0F, 0.34F, 0.24F, SynthWaveform::Square, 0.00F},
+                    {138.6F, 98.0F, 0.42F, 0.24F, SynthWaveform::Square, 0.32F},
+                }};
+                audio_.play_sequence(kSeq, p);
                 break;
-            case SfxKind::BossPhaseShift:
-                audio_.play_tone({180.0F * p, 420.0F * p, 0.24F, 0.22F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({520.0F * p, 120.0F * p, 0.26F, 0.18F, wope::SynthWaveform::Noise, 0.12F});
+            }
+            case SfxKind::BossPhaseShift: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {180.0F, 420.0F, 0.24F, 0.22F, SynthWaveform::Square, 0.00F},
+                    {520.0F, 120.0F, 0.26F, 0.18F, SynthWaveform::Noise, 0.12F},
+                }};
+                audio_.play_sequence(kSeq, p);
                 break;
+            }
             case SfxKind::BossDash:
-                audio_.play_tone({310.0F, 95.0F, 0.16F, 0.20F, wope::SynthWaveform::Noise, 0.00F});
+                audio_.play_tone({310.0F, 95.0F, 0.16F, 0.20F, SynthWaveform::Noise, 0.00F});
                 break;
-            case SfxKind::Victory:
-                audio_.play_tone({523.25F, 523.25F, 0.11F, 0.20F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({659.25F, 659.25F, 0.11F, 0.20F, wope::SynthWaveform::Square, 0.11F});
-                audio_.play_tone({783.99F, 783.99F, 0.11F, 0.20F, wope::SynthWaveform::Square, 0.22F});
-                audio_.play_tone({1046.5F, 1046.5F, 0.16F, 0.22F, wope::SynthWaveform::Square, 0.33F});
-                audio_.play_tone({783.99F, 783.99F, 0.10F, 0.18F, wope::SynthWaveform::Square, 0.50F});
-                audio_.play_tone({1046.5F, 1046.5F, 0.42F, 0.24F, wope::SynthWaveform::Square, 0.62F});
+            case SfxKind::Victory: {
+                static constexpr std::array<ToneParams, 6> kSeq{{
+                    {523.25F, 523.25F, 0.11F, 0.20F, SynthWaveform::Square, 0.00F},
+                    {659.25F, 659.25F, 0.11F, 0.20F, SynthWaveform::Square, 0.11F},
+                    {783.99F, 783.99F, 0.11F, 0.20F, SynthWaveform::Square, 0.22F},
+                    {1046.5F, 1046.5F, 0.16F, 0.22F, SynthWaveform::Square, 0.33F},
+                    {783.99F, 783.99F, 0.10F, 0.18F, SynthWaveform::Square, 0.50F},
+                    {1046.5F, 1046.5F, 0.42F, 0.24F, SynthWaveform::Square, 0.62F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
-            case SfxKind::GameOver:
-                audio_.play_tone({392.0F, 349.2F, 0.18F, 0.20F, wope::SynthWaveform::Square, 0.00F});
-                audio_.play_tone({329.6F, 293.7F, 0.20F, 0.20F, wope::SynthWaveform::Square, 0.19F});
-                audio_.play_tone({261.6F, 146.8F, 0.45F, 0.22F, wope::SynthWaveform::Triangle, 0.40F});
+            }
+            case SfxKind::GameOver: {
+                static constexpr std::array<ToneParams, 3> kSeq{{
+                    {392.0F, 349.2F, 0.18F, 0.20F, SynthWaveform::Square, 0.00F},
+                    {329.6F, 293.7F, 0.20F, 0.20F, SynthWaveform::Square, 0.19F},
+                    {261.6F, 146.8F, 0.45F, 0.22F, SynthWaveform::Triangle, 0.40F},
+                }};
+                audio_.play_sequence(kSeq);
                 break;
+            }
         }
     }
 
@@ -580,7 +597,7 @@ private:
     entt::entity camera_entity_{entt::null};
     crimson_survivor::WorldFxRenderSystem* fx_render_sys_{nullptr};
     wope::f32 ui_clock_sec_{0.0F};
-    wope::f32 modal_input_lock_timer_{0.0F};
+    wope::ModalInputLock modal_lock_{};
     crimson_survivor::GamePhase last_phase_{crimson_survivor::GamePhase::Title};
     bool debug_overlay_{false};
     bool queued_dash_{false};

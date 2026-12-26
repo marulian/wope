@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 
 #include "cs_art.hpp"
 #include "wope/ecs/components/camera.hpp"
@@ -23,23 +24,13 @@ constexpr wope::f32 kPlayerInvulnDuration = 0.42F;
 
 [[nodiscard]] wope::Vec2 normalize_or_default(wope::Vec2 v,
                                               wope::Vec2 fallback = {1.0F, 0.0F}) noexcept {
-    const wope::f32 len_sq = v.x * v.x + v.y * v.y;
-    if (len_sq < 0.0001F) {
-        return fallback;
-    }
-    const wope::f32 inv = 1.0F / std::sqrt(len_sq);
-    return wope::Vec2{v.x * inv, v.y * inv};
+    const wope::Vec2 n = wope::normalized(v);
+    return wope::length_sq(n) > 1.0e-6F ? n : fallback;
 }
 
 [[nodiscard]] wope::RectF prop_source_rect(wope::u32 idx) noexcept {
-    const wope::u32 col = idx % kPropSheetCols;
-    const wope::u32 row = idx / kPropSheetCols;
-    return wope::RectF{
-        static_cast<wope::f32>(col * kPropSpriteSize),
-        static_cast<wope::f32>(row * kPropSpriteSize),
-        static_cast<wope::f32>(kPropSpriteSize),
-        static_cast<wope::f32>(kPropSpriteSize),
-    };
+    return wope::components::sprite_grid_rect(idx, kPropSheetCols, kPropSpriteSize,
+                                              kPropSpriteSize);
 }
 
 [[nodiscard]] wope::Vec2 entity_center(const wope::components::TransformComponent& tf,
@@ -158,7 +149,7 @@ void CrimsonSimulation::clear_run_entities() {
     }
 
     particles_.clear();
-    damage_numbers_.clear();
+    floating_text_.clear();
     slash_fx_.clear();
     lightning_fx_.clear();
     pulse_rings_.clear();
@@ -268,10 +259,7 @@ void CrimsonSimulation::set_phase(GamePhase phase) {
 
 void CrimsonSimulation::trigger_banner(std::string_view text, wope::f32 duration,
                                        wope::Color color) {
-    auto& gs = state();
-    gs.banner_text = std::string(text);
-    gs.banner_timer = duration;
-    gs.banner_color = color;
+    state().banner.show(text, duration, color);
 }
 
 ComputedPlayerStats CrimsonSimulation::compute_player_stats() const noexcept {
@@ -304,9 +292,7 @@ void CrimsonSimulation::step(const PlayerInputState& input, wope::f32 dt) {
     }
     auto& gs = state();
 
-    if (gs.banner_timer > 0.0F) {
-        gs.banner_timer = std::max(0.0F, gs.banner_timer - dt);
-    }
+    gs.banner.update(dt);
     if (gs.lightning_flash_timer > 0.0F) {
         gs.lightning_flash_timer = std::max(0.0F, gs.lightning_flash_timer - dt);
     }
@@ -423,7 +409,7 @@ void CrimsonSimulation::update_player(const PlayerInputState& input, wope::f32 d
         center.y += move.y * stats.move_speed * dt;
     }
 
-    center = resolve_circle_tile_collision(tm, center, kPlayerRadius);
+    center = wope::spatial::resolve_circle_tilemap(tm, center, kPlayerRadius);
     tf.position.x = center.x - 8.0F;
     tf.position.y = center.y - 8.0F;
 
@@ -452,7 +438,7 @@ wope::Vec2 CrimsonSimulation::pick_perimeter_spawn_pos(wope::f32 min_dist, wope:
     const auto& tm = reg_.get<wope::components::TilemapComponent>(tilemap_entity_);
 
     for (wope::u32 attempt = 0U; attempt < 10U; ++attempt) {
-        const wope::f32 angle = rng_.next_unit_f32() * kTwoPi;
+        const wope::f32 angle = rng_.next_unit_f32() * wope::kTwoPi;
         const wope::f32 dist = min_dist + rng_.next_unit_f32() * (max_dist - min_dist);
         wope::Vec2 candidate{
             pcenter.x + std::cos(angle) * dist,
@@ -564,7 +550,7 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
                 const wope::Vec2 flock_center = pick_perimeter_spawn_pos(165.0F, 195.0F);
                 const wope::u32 flock_size = 7U + gs.wave_index;
                 for (wope::u32 i = 0U; i < flock_size; ++i) {
-                    const wope::f32 angle = (static_cast<wope::f32>(i) / flock_size) * kTwoPi;
+                    const wope::f32 angle = (static_cast<wope::f32>(i) / flock_size) * wope::kTwoPi;
                     const wope::Vec2 offset{std::cos(angle) * 18.0F, std::sin(angle) * 18.0F};
                     (void)spawn_enemy(EnemyKind::Bat,
                                       {std::clamp(flock_center.x + offset.x, 32.0F,
@@ -774,7 +760,7 @@ entt::entity CrimsonSimulation::spawn_enemy(EnemyKind kind, wope::Vec2 pos) {
     ec.hp = ec.max_hp;
     if (!ec.passes_walls && tilemap_entity_ != entt::null && reg_.valid(tilemap_entity_)) {
         const auto& tm = reg_.get<wope::components::TilemapComponent>(tilemap_entity_);
-        pos = resolve_circle_tile_collision(tm, pos, ec.radius);
+        pos = wope::spatial::resolve_circle_tilemap(tm, pos, ec.radius);
     } else {
         pos.x = std::clamp(pos.x, 20.0F, kArenaWidthF - 20.0F);
         pos.y = std::clamp(pos.y, 20.0F, kArenaHeightF - 20.0F);
@@ -1229,8 +1215,8 @@ void CrimsonSimulation::update_orbitals(const ComputedPlayerStats& stats, wope::
     const wope::f32 angular_speed =
         evolved ? 5.6F : (3.2F + 0.45F * static_cast<wope::f32>(level - 1U));
     inv.orbital_angle += angular_speed * dt;
-    if (inv.orbital_angle > kTwoPi) {
-        inv.orbital_angle -= kTwoPi;
+    if (inv.orbital_angle > wope::kTwoPi) {
+        inv.orbital_angle -= wope::kTwoPi;
     }
 
     const auto orbs = active_orbitals();
@@ -1623,7 +1609,7 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                     ec.ai_timer = 2.2F;
                     const wope::f32 base_ang = std::atan2(dir.y, dir.x);
                     for (wope::i32 k = 0; k < 6; ++k) {
-                        const wope::f32 ang = base_ang + static_cast<wope::f32>(k) * (kTwoPi / 6.0F);
+                        const wope::f32 ang = base_ang + static_cast<wope::f32>(k) * (wope::kTwoPi / 6.0F);
                         spawn_enemy_orb(pos, {std::cos(ang) * 96.0F, std::sin(ang) * 96.0F}, 14.0F,
                                         true);
                     }
@@ -1638,7 +1624,7 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                 pos.x = std::clamp(pos.x, 20.0F, kArenaWidthF - 20.0F);
                 pos.y = std::clamp(pos.y, 20.0F, kArenaHeightF - 20.0F);
             } else {
-                pos = resolve_circle_tile_collision(tm, pos, ec.radius);
+                pos = wope::spatial::resolve_circle_tilemap(tm, pos, ec.radius);
             }
 
             sprite.flip = (pc.x < pos.x) ? wope::FlipMode::Horizontal : wope::FlipMode::None;
@@ -1655,8 +1641,19 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
         }
     }
 
-    // 2. Soft enemy-enemy separation so swarms fan out organically instead of collapsing to 1 px.
+    // 2. Soft enemy-enemy separation accelerated by wope::spatial::UniformGrid2D broadphase.
+    enemy_grid_.clear();
     const wope::usize n = enemies.size();
+    for (wope::usize i = 0U; i < n; ++i) {
+        const auto e = enemies[i];
+        if (!reg_.valid(e)) {
+            continue;
+        }
+        const auto& ec = reg_.get<EnemyComponent>(e);
+        const auto& tf = reg_.get<wope::components::TransformComponent>(e);
+        enemy_grid_.insert(static_cast<wope::u32>(i), entity_center(tf, ec.is_boss ? 16.0F : 8.0F));
+    }
+
     for (wope::usize i = 0U; i < n; ++i) {
         const auto ea = enemies[i];
         if (!reg_.valid(ea)) {
@@ -1667,10 +1664,14 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
         const wope::f32 ha = eca.is_boss ? 16.0F : 8.0F;
         wope::Vec2 pa = entity_center(tfa, ha);
 
-        for (wope::usize j = i + 1U; j < n; ++j) {
+        enemy_grid_.query_radius(pa, eca.radius + 16.0F, [&](wope::u32 j_u32) {
+            const wope::usize j = static_cast<wope::usize>(j_u32);
+            if (j <= i || j >= n) {
+                return;
+            }
             const auto eb = enemies[j];
             if (!reg_.valid(eb)) {
-                continue;
+                return;
             }
             const auto& ecb = reg_.get<EnemyComponent>(eb);
             auto& tfb = reg_.get<wope::components::TransformComponent>(eb);
@@ -1693,7 +1694,7 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                         pa.x = std::clamp(pa.x, 20.0F, kArenaWidthF - 20.0F);
                         pa.y = std::clamp(pa.y, 20.0F, kArenaHeightF - 20.0F);
                     } else {
-                        pa = resolve_circle_tile_collision(tm, pa, eca.radius);
+                        pa = wope::spatial::resolve_circle_tilemap(tm, pa, eca.radius);
                     }
                     tfa.position.x = pa.x - ha;
                     tfa.position.y = pa.y - ha;
@@ -1705,13 +1706,13 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                         pb.x = std::clamp(pb.x, 20.0F, kArenaWidthF - 20.0F);
                         pb.y = std::clamp(pb.y, 20.0F, kArenaHeightF - 20.0F);
                     } else {
-                        pb = resolve_circle_tile_collision(tm, pb, ecb.radius);
+                        pb = wope::spatial::resolve_circle_tilemap(tm, pb, ecb.radius);
                     }
                     tfb.position.x = pb.x - hb;
                     tfb.position.y = pb.y - hb;
                 }
             }
-        }
+        });
     }
 }
 
@@ -1754,7 +1755,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
                        wope::Color{255U, 54U, 66U, 255U});
         // Unleash an immediate 12-orb Blood Nova!
         for (wope::i32 k = 0; k < 12; ++k) {
-            const wope::f32 ang = static_cast<wope::f32>(k) * (kTwoPi / 12.0F);
+            const wope::f32 ang = static_cast<wope::f32>(k) * (wope::kTwoPi / 12.0F);
             spawn_enemy_orb(pos, {std::cos(ang) * 112.0F, std::sin(ang) * 112.0F}, 18.0F, true);
         }
     }
@@ -1768,7 +1769,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
         boss.summon_timer = (boss.phase == 3U) ? 7.5F : 9.5F;
         const wope::u32 count = (boss.phase >= 2U) ? 4U : 3U;
         for (wope::u32 i = 0U; i < count; ++i) {
-            const wope::f32 ang = static_cast<wope::f32>(i) * (kTwoPi / static_cast<wope::f32>(count));
+            const wope::f32 ang = static_cast<wope::f32>(i) * (wope::kTwoPi / static_cast<wope::f32>(count));
             const wope::Vec2 spos{
                 std::clamp(pos.x + std::cos(ang) * 34.0F, 32.0F, kArenaWidthF - 32.0F),
                 std::clamp(pos.y + std::sin(ang) * 34.0F, 32.0F, kArenaHeightF - 32.0F),
@@ -1848,7 +1849,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
             // Release a crimson ring on dash end, then move into spiral cast or stalk.
             const wope::i32 ring_n = (boss.phase == 3U) ? 10 : 6;
             for (wope::i32 k = 0; k < ring_n; ++k) {
-                const wope::f32 ang = static_cast<wope::f32>(k) * (kTwoPi / static_cast<wope::f32>(ring_n));
+                const wope::f32 ang = static_cast<wope::f32>(k) * (wope::kTwoPi / static_cast<wope::f32>(ring_n));
                 spawn_enemy_orb(pos, {std::cos(ang) * 102.0F, std::sin(ang) * 102.0F}, 16.0F, true);
             }
             boss.attack_state = 3U;
@@ -1866,7 +1867,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
             const wope::i32 arms = (boss.phase == 3U) ? 4 : 3;
             for (wope::i32 a = 0; a < arms; ++a) {
                 const wope::f32 ang =
-                    boss.spiral_angle + static_cast<wope::f32>(a) * (kTwoPi / static_cast<wope::f32>(arms));
+                    boss.spiral_angle + static_cast<wope::f32>(a) * (wope::kTwoPi / static_cast<wope::f32>(arms));
                 spawn_enemy_orb(pos, {std::cos(ang) * 106.0F, std::sin(ang) * 106.0F}, 15.0F, true);
             }
         }
@@ -1877,7 +1878,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
         }
     }
 
-    pos = resolve_circle_tile_collision(tm, pos, enemy.radius);
+    pos = wope::spatial::resolve_circle_tilemap(tm, pos, enemy.radius);
     tf.position.x = pos.x - 16.0F;
     tf.position.y = pos.y - 16.0F;
     sprite.flip = (player_pos.x < pos.x) ? wope::FlipMode::Horizontal : wope::FlipMode::None;
@@ -1942,7 +1943,7 @@ void CrimsonSimulation::kill_enemy(entt::entity entity, const EnemyComponent& en
 
         // Multi-lobe celebration fireballs around the vanquished Sovereign!
         for (wope::u32 i = 0U; i < 6U; ++i) {
-            const wope::f32 ang = static_cast<wope::f32>(i) * (kTwoPi / 6.0F);
+            const wope::f32 ang = static_cast<wope::f32>(i) * (wope::kTwoPi / 6.0F);
             const wope::f32 dist = (i == 0U) ? 0.0F : 18.0F;
             explosions_.push_back(FireballExplosionFx{
                 .center = {pos.x + std::cos(ang) * dist, pos.y + std::sin(ang) * dist},
@@ -2071,7 +2072,7 @@ entt::entity CrimsonSimulation::spawn_xp_gem(wope::Vec2 pos, XpGemTier tier, wop
         e, XpGemComponent{
                .tier = tier,
                .xp_value = custom_xp > 0U ? custom_xp : xp_gem_value(tier),
-               .bob_phase = rng_.next_unit_f32() * kTwoPi,
+               .bob_phase = rng_.next_unit_f32() * wope::kTwoPi,
            });
     return e;
 }
@@ -2108,7 +2109,7 @@ entt::entity CrimsonSimulation::spawn_pickup(wope::Vec2 pos, PickupKind kind) {
     reg_.emplace<PickupComponent>(
         e, PickupComponent{
                .kind = kind,
-               .bob_phase = rng_.next_unit_f32() * kTwoPi,
+               .bob_phase = rng_.next_unit_f32() * wope::kTwoPi,
                .lifetime = kind == PickupKind::TreasureChest ? 999.0F : 45.0F,
            });
     return e;
@@ -2545,13 +2546,7 @@ void CrimsonSimulation::update_vfx(wope::f32 dt) {
         }
     }
 
-    for (auto& dn : damage_numbers_) {
-        dn.life -= dt;
-        dn.pos.x += dn.vel.x * dt;
-        dn.pos.y += dn.vel.y * dt;
-        dn.vel.y *= std::max(0.0F, 1.0F - 3.0F * dt);
-    }
-    std::erase_if(damage_numbers_, [](const DamageNumber& d) { return d.life <= 0.0F; });
+    floating_text_.update(dt, 3.0F);
 
     for (auto& fx : slash_fx_) {
         fx.life -= dt;
@@ -2584,7 +2579,7 @@ void CrimsonSimulation::emit_burst_particles(wope::Vec2 pos, wope::Color color, 
                                              wope::f32 speed_min, wope::f32 speed_max,
                                              wope::f32 life) {
     for (wope::u32 i = 0U; i < count; ++i) {
-        const wope::f32 ang = rng_.next_unit_f32() * kTwoPi;
+        const wope::f32 ang = rng_.next_unit_f32() * wope::kTwoPi;
         const wope::f32 spd = speed_min + rng_.next_unit_f32() * (speed_max - speed_min);
         particles_.emit(wope::fx::Particle{
             .pos = pos,
@@ -2598,18 +2593,21 @@ void CrimsonSimulation::emit_burst_particles(wope::Vec2 pos, wope::Color color, 
 
 void CrimsonSimulation::push_damage_number(wope::Vec2 pos, wope::i32 value, wope::Color color,
                                            bool is_crit, bool is_heal) {
-    if (damage_numbers_.size() >= 64U) {
-        damage_numbers_.erase(damage_numbers_.begin());
+    char buf[16]{};
+    if (is_heal) {
+        std::snprintf(buf, sizeof(buf), "+%d", value);
+    } else if (is_crit) {
+        std::snprintf(buf, sizeof(buf), "%d!", value);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%d", value);
     }
-    damage_numbers_.push_back(DamageNumber{
+    floating_text_.emit(wope::fx::FloatingText{
         .pos = pos,
         .vel = {(rng_.next_unit_f32() - 0.5F) * 14.0F, is_crit ? -34.0F : -24.0F},
-        .value = value,
+        .text = buf,
         .color = color,
         .life = is_crit ? 0.68F : 0.50F,
-        .max_life = is_crit ? 0.68F : 0.50F,
-        .is_crit = is_crit,
-        .is_heal = is_heal,
+        .scale = 1,
     });
 }
 
@@ -2643,7 +2641,7 @@ std::vector<OrbitalVisualSnapshot> CrimsonSimulation::active_orbitals() const {
     out.reserve(count);
     for (wope::u32 i = 0U; i < count; ++i) {
         const wope::f32 ang =
-            inv.orbital_angle + static_cast<wope::f32>(i) * (kTwoPi / static_cast<wope::f32>(count));
+            inv.orbital_angle + static_cast<wope::f32>(i) * (wope::kTwoPi / static_cast<wope::f32>(count));
         out.push_back(OrbitalVisualSnapshot{
             .pos = {pc.x + std::cos(ang) * orbit_r, pc.y + std::sin(ang) * orbit_r},
             .evolved = evolved,

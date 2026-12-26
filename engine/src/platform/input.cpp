@@ -184,4 +184,24 @@ f32 Input::gamepad_trigger(u32 slot, bool right, f32 deadzone) const noexcept {
     return std::min(1.0F, (raw - dz) / (1.0F - dz));
 }
 
+MenuNavState sample_menu_input(const Input& input, u32 gamepad_slot) noexcept {
+    return MenuNavState{
+        .up = input.is_key_pressed(KeyCode::Up) || input.is_key_pressed(KeyCode::W) ||
+              input.is_gamepad_pressed(gamepad_slot, GamepadButton::DPadUp),
+        .down = input.is_key_pressed(KeyCode::Down) || input.is_key_pressed(KeyCode::S) ||
+                input.is_gamepad_pressed(gamepad_slot, GamepadButton::DPadDown),
+        .left = input.is_key_pressed(KeyCode::Left) || input.is_key_pressed(KeyCode::A) ||
+                input.is_gamepad_pressed(gamepad_slot, GamepadButton::DPadLeft),
+        .right = input.is_key_pressed(KeyCode::Right) || input.is_key_pressed(KeyCode::D) ||
+                 input.is_gamepad_pressed(gamepad_slot, GamepadButton::DPadRight),
+        .confirm = input.is_key_pressed(KeyCode::Enter) || input.is_key_pressed(KeyCode::Space) ||
+                   input.is_key_pressed(KeyCode::Z) ||
+                   input.is_gamepad_pressed(gamepad_slot, GamepadButton::South),
+        .cancel = input.is_key_pressed(KeyCode::Escape) || input.is_key_pressed(KeyCode::X) ||
+                  input.is_gamepad_pressed(gamepad_slot, GamepadButton::East),
+        .pause = input.is_key_pressed(KeyCode::P) || input.is_key_pressed(KeyCode::Escape) ||
+                 input.is_gamepad_pressed(gamepad_slot, GamepadButton::Start),
+    };
+}
+
 }  // namespace wope

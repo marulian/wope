@@ -390,6 +390,53 @@ void AudioDevice::play_tone(const ToneParams& params) {
     SDL_UnlockAudioStream(impl_->stream);
 }
 
+void AudioDevice::play_sequence(std::span<const ToneParams> notes, f32 pitch_scale) {
+    if (impl_ == nullptr || impl_->stream == nullptr || notes.empty()) {
+        return;
+    }
+    const f32 safe_pitch =
+        std::isfinite(pitch_scale) ? std::clamp(pitch_scale, 0.125F, 8.0F) : 1.0F;
+
+    SDL_LockAudioStream(impl_->stream);
+    if (!impl_->muted) {
+        for (const ToneParams& raw : notes) {
+            if (raw.duration_sec <= 0.0F || !std::isfinite(raw.duration_sec)) {
+                continue;
+            }
+            ToneParams scaled = raw;
+            scaled.freq_start_hz *= safe_pitch;
+            scaled.freq_end_hz *= safe_pitch;
+
+            SynthVoice* slot = &impl_->voices[0];
+            u32 min_remaining = slot->remaining_samples();
+            for (auto& voice : impl_->voices) {
+                if (!voice.active) {
+                    slot = &voice;
+                    break;
+                }
+                const u32 rem = voice.remaining_samples();
+                if (rem < min_remaining) {
+                    min_remaining = rem;
+                    slot = &voice;
+                }
+            }
+            *slot = SynthVoice{
+                .active = true,
+                .params = scaled,
+                .delay_samples = static_cast<u32>(
+                    std::max(0.0F, scaled.delay_sec) * static_cast<f32>(kSampleRate)),
+                .elapsed_samples = 0U,
+                .total_samples = static_cast<u32>(
+                    std::max(1.0F, scaled.duration_sec * static_cast<f32>(kSampleRate))),
+                .phase = 0.0F,
+                .lfsr = 0xACE1U,
+                .held_noise = 0.0F,
+            };
+        }
+    }
+    SDL_UnlockAudioStream(impl_->stream);
+}
+
 void AudioDevice::set_ambient_noise(const AmbientNoiseParams& params) noexcept {
     if (impl_ == nullptr) {
         return;

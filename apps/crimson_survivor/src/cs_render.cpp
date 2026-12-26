@@ -1,11 +1,13 @@
 #include "cs_render.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "cs_art.hpp"
+#include "wope/ecs/components/sprite.hpp"
 #include "wope/ecs/components/transform.hpp"
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/effects.hpp"
@@ -33,42 +35,14 @@ constexpr Color kWhite{244U, 244U, 250U, 255U};
 constexpr Color kMuted{148U, 144U, 168U, 255U};
 constexpr Color kShadow{10U, 8U, 16U, 255U};
 
-void draw_shadowed_text(wope::Renderer& renderer, Vec2 pos, std::string_view text, Color color,
-                        wope::i32 scale = 1) {
-    wope::draw_pixel_text(renderer, {pos.x + 1.0F, pos.y + 1.0F}, text, kShadow, scale);
-    wope::draw_pixel_text(renderer, pos, text, color, scale);
-}
-
-void draw_centered_shadowed_text(wope::Renderer& renderer, wope::f32 cx, wope::f32 y,
-                                 std::string_view text, Color color, wope::i32 scale = 1) {
-    const Vec2 sz = wope::measure_pixel_text(text, scale);
-    draw_shadowed_text(renderer, {std::round(cx - sz.x * 0.5F), std::round(y)}, text, color,
-                       scale);
-}
-
 void draw_icon(wope::Renderer& renderer, wope::TextureHandle icons_tex, wope::u32 icon_index,
                wope::f32 x, wope::f32 y, wope::f32 size = 12.0F) {
     if (!icons_tex.valid()) {
         return;
     }
-    const RectF src{
-        static_cast<wope::f32>(icon_index * kIconSize),
-        0.0F,
-        static_cast<wope::f32>(kIconSize),
-        static_cast<wope::f32>(kIconSize),
-    };
+    const RectF src =
+        wope::components::sprite_grid_rect(icon_index, kIconCount, kIconSize, kIconSize);
     renderer.draw_texture(icons_tex, src, RectF{x, y, size, size});
-}
-
-[[nodiscard]] RectF prop_src(wope::u32 idx) noexcept {
-    const wope::u32 col = idx % kPropSheetCols;
-    const wope::u32 row = idx / kPropSheetCols;
-    return RectF{
-        static_cast<wope::f32>(col * kPropSpriteSize),
-        static_cast<wope::f32>(row * kPropSpriteSize),
-        static_cast<wope::f32>(kPropSpriteSize),
-        static_cast<wope::f32>(kPropSpriteSize),
-    };
 }
 
 [[nodiscard]] std::string format_time(wope::f32 sec) {
@@ -78,22 +52,6 @@ void draw_icon(wope::Renderer& renderer, wope::TextureHandle icons_tex, wope::u3
     char buf[16]{};
     std::snprintf(buf, sizeof(buf), "%02u:%02u", mins, secs);
     return std::string(buf);
-}
-
-void draw_dashed_circle(wope::Renderer& renderer, Vec2 center, wope::f32 radius, Color color,
-                        wope::f32 phase, wope::u32 segments = 28U) {
-    for (wope::u32 i = 0U; i < segments; ++i) {
-        if ((i & 1U) != 0U) {
-            continue;
-        }
-        const wope::f32 a0 = phase + (static_cast<wope::f32>(i) / segments) * kTwoPi;
-        const wope::f32 a1 = phase + (static_cast<wope::f32>(i + 1U) / segments) * kTwoPi;
-        const Vec2 p0{std::round(center.x + std::cos(a0) * radius),
-                      std::round(center.y + std::sin(a0) * radius)};
-        const Vec2 p1{std::round(center.x + std::cos(a1) * radius),
-                      std::round(center.y + std::sin(a1) * radius)};
-        renderer.draw_line(p0, p1, color);
-    }
 }
 
 }  // namespace
@@ -118,10 +76,10 @@ void WorldFxRenderSystem::render_ground(entt::registry& registry,
         const Vec2 sp = wope::components::snap_to_canvas_grid(garlic.center, origin);
         const Color ring_col = garlic.evolved ? Color{178U, 64U, 198U, 255U}
                                               : Color{114U, 186U, 108U, 255U};
-        draw_dashed_circle(renderer_, sp, garlic.radius, ring_col, clock_sec_ * 0.9F, 32U);
+        wope::fx::draw_dashed_circle(renderer_, sp, garlic.radius, ring_col, clock_sec_ * 0.9F, 32U);
         if (garlic.evolved) {
-            draw_dashed_circle(renderer_, sp, garlic.radius - 3.0F, kCrimsonDark,
-                               -clock_sec_ * 1.4F, 24U);
+            wope::fx::draw_dashed_circle(renderer_, sp, garlic.radius - 3.0F, kCrimsonDark,
+                                         -clock_sec_ * 1.4F, 24U);
         }
     }
 
@@ -167,8 +125,9 @@ void WorldFxRenderSystem::render_ground(entt::registry& registry,
                 registry.all_of<BossComponent>(e) ? registry.get<BossComponent>(e).phase : 1U;
             const wope::f32 aura_r = 22.0F + static_cast<wope::f32>(phase) * 4.0F +
                                      std::sin(clock_sec_ * 5.0F) * 2.0F;
-            draw_dashed_circle(renderer_, bc, aura_r, phase == 3U ? kGold : kCrimson,
-                               clock_sec_ * (1.2F + static_cast<wope::f32>(phase) * 0.6F), 24U);
+            wope::fx::draw_dashed_circle(renderer_, bc, aura_r, phase == 3U ? kGold : kCrimson,
+                                         clock_sec_ * (1.2F + static_cast<wope::f32>(phase) * 0.6F),
+                                         24U);
         }
     }
 }
@@ -249,10 +208,10 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     for (const auto& orb : orbitals) {
         const Vec2 sp = wope::components::snap_to_canvas_grid(orb.pos, origin);
         if (textures_.props.valid()) {
-            renderer_.draw_texture(
-                textures_.props,
-                prop_src(orb.evolved ? prop_index::kUnholyVespers : prop_index::kGrimoire),
-                RectF{sp.x - 8.0F, sp.y - 8.0F, 16.0F, 16.0F});
+            const RectF src = wope::components::sprite_grid_rect(
+                orb.evolved ? prop_index::kUnholyVespers : prop_index::kGrimoire, kPropSheetCols,
+                kPropSpriteSize, kPropSpriteSize);
+            renderer_.draw_texture(textures_.props, src, RectF{sp.x - 8.0F, sp.y - 8.0F, 16.0F, 16.0F});
         } else {
             renderer_.draw_circle_filled(sp, 5, orb.evolved ? kCrimson : kGold);
         }
@@ -279,29 +238,20 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
 
     // 5. Pulse Rings (Garlic, Thunder Loop, Rosary, Boss Nova).
     for (const auto& pr : sim_.pulse_rings()) {
-        const wope::f32 progress = 1.0F - std::clamp(pr.life / std::max(0.001F, pr.max_life), 0.0F, 1.0F);
+        const wope::f32 progress =
+            1.0F - std::clamp(pr.life / std::max(0.001F, pr.max_life), 0.0F, 1.0F);
         const Vec2 c = wope::components::snap_to_canvas_grid(pr.center, origin);
-        const wope::i32 r = std::max<wope::i32>(3, static_cast<wope::i32>(pr.radius * (0.45F + 0.55F * progress)));
-        renderer_.draw_circle_outline(c, r, pr.color);
-        if (r > 4) {
-            renderer_.draw_circle_outline(c, r - 2, kWhite);
-        }
+        wope::fx::draw_pulse_ring(renderer_, c, pr.radius, progress, pr.color, kWhite);
     }
 
     // 6. Sky Lightning Bolts.
     for (const auto& bolt : sim_.lightning_fx()) {
         const Vec2 dst = wope::components::snap_to_canvas_grid(bolt.target, origin);
         const Color main_col = bolt.evolved ? kGold : kCyan;
-        Vec2 prev{dst.x + ((static_cast<wope::i32>(dst.y) & 1) ? -8.0F : 8.0F), dst.y - 160.0F};
-        for (wope::i32 seg = 1; seg <= 6; ++seg) {
-            const wope::f32 f = static_cast<wope::f32>(seg) / 6.0F;
-            const wope::f32 jitter =
-                (seg == 6) ? 0.0F : (((seg % 2) == 0 ? 1.0F : -1.0F) * (7.0F - static_cast<wope::f32>(seg)));
-            const Vec2 cur{dst.x + jitter, dst.y - (1.0F - f) * 160.0F};
-            renderer_.draw_line(prev, cur, main_col);
-            renderer_.draw_line({prev.x + 1.0F, prev.y}, {cur.x + 1.0F, cur.y}, kWhite);
-            prev = cur;
-        }
+        const Vec2 src{dst.x + ((static_cast<wope::i32>(dst.y) & 1) ? -8.0F : 8.0F),
+                       dst.y - 160.0F};
+        wope::fx::draw_lightning_bolt(renderer_, src, dst, main_col, kWhite, 6U, 6.0F,
+                                      static_cast<wope::u32>(std::abs(static_cast<wope::i32>(dst.x))));
         renderer_.draw_circle_outline(dst, static_cast<wope::i32>(bolt.radius * 0.6F), kWhite);
         renderer_.draw_circle_outline(dst, static_cast<wope::i32>(bolt.radius), main_col);
     }
@@ -319,21 +269,7 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     sim_.particles().render(renderer_, origin, canvas_sz, 1.0F);
 
     // 9. Floating damage & heal numbers.
-    for (const auto& dn : sim_.damage_numbers()) {
-        const Vec2 sp = wope::components::snap_to_canvas_grid(dn.pos, origin);
-        if (!wope::components::is_visible_on_canvas(sp, {24.0F, 10.0F}, canvas_sz, 12.0F)) {
-            continue;
-        }
-        char buf[16]{};
-        if (dn.is_heal) {
-            std::snprintf(buf, sizeof(buf), "+%d", dn.value);
-        } else if (dn.is_crit) {
-            std::snprintf(buf, sizeof(buf), "%d!", dn.value);
-        } else {
-            std::snprintf(buf, sizeof(buf), "%d", dn.value);
-        }
-        draw_shadowed_text(renderer_, {sp.x - 4.0F, sp.y}, buf, dn.color, 1);
-    }
+    sim_.floating_text().render(renderer_, origin, canvas_sz, 1.0F);
 
     // 10. Gothic atmosphere: drifting cloud shadows & moonlight/blood-moon motes.
     if (cloud_shadow_tex_.valid()) {
@@ -423,7 +359,7 @@ void render_hud_bar(wope::Renderer& renderer, const CrimsonSimulation& sim,
         } else {
             char lv_buf[4]{};
             std::snprintf(lv_buf, sizeof(lv_buf), "%u", static_cast<unsigned>(lv));
-            draw_shadowed_text(renderer, {wx + 8.0F, 14.0F}, lv_buf, kWhite, 1);
+            wope::ui::draw_shadowed_text(renderer, {wx + 8.0F, 14.0F}, lv_buf, kWhite, kShadow, 1);
         }
         wx += 14.0F;
     }
@@ -443,27 +379,29 @@ void render_hud_bar(wope::Renderer& renderer, const CrimsonSimulation& sim,
     // Center: Survival Timer & Wave / Boss tag.
     const std::string clock_str = format_time(gs.elapsed_sec);
     const Color clock_col = gs.final_boss_spawned ? kCrimson : kWhite;
-    draw_centered_shadowed_text(renderer, static_cast<wope::f32>(kScreenWidth) * 0.5F, 7.0F,
-                                clock_str, clock_col, 1);
+    wope::ui::draw_centered_shadowed_text(renderer, static_cast<wope::f32>(kScreenWidth) * 0.5F,
+                                          7.0F, clock_str, clock_col, kShadow, 1);
     char wave_buf[24]{};
     if (gs.final_boss_spawned) {
         std::snprintf(wave_buf, sizeof(wave_buf), "BOSS");
     } else {
         std::snprintf(wave_buf, sizeof(wave_buf), "W%u", gs.wave_index + 1U);
     }
-    draw_centered_shadowed_text(renderer, static_cast<wope::f32>(kScreenWidth) * 0.5F, 15.0F,
-                                wave_buf, gs.final_boss_spawned ? kGold : kMuted, 1);
+    wope::ui::draw_centered_shadowed_text(renderer, static_cast<wope::f32>(kScreenWidth) * 0.5F,
+                                          15.0F, wave_buf, gs.final_boss_spawned ? kGold : kMuted,
+                                          kShadow, 1);
 
     // Right: Level, Kills, HP, Mute indicator.
     char right_top[48]{};
     std::snprintf(right_top, sizeof(right_top), "LV:%u  K:%u", p.level, gs.kill_count);
-    draw_shadowed_text(renderer, {208.0F, 7.0F}, right_top, kGold, 1);
+    wope::ui::draw_shadowed_text(renderer, {208.0F, 7.0F}, right_top, kGold, kShadow, 1);
 
     char hp_buf[48]{};
     std::snprintf(hp_buf, sizeof(hp_buf), "HP:%d/%d%s", static_cast<int>(std::ceil(p.hp)),
                   static_cast<int>(std::round(p.max_hp)), muted ? " [MUTE]" : "");
-    draw_shadowed_text(renderer, {208.0F, 15.0F}, hp_buf,
-                       (p.hp / std::max(1.0F, p.max_hp)) > 0.30F ? kGreen : kCrimson, 1);
+    wope::ui::draw_shadowed_text(renderer, {208.0F, 15.0F}, hp_buf,
+                                 (p.hp / std::max(1.0F, p.max_hp)) > 0.30F ? kGreen : kCrimson,
+                                 kShadow, 1);
 }
 
 void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
@@ -485,12 +423,8 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
     }
 
     // 2. Event announcement banner during gameplay.
-    if (gs.phase == GamePhase::Playing && gs.banner_timer > 0.0F && !gs.banner_text.empty()) {
-        const Vec2 text_sz = wope::measure_pixel_text(gs.banner_text, 1);
-        const wope::f32 pw = std::min(304.0F, text_sz.x + 18.0F);
-        const wope::f32 px = (static_cast<wope::f32>(kScreenWidth) - pw) * 0.5F;
-        wope::ui::draw_panel(renderer, RectF{px, 30.0F, pw, 15.0F}, kPanelBg, gs.banner_color);
-        draw_centered_shadowed_text(renderer, 160.0F, 35.0F, gs.banner_text, gs.banner_color, 1);
+    if (gs.phase == GamePhase::Playing && gs.banner.active()) {
+        wope::ui::draw_banner(renderer, gs.banner, 160.0F, 30.0F, 304.0F, kPanelBg, kShadow);
     }
 
     // 3. Dedicated Boss Health Bar at bottom of playfield (Mini-Boss & Final Boss)!
@@ -510,17 +444,20 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
         } else {
             std::snprintf(title, sizeof(title), "BLOOD WARDEN (MINI-BOSS)");
         }
-        draw_centered_shadowed_text(renderer, 160.0F, by - 8.0F, title,
-                                    boss_bar.is_final_boss ? kGold : kWhite, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, by - 8.0F, title,
+                                              boss_bar.is_final_boss ? kGold : kWhite, kShadow, 1);
 
         const wope::f32 ratio = std::clamp(boss_bar.hp / std::max(1.0F, boss_bar.max_hp), 0.0F, 1.0F);
-        wope::ui::draw_progress_bar(renderer, RectF{bx, by, bw, 8.0F}, ratio,
-                                    boss_bar.is_final_boss ? kCrimson : Color{214U, 86U, 54U, 255U},
-                                    Color{26U, 14U, 22U, 255U}, kPanelBorder);
         // Phase transition tick marks at 30% and 65% HP for Lord Malakor.
         if (boss_bar.is_final_boss) {
-            renderer.draw_rect_filled(RectF{bx + bw * 0.30F, by + 1.0F, 1.0F, 6.0F}, kGold);
-            renderer.draw_rect_filled(RectF{bx + bw * 0.65F, by + 1.0F, 1.0F, 6.0F}, kGold);
+            static constexpr std::array<wope::f32, 2> kBossPhaseMarkers{0.30F, 0.65F};
+            wope::ui::draw_marked_progress_bar(renderer, RectF{bx, by, bw, 8.0F}, ratio, kCrimson,
+                                               Color{26U, 14U, 22U, 255U}, kPanelBorder,
+                                               kBossPhaseMarkers, kGold);
+        } else {
+            wope::ui::draw_progress_bar(renderer, RectF{bx, by, bw, 8.0F}, ratio,
+                                        Color{214U, 86U, 54U, 255U}, Color{26U, 14U, 22U, 255U},
+                                        kPanelBorder);
         }
     }
 
@@ -538,11 +475,14 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
         wope::ui::draw_panel(renderer, RectF{16.0F, 14.0F, 288.0F, 212.0F}, kPanelBg, kCrimson);
         renderer.draw_rect_outline(RectF{18.0F, 16.0F, 284.0F, 208.0F}, kCrimsonDark);
 
-        draw_centered_shadowed_text(renderer, 160.0F, 24.0F, "CRIMSON SURVIVOR", kCrimson, 2);
-        draw_centered_shadowed_text(renderer, 160.0F, 40.0F,
-                                    "WOPE ENGINE - VAMPIRE SURVIVAL ROGUELITE", kGold, 1);
-        draw_centered_shadowed_text(renderer, 160.0F, 52.0F, "SELECT YOUR HUNTER (LEFT / RIGHT)",
-                                    kMuted, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 24.0F, "CRIMSON SURVIVOR", kCrimson,
+                                              kShadow, 2);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 40.0F,
+                                              "WOPE ENGINE - VAMPIRE SURVIVAL ROGUELITE", kGold,
+                                              kShadow, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 52.0F,
+                                              "SELECT YOUR HUNTER (LEFT / RIGHT)", kMuted, kShadow,
+                                              1);
 
         // 3 Hero cards
         for (wope::u32 i = 0U; i < static_cast<wope::u32>(HeroId::Count); ++i) {
@@ -570,35 +510,40 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
                     RectF{cx + 26.0F, 72.0F, 32.0F, 32.0F});
             }
 
-            draw_centered_shadowed_text(renderer, cx + 42.0F, 108.0F, spec.name,
-                                        selected ? kGold : kWhite, 1);
-            draw_centered_shadowed_text(renderer, cx + 42.0F, 117.0F, spec.title,
-                                        spec.accent_color, 1);
+            wope::ui::draw_centered_shadowed_text(renderer, cx + 42.0F, 108.0F, spec.name,
+                                                  selected ? kGold : kWhite, kShadow, 1);
+            wope::ui::draw_centered_shadowed_text(renderer, cx + 42.0F, 117.0F, spec.title,
+                                                  spec.accent_color, kShadow, 1);
 
             // Starting weapon icon + name.
             const auto& wm = weapon_meta(spec.starting_weapon);
             draw_icon(renderer, textures.icons, static_cast<wope::u32>(spec.starting_weapon),
                       cx + 6.0F, 128.0F, 12.0F);
-            draw_shadowed_text(renderer, {cx + 21.0F, 132.0F}, wm.name, kWhite, 1);
+            wope::ui::draw_shadowed_text(renderer, {cx + 21.0F, 132.0F}, wm.name, kWhite, kShadow,
+                                         1);
 
             char stat_buf[32]{};
             std::snprintf(stat_buf, sizeof(stat_buf), "HP:%d  SPD:%d",
                           static_cast<int>(spec.max_hp), static_cast<int>(spec.move_speed));
-            draw_centered_shadowed_text(renderer, cx + 42.0F, 147.0F, stat_buf, kMuted, 1);
+            wope::ui::draw_centered_shadowed_text(renderer, cx + 42.0F, 147.0F, stat_buf, kMuted,
+                                                  kShadow, 1);
             const char* perk = (hid == HeroId::Hunter)
                                    ? "+5% MIGHT"
                                    : (hid == HeroId::Arcanist ? "-12% COOLDOWN" : "+2 ARMOR");
-            draw_centered_shadowed_text(renderer, cx + 42.0F, 156.0F, perk, kGreen, 1);
+            wope::ui::draw_centered_shadowed_text(renderer, cx + 42.0F, 156.0F, perk, kGreen,
+                                                  kShadow, 1);
         }
 
         const bool blink = (static_cast<wope::i32>(ui_clock_sec * 3.0F) & 1) == 0;
-        draw_centered_shadowed_text(renderer, 160.0F, 178.0F,
-                                    "PRESS ENTER OR SPACE TO HUNT", blink ? kGold : kWhite, 1);
-        draw_centered_shadowed_text(renderer, 160.0F, 194.0F,
-                                    "WASD/ARROWS: MOVE  SPACE/SHIFT: DASH  1-3: UPGRADE", kMuted, 1);
-        draw_centered_shadowed_text(renderer, 160.0F, 205.0F,
-                                    "AUTO-FIRE WEAPONS  -  DEFEAT LORD MALAKOR AT 03:00", kCrimson,
-                                    1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 178.0F,
+                                              "PRESS ENTER OR SPACE TO HUNT",
+                                              blink ? kGold : kWhite, kShadow, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 194.0F,
+                                              "WASD/ARROWS: MOVE  SPACE/SHIFT: DASH  1-3: UPGRADE",
+                                              kMuted, kShadow, 1);
+        wope::ui::draw_centered_shadowed_text(
+            renderer, 160.0F, 205.0F, "AUTO-FIRE WEAPONS  -  DEFEAT LORD MALAKOR AT 03:00",
+            kCrimson, kShadow, 1);
         return;
     }
 
@@ -609,7 +554,7 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
 
         char hdr[48]{};
         std::snprintf(hdr, sizeof(hdr), "LEVEL %u - CHOOSE AN UPGRADE", p.level);
-        draw_centered_shadowed_text(renderer, 160.0F, 35.0F, hdr, kGold, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 35.0F, hdr, kGold, kShadow, 1);
 
         for (wope::u32 i = 0U; i < gs.choice_count; ++i) {
             const UpgradeChoice& ch = gs.choices[i];
@@ -636,9 +581,10 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
             char title_line[64]{};
             std::snprintf(title_line, sizeof(title_line), "[%u] %.*s", i + 1U,
                           static_cast<int>(ch.title.size()), ch.title.data());
-            draw_shadowed_text(renderer, {76.0F, cy + 8.0F}, title_line,
-                               ch.is_evolution ? kGold : (selected ? kWhite : Color{216U, 220U, 232U, 255U}),
-                               1);
+            wope::ui::draw_shadowed_text(
+                renderer, {76.0F, cy + 8.0F}, title_line,
+                ch.is_evolution ? kGold : (selected ? kWhite : Color{216U, 220U, 232U, 255U}),
+                kShadow, 1);
 
             // Badge (EVOLUTION / NEW / LV X).
             char badge[24]{};
@@ -656,43 +602,46 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
                 std::snprintf(badge, sizeof(badge), "LV %u", ch.target_level);
                 badge_col = kCyan;
             }
-            draw_shadowed_text(renderer, {228.0F, cy + 8.0F}, badge, badge_col, 1);
+            wope::ui::draw_shadowed_text(renderer, {228.0F, cy + 8.0F}, badge, badge_col, kShadow,
+                                         1);
 
             // Detail text + synergy hint for weapons/passives.
-            draw_shadowed_text(renderer, {76.0F, cy + 20.0F}, ch.detail, kMuted, 1);
+            wope::ui::draw_shadowed_text(renderer, {76.0F, cy + 20.0F}, ch.detail, kMuted, kShadow,
+                                         1);
             if (ch.is_weapon && !ch.is_evolution && ch.target_level <= kMaxWeaponLevel) {
                 const auto& syn = passive_meta(weapon_meta(ch.weapon).synergy_passive);
                 std::string syn_str = std::string("EVO PAIR: ") + std::string(syn.name);
-                draw_shadowed_text(renderer, {76.0F, cy + 30.0F}, syn_str,
-                                   Color{174U, 146U, 96U, 255U}, 1);
+                wope::ui::draw_shadowed_text(renderer, {76.0F, cy + 30.0F}, syn_str,
+                                             Color{174U, 146U, 96U, 255U}, kShadow, 1);
             } else if (ch.is_evolution) {
-                draw_shadowed_text(renderer, {76.0F, cy + 30.0F}, "SYNERGY AWAKENED - MAX POWER!",
-                                   kCrimson, 1);
+                wope::ui::draw_shadowed_text(renderer, {76.0F, cy + 30.0F},
+                                             "SYNERGY AWAKENED - MAX POWER!", kCrimson, kShadow, 1);
             }
         }
 
-        draw_centered_shadowed_text(renderer, 160.0F, 202.0F,
-                                    "UP/DOWN OR 1-3 TO PICK   ENTER/SPACE TO CONFIRM", kMuted, 1);
+        wope::ui::draw_centered_shadowed_text(
+            renderer, 160.0F, 202.0F, "UP/DOWN OR 1-3 TO PICK   ENTER/SPACE TO CONFIRM", kMuted,
+            kShadow, 1);
         return;
     }
 
     // 6. PAUSE OVERLAY
     if (gs.phase == GamePhase::Paused) {
         wope::ui::draw_panel(renderer, RectF{46.0F, 42.0F, 228.0F, 156.0F}, kPanelBg, kCyan);
-        draw_centered_shadowed_text(renderer, 160.0F, 52.0F, "PAUSED", kCyan, 2);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 52.0F, "PAUSED", kCyan, kShadow, 2);
 
         const auto stats = sim.compute_player_stats();
         char s1[64]{};
         std::snprintf(s1, sizeof(s1), "MIGHT: %d%%   HASTE: %d%%",
                       static_cast<int>(std::round(stats.might_mult * 100.0F)),
                       static_cast<int>(std::round((1.0F / stats.cooldown_mult) * 100.0F)));
-        draw_centered_shadowed_text(renderer, 160.0F, 76.0F, s1, kWhite, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 76.0F, s1, kWhite, kShadow, 1);
 
         char s2[64]{};
         std::snprintf(s2, sizeof(s2), "SPEED: %d   ARMOR: %d   BONUS PROJ: +%u",
                       static_cast<int>(std::round(stats.move_speed)),
                       static_cast<int>(std::round(stats.armor)), stats.bonus_amount);
-        draw_centered_shadowed_text(renderer, 160.0F, 88.0F, s2, kMuted, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 88.0F, s2, kMuted, kShadow, 1);
 
         // Owned weapons list
         wope::f32 wy = 104.0F;
@@ -710,12 +659,14 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
                           (evo ? wm.evolved_name : wm.name).data(),
                           evo ? "[EVO]" : ("LV" + std::to_string(lv)).c_str(),
                           static_cast<unsigned long long>(gs.weapon_damage[i]));
-            draw_shadowed_text(renderer, {62.0F, wy}, line, evo ? kGold : kWhite, 1);
+            wope::ui::draw_shadowed_text(renderer, {62.0F, wy}, line, evo ? kGold : kWhite, kShadow,
+                                         1);
             wy += 10.0F;
         }
 
-        draw_centered_shadowed_text(renderer, 160.0F, 174.0F,
-                                    "P / ESC: RESUME   R: RESTART   Q: TITLE", kGold, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 174.0F,
+                                              "P / ESC: RESUME   R: RESTART   Q: TITLE", kGold,
+                                              kShadow, 1);
         return;
     }
 
@@ -727,19 +678,21 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
         renderer.draw_rect_outline(RectF{28.0F, 26.0F, 264.0F, 190.0F},
                                    won ? Color{148U, 112U, 34U, 255U} : kCrimsonDark);
 
-        draw_centered_shadowed_text(renderer, 160.0F, 34.0F, won ? "VICTORY!" : "YOU PERISHED",
-                                    accent, 2);
-        draw_centered_shadowed_text(
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 34.0F,
+                                              won ? "VICTORY!" : "YOU PERISHED", accent, kShadow,
+                                              2);
+        wope::ui::draw_centered_shadowed_text(
             renderer, 160.0F, 52.0F,
             won ? "LORD MALAKOR HAS FALLEN - DAWN BREAKS!" : "THE CRIMSON HORDE OVERWHELMED YOU",
-            won ? kWhite : kMuted, 1);
+            won ? kWhite : kMuted, kShadow, 1);
 
         char summary[80]{};
         std::snprintf(summary, sizeof(summary), "TIME: %s   LEVEL: %u   KILLS: %u",
                       format_time(gs.elapsed_sec).c_str(), p.level, gs.kill_count);
-        draw_centered_shadowed_text(renderer, 160.0F, 68.0F, summary, kCyan, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 68.0F, summary, kCyan, kShadow, 1);
 
-        draw_shadowed_text(renderer, {42.0F, 84.0F}, "WEAPON DAMAGE REPORT:", kGold, 1);
+        wope::ui::draw_shadowed_text(renderer, {42.0F, 84.0F}, "WEAPON DAMAGE REPORT:", kGold,
+                                     kShadow, 1);
 
         wope::u64 max_dmg = 1ULL;
         for (wope::u64 d : gs.weapon_damage) {
@@ -757,7 +710,8 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
             const bool evo = lv >= kEvolvedWeaponLevel;
             draw_icon(renderer, textures.icons, i, 42.0F, row_y, 12.0F);
             const std::string_view wname = evo ? wm.evolved_name : wm.name;
-            draw_shadowed_text(renderer, {58.0F, row_y + 3.0F}, wname, evo ? kGold : kWhite, 1);
+            wope::ui::draw_shadowed_text(renderer, {58.0F, row_y + 3.0F}, wname,
+                                         evo ? kGold : kWhite, kShadow, 1);
 
             const wope::f32 ratio =
                 static_cast<wope::f32>(gs.weapon_damage[i]) / static_cast<wope::f32>(max_dmg);
@@ -766,13 +720,14 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
             char dbuf[24]{};
             std::snprintf(dbuf, sizeof(dbuf), "%llu",
                           static_cast<unsigned long long>(gs.weapon_damage[i]));
-            draw_shadowed_text(renderer, {238.0F, row_y + 3.0F}, dbuf, kWhite, 1);
+            wope::ui::draw_shadowed_text(renderer, {238.0F, row_y + 3.0F}, dbuf, kWhite, kShadow,
+                                         1);
             row_y += 15.0F;
         }
 
-        draw_centered_shadowed_text(renderer, 160.0F, 196.0F,
-                                    "ENTER / R: PLAY AGAIN     ESC: HERO SELECT",
-                                    won ? kGold : kWhite, 1);
+        wope::ui::draw_centered_shadowed_text(renderer, 160.0F, 196.0F,
+                                              "ENTER / R: PLAY AGAIN     ESC: HERO SELECT",
+                                              won ? kGold : kWhite, kShadow, 1);
     }
 }
 

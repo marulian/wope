@@ -42,34 +42,7 @@ constexpr Color kBoneShade{166U, 156U, 136U, 255U};
 
 void add_outline_region(PixelBuffer& buf, wope::i32 x0, wope::i32 y0, wope::i32 w, wope::i32 h,
                         Color outline_col = kOutline) {
-    // Copy current alpha mask of region so outlines only wrap existing opaque pixels.
-    std::vector<wope::u8> mask(static_cast<wope::usize>(w) * static_cast<wope::usize>(h), 0U);
-    for (wope::i32 y = 0; y < h; ++y) {
-        for (wope::i32 x = 0; x < w; ++x) {
-            if (buf.get_pixel(x0 + x, y0 + y).a > 0U) {
-                mask[static_cast<wope::usize>(y) * static_cast<wope::usize>(w) +
-                     static_cast<wope::usize>(x)] = 1U;
-            }
-        }
-    }
-    const auto is_solid = [&](wope::i32 x, wope::i32 y) -> bool {
-        if (x < 0 || y < 0 || x >= w || y >= h) {
-            return false;
-        }
-        return mask[static_cast<wope::usize>(y) * static_cast<wope::usize>(w) +
-                    static_cast<wope::usize>(x)] != 0U;
-    };
-    for (wope::i32 y = 0; y < h; ++y) {
-        for (wope::i32 x = 0; x < w; ++x) {
-            if (is_solid(x, y)) {
-                continue;
-            }
-            if (is_solid(x - 1, y) || is_solid(x + 1, y) || is_solid(x, y - 1) ||
-                is_solid(x, y + 1)) {
-                buf.set_pixel(x0 + x, y0 + y, outline_col);
-            }
-        }
-    }
+    buf.outline_region(x0, y0, w, h, outline_col, false);
 }
 
 void draw_cobble_base(PixelBuffer& buf, wope::i32 ox, Color base, Color mortar, Color highlight,

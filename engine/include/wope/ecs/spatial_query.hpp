@@ -5,7 +5,10 @@
  * @brief 2D tilemap flag overlap checks, Amanatides & Woo DDA raycasts, LOS, and vision cone queries.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <entt/fwd.hpp>
+#include <vector>
 
 #include "wope/core/types.hpp"
 #include "wope/ecs/components/physics2d.hpp"
@@ -30,6 +33,79 @@ struct RaycastHit2D {
                                        u8 flag_mask = tile_flag::kSolid);
 
 [[nodiscard]] u8 sample_tile_flags_at_point(const entt::registry& registry, Vec2 world_point);
+
+/// Resolves a circular actor against tiles matching `flag_mask` in `map`, sliding smoothly around corners.
+[[nodiscard]] Vec2 resolve_circle_tilemap(const components::TilemapComponent& map,
+                                          Vec2 center,
+                                          f32 radius,
+                                          u8 flag_mask = tile_flag::kSolid,
+                                          bool clamp_to_map = true,
+                                          Vec2 map_origin = Vec2{0.0F, 0.0F}) noexcept;
+
+/// Lightweight fixed-cell 2D uniform spatial hash grid for fast neighborhood & crowd queries.
+/// Reuses internal cell storage across frames via clear() to avoid per-tick heap churn.
+class UniformGrid2D {
+public:
+    UniformGrid2D() = default;
+    UniformGrid2D(f32 world_width, f32 world_height, f32 cell_size);
+
+    void configure(f32 world_width, f32 world_height, f32 cell_size);
+    void clear() noexcept;
+    void insert(u32 item_id, Vec2 pos);
+
+    [[nodiscard]] u32 cols() const noexcept { return cols_; }
+    [[nodiscard]] u32 rows() const noexcept { return rows_; }
+    [[nodiscard]] f32 cell_size() const noexcept { return cell_size_; }
+    [[nodiscard]] bool empty() const noexcept { return cols_ == 0U || rows_ == 0U; }
+
+    template <typename Fn>
+    void query_aabb(Vec2 min_pt, Vec2 max_pt, Fn&& fn) const {
+        if (empty() || !std::isfinite(min_pt.x) || !std::isfinite(min_pt.y) ||
+            !std::isfinite(max_pt.x) || !std::isfinite(max_pt.y)) {
+            return;
+        }
+        const f32 lo_x = std::min(min_pt.x, max_pt.x);
+        const f32 hi_x = std::max(min_pt.x, max_pt.x);
+        const f32 lo_y = std::min(min_pt.y, max_pt.y);
+        const f32 hi_y = std::max(min_pt.y, max_pt.y);
+
+        const i32 min_cx = std::clamp(static_cast<i32>(std::floor(lo_x * inv_cell_size_)), 0,
+                                      static_cast<i32>(cols_) - 1);
+        const i32 max_cx = std::clamp(static_cast<i32>(std::floor(hi_x * inv_cell_size_)), 0,
+                                      static_cast<i32>(cols_) - 1);
+        const i32 min_cy = std::clamp(static_cast<i32>(std::floor(lo_y * inv_cell_size_)), 0,
+                                      static_cast<i32>(rows_) - 1);
+        const i32 max_cy = std::clamp(static_cast<i32>(std::floor(hi_y * inv_cell_size_)), 0,
+                                      static_cast<i32>(rows_) - 1);
+
+        for (i32 cy = min_cy; cy <= max_cy; ++cy) {
+            const usize row_off = static_cast<usize>(cy) * static_cast<usize>(cols_);
+            for (i32 cx = min_cx; cx <= max_cx; ++cx) {
+                const auto& bucket = cells_[row_off + static_cast<usize>(cx)];
+                for (u32 id : bucket) {
+                    fn(id);
+                }
+            }
+        }
+    }
+
+    template <typename Fn>
+    void query_radius(Vec2 center, f32 radius, Fn&& fn) const {
+        if (radius < 0.0F || !std::isfinite(radius)) {
+            return;
+        }
+        query_aabb(Vec2{center.x - radius, center.y - radius},
+                   Vec2{center.x + radius, center.y + radius}, std::forward<Fn>(fn));
+    }
+
+private:
+    u32 cols_{0U};
+    u32 rows_{0U};
+    f32 cell_size_{32.0F};
+    f32 inv_cell_size_{1.0F / 32.0F};
+    std::vector<std::vector<u32>> cells_{};
+    std::vector<usize> dirty_cells_{};
+};
 
 [[nodiscard]] RaycastHit2D raycast_tilemap(
     const components::TilemapComponent& map,

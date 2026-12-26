@@ -142,4 +142,41 @@ private:
     std::array<GamepadState, kMaxGamepads> gamepads_{};
 };
 
+/// Unified one-shot menu navigation snapshot across keyboard + gamepad slot.
+struct MenuNavState {
+    bool up{false};
+    bool down{false};
+    bool left{false};
+    bool right{false};
+    bool confirm{false};
+    bool cancel{false};
+    bool pause{false};
+};
+
+/// Samples standard menu navigation actions (WASD/Arrows/D-Pad, Enter/Space/Z/South, Esc/East, P/Esc/Start).
+[[nodiscard]] MenuNavState sample_menu_input(const Input& input, u32 gamepad_slot = 0U) noexcept;
+
+/// Guards modal menus (level-up drafts, pause, summary screens) against accidental same-frame confirms
+/// caused by gameplay actions pressed on the transition tick.
+class ModalInputLock {
+public:
+    void lock(f32 duration_sec = 0.25F) noexcept {
+        timer_ = duration_sec > 0.0F ? duration_sec : 0.0F;
+    }
+
+    void clear() noexcept { timer_ = 0.0F; }
+
+    void update(f32 dt) noexcept {
+        if (dt > 0.0F && timer_ > 0.0F) {
+            timer_ = timer_ > dt ? (timer_ - dt) : 0.0F;
+        }
+    }
+
+    [[nodiscard]] bool ready() const noexcept { return timer_ <= 0.0F; }
+    [[nodiscard]] f32 remaining() const noexcept { return timer_; }
+
+private:
+    f32 timer_{0.0F};
+};
+
 }  // namespace wope
