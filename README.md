@@ -27,6 +27,7 @@ WOPE/
 │   │   └── scene/              # Scene container owning an ECS World
 │   └── src/                    # Stub implementations (SDL3 stays private here)
 ├── apps/
+│   ├── crimson_survivor/       # wope_crimson_survivor Vampire Survivors-style roguelite
 │   ├── tank_u/                 # wope_tank_u retro tank co-op game
 │   ├── f1_racer/               # wope_f1_racer top-down 2D F1 car racer
 │   ├── metal_gear_gb/          # wope_metal_gear GBC stealth demo

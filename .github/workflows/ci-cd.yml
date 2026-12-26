@@ -135,7 +135,7 @@ jobs:
               cp "web/${asset}" "site/${asset}"
             fi
           done
-          for entry in sandbox:wope_sandbox tank_u:wope_tank_u metal_gear_gb:wope_metal_gear f1_racer:wope_f1_racer; do
+          for entry in sandbox:wope_sandbox tank_u:wope_tank_u metal_gear_gb:wope_metal_gear f1_racer:wope_f1_racer crimson_survivor:wope_crimson_survivor; do
             app="${entry%%:*}"
             bin="${entry##*:}"
             if [ -f "build/web-release/apps/${app}/${bin}.html" ]; then
@@ -259,7 +259,7 @@ jobs:
               cp "web/${asset}" "site-companion/${asset}"
             fi
           done
-          for entry in sandbox:wope_sandbox tank_u:wope_tank_u metal_gear_gb:wope_metal_gear f1_racer:wope_f1_racer; do
+          for entry in sandbox:wope_sandbox tank_u:wope_tank_u metal_gear_gb:wope_metal_gear f1_racer:wope_f1_racer crimson_survivor:wope_crimson_survivor; do
             app="${entry%%:*}"
             bin="${entry##*:}"
             if [ -f "build/web-release/apps/${app}/${bin}.html" ]; then
@@ -424,6 +424,7 @@ jobs:
             echo "### GitHub Pages Deployment (${PRIMARY_CHANNEL} @ \`${PRIMARY_SHA}\`)"
             echo "- **Stable (\`master\`):** ${BASE_URL}"
             echo "- **Dev preview (\`dev\`):** ${BASE_URL}dev/"
+            echo "  - Crimson Survivor: ${BASE_URL}dev/crimson_survivor/"
             echo "  - F1 Racer: ${BASE_URL}dev/f1_racer/"
             echo "  - Tank U: ${BASE_URL}dev/tank_u/"
             echo "  - Metal Gear GB: ${BASE_URL}dev/metal_gear_gb/"
