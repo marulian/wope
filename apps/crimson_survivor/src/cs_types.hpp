@@ -96,9 +96,15 @@ enum class EnemyKind : wope::u8 {
     Ghost = 3,
     Cultist = 4,
     Knight = 5,
-    MiniBoss = 6,
-    FinalBoss = 7,
-    Count = 8,
+    Werewolf = 6,
+    BloatFiend = 7,
+    Gargoyle = 8,
+    Necromancer = 9,
+    VampireSpawn = 10,
+    InfernalSkull = 11,
+    MiniBoss = 12,
+    FinalBoss = 13,
+    Count = 14,
 };
 
 enum class XpGemTier : wope::u8 {

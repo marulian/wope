@@ -100,6 +100,7 @@ struct EnemyComponent {
     wope::f32 knockback_resist{0.0F};
     wope::f32 ai_timer{0.0F};
     wope::f32 action_timer{0.0F};
+    wope::f32 ai_phase{0.0F};
     wope::Vec2 charge_dir{0.0F, 0.0F};
     wope::f32 hit_flash_timer{0.0F};
     wope::f32 orbital_hit_cd{0.0F};

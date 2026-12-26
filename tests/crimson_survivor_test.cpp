@@ -656,6 +656,206 @@ int test_review_regressions() {
     return 0;
 }
 
+int test_new_enemy_archetypes() {
+    using namespace crimson_survivor;
+
+    // 1. Verify all 12 standard enemy rows have visible opaque pixels on frame 0 and frame 1.
+    const auto enemy_rgba = build_enemy_sheet_rgba();
+    for (wope::u32 row = 0U; row < kStandardEnemyRows; ++row) {
+        for (wope::u32 frame = 0U; frame < 2U; ++frame) {
+            wope::u32 opaque = 0U;
+            for (wope::u32 y = 0U; y < kEnemySpriteSize; ++y) {
+                for (wope::u32 x = 0U; x < kEnemySpriteSize; ++x) {
+                    const wope::usize px =
+                        (static_cast<wope::usize>(row * kEnemySpriteSize + y) * kEnemySheetWidth +
+                         static_cast<wope::usize>(frame * kEnemySpriteSize + x)) *
+                        4U;
+                    if (enemy_rgba[px + 3U] == 255U) {
+                        ++opaque;
+                    }
+                }
+            }
+            if (opaque < 16U) {
+                std::fprintf(stderr, "Enemy sheet row %u frame %u has too few opaque pixels (%u)\n",
+                             row, frame, opaque);
+                return 100;
+            }
+        }
+    }
+
+    // Helper: create a clean test sim with no auto-firing player weapons and high HP.
+    auto make_clean_sim = [](wope::ecs::World& world, wope::EventBus& events, wope::u64 seed) {
+        CrimsonSimulation sim(world.registry(), events);
+        sim.initialize_world(seed);
+        sim.start_new_run(HeroId::Hunter, seed);
+        for (wope::u32 i = 0U; i < static_cast<wope::u32>(WeaponType::Count); ++i) {
+            sim.grant_weapon_level(static_cast<WeaponType>(i), 0U);
+        }
+        sim.player().max_hp = 5000.0F;
+        sim.player().hp = 5000.0F;
+        sim.state().spawn_timer = 999.0F;
+        sim.state().swarm_timer = 999.0F;
+        return sim;
+    };
+
+    // 2. Werewolf weaves and closes distance rapidly.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 501ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto wolf = sim.spawn_enemy(EnemyKind::Werewolf, {pc.x + 110.0F, pc.y});
+        for (int f = 0; f < 45; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        const auto& wtf = world.registry().get<wope::components::TransformComponent>(wolf);
+        const wope::f32 dist = std::hypot((wtf.position.x + 8.0F) - pc.x, (wtf.position.y + 8.0F) - pc.y);
+        if (dist >= 85.0F) {
+            std::fprintf(stderr, "Werewolf failed to close distance rapidly (dist=%.1f)\n",
+                         static_cast<double>(dist));
+            return 101;
+        }
+    }
+
+    // 3. BloatFiend detonates into 4 radial acid orbs + pulse ring on death.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 502ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        (void)sim.spawn_enemy(EnemyKind::BloatFiend, {pc.x + 50.0F, pc.y});
+        (void)sim.spawn_pickup(pc, PickupKind::HolyRosary);
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        wope::u32 orb_count = 0U;
+        for ([[maybe_unused]] auto orb : world.registry().view<EnemyProjectileComponent>()) {
+            ++orb_count;
+        }
+        if (orb_count < 4U) {
+            std::fprintf(stderr, "BloatFiend death did not emit 4-way acid nova (orbs=%u)\n",
+                         orb_count);
+            return 102;
+        }
+    }
+
+    // 4. Gargoyle passes walls and triggers periodic dive-swoops.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 503ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto garg = sim.spawn_enemy(EnemyKind::Gargoyle, {pc.x + 100.0F, pc.y});
+        auto& gec = world.registry().get<EnemyComponent>(garg);
+        if (!gec.passes_walls) {
+            std::fprintf(stderr, "Gargoyle should fly over walls\n");
+            return 103;
+        }
+        gec.ai_timer = 0.05F;
+        bool swooped = false;
+        for (int f = 0; f < 15; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+            if (world.registry().get<EnemyComponent>(garg).action_timer > 0.0F) {
+                swooped = true;
+                break;
+            }
+        }
+        if (!swooped) {
+            std::fprintf(stderr, "Gargoyle did not trigger dive-swoop\n");
+            return 103;
+        }
+    }
+
+    // 5. Necromancer summons a pair of Skeletons when its ritual timer fires.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 504ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto necro = sim.spawn_enemy(EnemyKind::Necromancer, {pc.x + 120.0F, pc.y});
+        world.registry().get<EnemyComponent>(necro).ai_timer = 0.05F;
+        for (int f = 0; f < 15; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        wope::u32 skel_count = 0U;
+        for (auto e : world.registry().view<EnemyComponent>()) {
+            if (world.registry().get<EnemyComponent>(e).kind == EnemyKind::Skeleton) {
+                ++skel_count;
+            }
+        }
+        if (skel_count < 2U) {
+            std::fprintf(stderr, "Necromancer failed to summon 2 Skeletons (got %u)\n", skel_count);
+            return 104;
+        }
+    }
+
+    // 6. VampireSpawn shadow-blinks to flank the player and fires an aimed blood bolt.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 505ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto vamp = sim.spawn_enemy(EnemyKind::VampireSpawn, {pc.x + 110.0F, pc.y});
+        world.registry().get<EnemyComponent>(vamp).ai_timer = 0.02F;
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        const auto& vtf = world.registry().get<wope::components::TransformComponent>(vamp);
+        const wope::f32 lateral_y = std::abs((vtf.position.y + 8.0F) - pc.y);
+        const wope::f32 bdist = std::hypot((vtf.position.x + 8.0F) - pc.x, (vtf.position.y + 8.0F) - pc.y);
+        wope::u32 orb_count = 0U;
+        for ([[maybe_unused]] auto orb : world.registry().view<EnemyProjectileComponent>()) {
+            ++orb_count;
+        }
+        if (lateral_y < 25.0F || bdist < 30.0F || orb_count == 0U) {
+            std::fprintf(stderr,
+                         "VampireSpawn blink/bolt failed (lat_y=%.1f, dist=%.1f, orbs=%u)\n",
+                         static_cast<double>(lateral_y), static_cast<double>(bdist), orb_count);
+            return 105;
+        }
+    }
+
+    // 7. InfernalSkull flies in a tangential spiral and spits an ember bolt.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 506ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto skull = sim.spawn_enemy(EnemyKind::InfernalSkull, {pc.x + 85.0F, pc.y});
+        auto& sec = world.registry().get<EnemyComponent>(skull);
+        if (!sec.passes_walls) {
+            std::fprintf(stderr, "InfernalSkull should fly over walls\n");
+            return 106;
+        }
+        sec.ai_timer = 0.05F;
+        for (int f = 0; f < 25; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        const auto& stf = world.registry().get<wope::components::TransformComponent>(skull);
+        const wope::f32 orbit_y = std::abs((stf.position.y + 8.0F) - pc.y);
+        wope::u32 orb_count = 0U;
+        for ([[maybe_unused]] auto orb : world.registry().view<EnemyProjectileComponent>()) {
+            ++orb_count;
+        }
+        if (orbit_y < 8.0F || orb_count == 0U) {
+            std::fprintf(stderr, "InfernalSkull spiral/ember failed (orbit_y=%.1f, orbs=%u)\n",
+                         static_cast<double>(orbit_y), orb_count);
+            return 106;
+        }
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -681,6 +881,9 @@ int main() {
         return r;
     }
     if (const int r = test_review_regressions(); r != 0) {
+        return r;
+    }
+    if (const int r = test_new_enemy_archetypes(); r != 0) {
         return r;
     }
     std::printf("wope_crimson_survivor_test: ALL CHECKS PASSED\n");
