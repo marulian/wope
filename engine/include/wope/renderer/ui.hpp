@@ -5,6 +5,7 @@
  * @brief Immediate-mode pixel UI primitives (panels, centered text, bars, net telemetry badges).
  */
 
+#include <cmath>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,12 +47,12 @@ struct BannerState {
 
     void show(std::string_view msg, f32 duration_sec, Color accent_color) {
         text = std::string(msg);
-        timer = duration_sec > 0.0F ? duration_sec : 0.0F;
+        timer = (std::isfinite(duration_sec) && duration_sec > 0.0F) ? duration_sec : 0.0F;
         color = accent_color;
     }
 
     void update(f32 dt) noexcept {
-        if (dt > 0.0F && timer > 0.0F) {
+        if (std::isfinite(dt) && dt > 0.0F && timer > 0.0F) {
             timer = timer > dt ? (timer - dt) : 0.0F;
         }
     }

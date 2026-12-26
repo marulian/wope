@@ -49,30 +49,38 @@ void draw_marked_progress_bar(Renderer& renderer, const RectF& rect, f32 ratio, 
                               Color bg, Color border, std::span<const f32> markers,
                               Color marker_color) {
     draw_progress_bar(renderer, rect, ratio, fill, bg, border);
+    if (!std::isfinite(rect.x) || !std::isfinite(rect.y) || !std::isfinite(rect.w) ||
+        !std::isfinite(rect.h)) {
+        return;
+    }
     const f32 inner_w = std::max(0.0F, rect.w - 2.0F);
     const f32 inner_h = std::max(0.0F, rect.h - 2.0F);
     if (inner_w <= 2.0F || inner_h <= 0.0F) {
         return;
     }
+    const f32 min_mx = rect.x + 1.0F;
+    const f32 max_mx = rect.x + rect.w - 2.0F;
     for (f32 m : markers) {
         if (!std::isfinite(m) || m <= 0.0F || m >= 1.0F) {
             continue;
         }
-        const f32 mx = std::round(rect.x + 1.0F + inner_w * m);
+        const f32 mx = std::clamp(std::round(min_mx + inner_w * m), min_mx, max_mx);
         renderer.draw_rect_filled({mx, rect.y + 1.0F, 1.0F, inner_h}, marker_color);
     }
 }
 
 void draw_banner(Renderer& renderer, const BannerState& banner, f32 center_x, f32 y,
                  f32 max_width, Color bg_color, Color shadow_color) {
-    if (!banner.active() || max_width <= 4.0F) {
+    if (!banner.active() || !std::isfinite(center_x) || !std::isfinite(y) ||
+        !std::isfinite(max_width) || max_width <= 4.0F) {
         return;
     }
     const Vec2 text_sz = measure_pixel_text(banner.text, 1);
     const f32 pw = std::min(max_width, text_sz.x + 18.0F);
     const f32 px = std::round(center_x - pw * 0.5F);
-    draw_panel(renderer, RectF{px, y, pw, 15.0F}, bg_color, banner.color);
-    draw_centered_shadowed_text(renderer, center_x, y + 5.0F, banner.text, banner.color,
+    const f32 py = std::round(y);
+    draw_panel(renderer, RectF{px, py, pw, 15.0F}, bg_color, banner.color);
+    draw_centered_shadowed_text(renderer, center_x, py + 5.0F, banner.text, banner.color,
                                 shadow_color, 1);
 }
 

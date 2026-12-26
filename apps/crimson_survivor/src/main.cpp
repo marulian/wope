@@ -211,6 +211,7 @@ protected:
                 }
                 if (nav.confirm) {
                     queued_dash_ = false;
+                    modal_lock_.clear();
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
                     last_phase_ = sim_.state().phase;
                     play_ui_tick(1.35F);
@@ -226,6 +227,7 @@ protected:
                     play_ui_tick(0.85F);
                 } else if (inp.is_key_pressed(wope::KeyCode::R)) {
                     queued_dash_ = false;
+                    modal_lock_.clear();
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
                     last_phase_ = sim_.state().phase;
                 } else if (inp.is_key_pressed(wope::KeyCode::Space) ||
@@ -272,10 +274,12 @@ protected:
                     play_ui_tick(1.15F);
                 } else if (inp.is_key_pressed(wope::KeyCode::R)) {
                     queued_dash_ = false;
+                    modal_lock_.clear();
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
                     last_phase_ = sim_.state().phase;
                 } else if (inp.is_key_pressed(wope::KeyCode::Q)) {
                     queued_dash_ = false;
+                    modal_lock_.clear();
                     sim_.set_phase(crimson_survivor::GamePhase::Title);
                     last_phase_ = sim_.state().phase;
                 }
@@ -289,10 +293,12 @@ protected:
                 }
                 if (nav.confirm || inp.is_key_pressed(wope::KeyCode::R)) {
                     queued_dash_ = false;
+                    modal_lock_.clear();
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
                     last_phase_ = sim_.state().phase;
                 } else if (nav.cancel || inp.is_key_pressed(wope::KeyCode::Q)) {
                     queued_dash_ = false;
+                    modal_lock_.clear();
                     sim_.set_phase(crimson_survivor::GamePhase::Title);
                     last_phase_ = sim_.state().phase;
                 }

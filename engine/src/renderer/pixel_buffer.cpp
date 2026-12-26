@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace wope {
@@ -168,7 +169,7 @@ void PixelBuffer::outline_region(i32 x, i32 y, i32 w, i32 h, Color color, bool e
     for (i32 py = 0; py < ch; ++py) {
         const usize row_off = static_cast<usize>(py) * static_cast<usize>(cw);
         for (i32 px = 0; px < cw; ++px) {
-            if (get_pixel(ox + px, oy + py).a > 0U) {
+            if (get_pixel(ox + px, oy + py).a >= 128U) {
                 mask[row_off + static_cast<usize>(px)] = 1U;
             }
         }
@@ -203,7 +204,9 @@ void PixelBuffer::outline(Color color, bool eight_way) {
     if (empty()) {
         return;
     }
-    outline_region(0, 0, static_cast<i32>(width_), static_cast<i32>(height_), color, eight_way);
+    const u32 max_i32 = static_cast<u32>(std::numeric_limits<i32>::max());
+    outline_region(0, 0, static_cast<i32>(std::min(width_, max_i32)),
+                   static_cast<i32>(std::min(height_, max_i32)), color, eight_way);
 }
 
 void PixelBuffer::sanitize_in_place(TextureAlphaMode mode) noexcept {

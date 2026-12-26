@@ -91,6 +91,19 @@ public:
     [[nodiscard]] usize capacity() const noexcept { return capacity_; }
     [[nodiscard]] bool empty() const noexcept { return count_ == 0U; }
 
+    [[nodiscard]] const FloatingText& at_oldest(usize index) const noexcept;
+
+    template <typename Fn>
+    void for_each(Fn&& fn) const {
+        if (count_ == 0U || items_.empty()) {
+            return;
+        }
+        const usize cap = items_.size();
+        for (usize i = 0U; i < count_; ++i) {
+            fn(items_[(head_ + i) % cap]);
+        }
+    }
+
 private:
     usize capacity_{0U};
     usize head_{0U};
