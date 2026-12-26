@@ -48,6 +48,7 @@ inline constexpr wope::f32 kFinalBossTimeSec = 180.0F;
 // Gameplay caps & tuning.
 inline constexpr wope::u32 kMaxWeaponLevel = 5U;
 inline constexpr wope::u32 kEvolvedWeaponLevel = 6U;
+inline constexpr wope::u32 kBanquetUpgradeLevel = 99U;
 inline constexpr wope::u32 kMaxPassiveLevel = 3U;
 inline constexpr wope::u32 kMaxUpgradeChoices = 3U;
 inline constexpr wope::u32 kMaxActiveEnemies = 160U;

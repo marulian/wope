@@ -209,12 +209,30 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         }
     }
 
-    // 2. Compact under-feet player HP & Dash meter (classic Vampire Survivors readability!).
+    // 1b. Torch hit-flash indicators.
+    auto tview = registry.view<const TorchComponent, const wope::components::TransformComponent>();
+    for (auto t : tview) {
+        const auto& tc = tview.get<const TorchComponent>(t);
+        if (tc.hit_flash_timer <= 0.0F) {
+            continue;
+        }
+        const auto& tf = tview.get<const wope::components::TransformComponent>(t);
+        const Vec2 sp = wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y},
+                                                              origin);
+        if (wope::components::is_visible_on_canvas(sp, {16.0F, 16.0F}, canvas_sz, 8.0F)) {
+            renderer_.draw_rect_outline(RectF{sp.x + 3.0F, sp.y + 3.0F, 10.0F, 11.0F}, kWhite);
+        }
+    }
+
+    // 2. Compact under-feet player HP & Dash meter + hurt flash.
     if (sim_.player_entity() != entt::null && registry.valid(sim_.player_entity())) {
         const auto& p = sim_.player();
         const auto& ptf = registry.get<wope::components::TransformComponent>(sim_.player_entity());
         const Vec2 sp = wope::components::snap_to_canvas_grid({ptf.position.x, ptf.position.y},
                                                               origin);
+        if (p.hit_flash_timer > 0.0F) {
+            renderer_.draw_rect_outline(RectF{sp.x + 1.0F, sp.y + 1.0F, 14.0F, 14.0F}, kCrimson);
+        }
         const wope::f32 hp_ratio = std::clamp(p.hp / std::max(1.0F, p.max_hp), 0.0F, 1.0F);
         renderer_.draw_rect_filled(RectF{sp.x, sp.y + 17.0F, 16.0F, 3.0F}, kShadow);
         renderer_.draw_rect_filled(RectF{sp.x + 1.0F, sp.y + 18.0F, 14.0F * hp_ratio, 1.0F},
@@ -410,16 +428,16 @@ void render_hud_bar(wope::Renderer& renderer, const CrimsonSimulation& sim,
         wx += 14.0F;
     }
 
-    // Small passive pips next to weapons.
+    // Compact passive pips next to weapons (8x8 @ 9px pitch fits up to 6 passives cleanly).
     wx += 2.0F;
     for (wope::u32 i = 0U; i < static_cast<wope::u32>(PassiveType::Count); ++i) {
         const wope::u8 lv = inv.passive_levels[i];
-        if (lv == 0U || wx > 118.0F) {
+        if (lv == 0U || wx > 136.0F) {
             continue;
         }
-        draw_icon(renderer, textures.icons, static_cast<wope::u32>(WeaponType::Count) + i, wx, 9.0F,
-                  10.0F);
-        wx += 11.0F;
+        draw_icon(renderer, textures.icons, static_cast<wope::u32>(WeaponType::Count) + i, wx, 11.0F,
+                  8.0F);
+        wx += 9.0F;
     }
 
     // Center: Survival Timer & Wave / Boss tag.
@@ -628,7 +646,7 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
             if (ch.is_evolution) {
                 std::snprintf(badge, sizeof(badge), "EVOLUTION!");
                 badge_col = kGold;
-            } else if (ch.target_level == 99U) {
+            } else if (ch.target_level == kBanquetUpgradeLevel) {
                 std::snprintf(badge, sizeof(badge), "BONUS");
                 badge_col = kGreen;
             } else if (ch.is_new) {

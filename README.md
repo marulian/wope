@@ -114,8 +114,8 @@ Install the tracked Git `pre-commit` hook (`scripts/git-hooks/pre-commit`) once 
 [ci-cd.yml](.github/workflows/ci-cd.yml) runs on pushes and PRs to `dev` and `master`:
 
 1. **Native builds & tests** on Linux (`ubuntu-latest`) and Windows (`windows-latest`), plus public header encapsulation checks.
-2. **WebAssembly build & headless Chromium smoke test** (`scripts/verify-web.mjs`) compiling `wope_sandbox`, `wope_tank_u`, `wope_metal_gear`, and `wope_f1_racer` with Emscripten.
-3. **GitHub Pages deployment & remote verification** (on pushes to `master` or manual dispatch): publishes `web/index.html`, `./sandbox/`, `./tank_u/`, `./metal_gear_gb/`, and `./f1_racer/` to GitHub Pages and runs Playwright against the live URL.
+2. **WebAssembly build & headless Chromium smoke test** (`scripts/verify-web.mjs`) compiling `wope_sandbox`, `wope_tank_u`, `wope_metal_gear`, `wope_f1_racer`, and `wope_crimson_survivor` with Emscripten.
+3. **GitHub Pages deployment & remote verification** (on pushes to `master` or manual dispatch): publishes `web/index.html`, `./sandbox/`, `./tank_u/`, `./metal_gear_gb/`, `./f1_racer/`, and `./crimson_survivor/` to GitHub Pages and runs Playwright against the live URL.
 
 In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (note: GitHub Pages on GitHub Free requires the repository to be public).
 

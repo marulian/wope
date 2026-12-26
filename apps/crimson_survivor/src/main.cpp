@@ -168,6 +168,24 @@ protected:
 
         auto& gs = sim_.state();
 
+        // Detect phase transitions (including transitions triggered during on_fixed_update)
+        // and apply a brief input debounce so holding/pressing Dash never auto-confirms a modal.
+        if (gs.phase != last_phase_) {
+            if (gs.phase == crimson_survivor::GamePhase::LevelUp ||
+                gs.phase == crimson_survivor::GamePhase::Victory ||
+                gs.phase == crimson_survivor::GamePhase::GameOver) {
+                modal_input_lock_timer_ = 0.25F;
+            }
+            if (gs.phase != crimson_survivor::GamePhase::Playing) {
+                queued_dash_ = false;
+            }
+            last_phase_ = gs.phase;
+        }
+        if (modal_input_lock_timer_ > 0.0F) {
+            modal_input_lock_timer_ = std::max(0.0F, modal_input_lock_timer_ - dt);
+        }
+        const bool modal_ready = (modal_input_lock_timer_ <= 0.0F);
+
         const bool press_confirm =
             inp.is_key_pressed(wope::KeyCode::Enter) || inp.is_key_pressed(wope::KeyCode::Space) ||
             inp.is_key_pressed(wope::KeyCode::Z) ||
@@ -212,7 +230,9 @@ protected:
                     play_ui_tick();
                 }
                 if (press_confirm) {
+                    queued_dash_ = false;
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
+                    last_phase_ = sim_.state().phase;
                     play_ui_tick(1.35F);
                 }
                 break;
@@ -220,23 +240,26 @@ protected:
 
             case crimson_survivor::GamePhase::Playing: {
                 if (press_pause) {
+                    queued_dash_ = false;
                     sim_.toggle_pause();
+                    last_phase_ = sim_.state().phase;
                     play_ui_tick(0.85F);
                 } else if (inp.is_key_pressed(wope::KeyCode::R)) {
+                    queued_dash_ = false;
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
-                }
-                if (inp.is_key_pressed(wope::KeyCode::Space) ||
-                    inp.is_key_pressed(wope::KeyCode::LeftShift) ||
-                    inp.is_key_pressed(wope::KeyCode::RightShift) ||
-                    inp.is_key_pressed(wope::KeyCode::Z) ||
-                    inp.is_gamepad_pressed(0U, wope::GamepadButton::South)) {
+                    last_phase_ = sim_.state().phase;
+                } else if (inp.is_key_pressed(wope::KeyCode::Space) ||
+                           inp.is_key_pressed(wope::KeyCode::LeftShift) ||
+                           inp.is_key_pressed(wope::KeyCode::RightShift) ||
+                           inp.is_key_pressed(wope::KeyCode::Z) ||
+                           inp.is_gamepad_pressed(0U, wope::GamepadButton::South)) {
                     queued_dash_ = true;
                 }
                 break;
             }
 
             case crimson_survivor::GamePhase::LevelUp: {
-                if (gs.choice_count > 0U) {
+                if (gs.choice_count > 0U && modal_ready) {
                     if (press_up || press_left) {
                         gs.selected_choice =
                             (gs.selected_choice + gs.choice_count - 1U) % gs.choice_count;
@@ -247,12 +270,16 @@ protected:
                     }
                     if (inp.is_key_pressed(wope::KeyCode::Num1) && gs.choice_count >= 1U) {
                         (void)sim_.select_upgrade(0U);
+                        last_phase_ = sim_.state().phase;
                     } else if (inp.is_key_pressed(wope::KeyCode::Num2) && gs.choice_count >= 2U) {
                         (void)sim_.select_upgrade(1U);
+                        last_phase_ = sim_.state().phase;
                     } else if (inp.is_key_pressed(wope::KeyCode::Num3) && gs.choice_count >= 3U) {
                         (void)sim_.select_upgrade(2U);
+                        last_phase_ = sim_.state().phase;
                     } else if (press_confirm) {
                         (void)sim_.select_upgrade(gs.selected_choice);
+                        last_phase_ = sim_.state().phase;
                     }
                 }
                 break;
@@ -261,22 +288,34 @@ protected:
             case crimson_survivor::GamePhase::Paused: {
                 if (press_pause) {
                     sim_.toggle_pause();
+                    last_phase_ = sim_.state().phase;
                     play_ui_tick(1.15F);
                 } else if (inp.is_key_pressed(wope::KeyCode::R)) {
+                    queued_dash_ = false;
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
+                    last_phase_ = sim_.state().phase;
                 } else if (inp.is_key_pressed(wope::KeyCode::Q)) {
+                    queued_dash_ = false;
                     sim_.set_phase(crimson_survivor::GamePhase::Title);
+                    last_phase_ = sim_.state().phase;
                 }
                 break;
             }
 
             case crimson_survivor::GamePhase::Victory:
             case crimson_survivor::GamePhase::GameOver: {
+                if (!modal_ready) {
+                    break;
+                }
                 if (press_confirm || inp.is_key_pressed(wope::KeyCode::R)) {
+                    queued_dash_ = false;
                     sim_.start_new_run(gs.selected_hero, wope::make_runtime_seed(0xC81509ULL));
+                    last_phase_ = sim_.state().phase;
                 } else if (inp.is_key_pressed(wope::KeyCode::Escape) ||
                            inp.is_key_pressed(wope::KeyCode::Q)) {
+                    queued_dash_ = false;
                     sim_.set_phase(crimson_survivor::GamePhase::Title);
+                    last_phase_ = sim_.state().phase;
                 }
                 break;
             }
@@ -541,6 +580,8 @@ private:
     entt::entity camera_entity_{entt::null};
     crimson_survivor::WorldFxRenderSystem* fx_render_sys_{nullptr};
     wope::f32 ui_clock_sec_{0.0F};
+    wope::f32 modal_input_lock_timer_{0.0F};
+    crimson_survivor::GamePhase last_phase_{crimson_survivor::GamePhase::Title};
     bool debug_overlay_{false};
     bool queued_dash_{false};
 };

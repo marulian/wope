@@ -103,7 +103,6 @@ struct EnemyComponent {
     wope::f32 action_timer{0.0F};
     wope::Vec2 charge_dir{0.0F, 0.0F};
     wope::f32 hit_flash_timer{0.0F};
-    wope::f32 garlic_hit_cd{0.0F};
     wope::f32 orbital_hit_cd{0.0F};
     wope::Vec2 knockback_vel{0.0F, 0.0F};
     XpGemTier drop_tier{XpGemTier::Blue};
@@ -120,7 +119,6 @@ struct BossComponent {
     wope::f32 spiral_angle{0.0F};
     wope::Vec2 dash_target{0.0F, 0.0F};
     wope::Vec2 dash_vel{0.0F, 0.0F};
-    wope::u32 nova_bursts_left{0U};
 };
 
 struct ProjectileComponent {

@@ -536,6 +536,126 @@ int test_all_six_evolutions_and_pickups_and_ai() {
     return 0;
 }
 
+int test_review_regressions() {
+    using namespace crimson_survivor;
+
+    // 1. Mid-tick GameOver must immediately halt later sub-steps (e.g. pickup collection).
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        CrimsonSimulation sim(world.registry(), events);
+        sim.initialize_world(31415ULL);
+        sim.start_new_run(HeroId::Hunter, 31415ULL);
+        for (wope::u32 i = 0U; i < static_cast<wope::u32>(WeaponType::Count); ++i) {
+            sim.grant_weapon_level(static_cast<WeaponType>(i), 0U);
+        }
+
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        sim.player().hp = 5.0F;
+        (void)sim.spawn_enemy(EnemyKind::Knight, pc);
+        const auto chicken = sim.spawn_pickup(pc, PickupKind::RoastChicken);
+
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        if (sim.state().phase != GamePhase::GameOver || sim.player().hp > 0.0F ||
+            !world.registry().valid(chicken)) {
+            std::fprintf(stderr,
+                         "Mid-tick GameOver failed to stop pickup collection on death frame\n");
+            return 95;
+        }
+    }
+
+    // 2. Spawning & enemy-enemy separation near a solid StonePillar must not embed enemies in walls.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        CrimsonSimulation sim(world.registry(), events);
+        sim.initialize_world(27182ULL);
+        sim.start_new_run(HeroId::Hunter, 27182ULL);
+        for (wope::u32 i = 0U; i < static_cast<wope::u32>(WeaponType::Count); ++i) {
+            sim.grant_weapon_level(static_cast<WeaponType>(i), 0U);
+        }
+
+        const auto& tm =
+            world.registry().get<wope::components::TilemapComponent>(sim.tilemap_entity());
+        // Pillar tile at (cx + 11, cy + 11) = (51, 51)
+        const wope::i32 pillar_tx = static_cast<wope::i32>(kArenaTilesW / 2U) + 11;
+        const wope::i32 pillar_ty = static_cast<wope::i32>(kArenaTilesH / 2U) + 11;
+        const wope::Vec2 pillar_center{
+            (static_cast<wope::f32>(pillar_tx) + 0.5F) * static_cast<wope::f32>(kTileSize),
+            (static_cast<wope::f32>(pillar_ty) + 0.5F) * static_cast<wope::f32>(kTileSize),
+        };
+
+        std::vector<entt::entity> skels{};
+        for (int i = 0; i < 8; ++i) {
+            skels.push_back(sim.spawn_enemy(
+                EnemyKind::Skeleton,
+                {pillar_center.x + static_cast<wope::f32>(i - 4), pillar_center.y}));
+        }
+        for (int f = 0; f < 10; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        for (auto e : skels) {
+            if (!world.registry().valid(e)) {
+                continue;
+            }
+            const auto& tf = world.registry().get<wope::components::TransformComponent>(e);
+            const wope::i32 tx =
+                static_cast<wope::i32>((tf.position.x + 8.0F) / static_cast<wope::f32>(kTileSize));
+            const wope::i32 ty =
+                static_cast<wope::i32>((tf.position.y + 8.0F) / static_cast<wope::f32>(kTileSize));
+            if (tm.is_tile_solid(tx, ty)) {
+                std::fprintf(stderr, "Enemy embedded inside solid tile (%d,%d) after separation\n",
+                             tx, ty);
+                return 96;
+            }
+        }
+    }
+
+    // 3. merge_excess_gems() must preserve the closest gem to the player while consolidating far ones.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        CrimsonSimulation sim(world.registry(), events);
+        sim.initialize_world(16180ULL);
+        sim.start_new_run(HeroId::Hunter, 16180ULL);
+        for (wope::u32 i = 0U; i < static_cast<wope::u32>(WeaponType::Count); ++i) {
+            sim.grant_weapon_level(static_cast<WeaponType>(i), 0U);
+        }
+
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+
+        // Close unmagnetized gem (outside 36px pickup radius, e.g. 52px away).
+        const auto near_gem = sim.spawn_xp_gem({pc.x + 52.0F, pc.y}, XpGemTier::Blue);
+
+        // Fill ground past kMaxGroundGems with far-away gems (380px away).
+        for (wope::u32 i = 0U; i < kMaxGroundGems + 4U; ++i) {
+            (void)sim.spawn_xp_gem({pc.x + 380.0F, pc.y + static_cast<wope::f32>(i % 20U)},
+                                   XpGemTier::Blue);
+        }
+
+        // Trigger kill_enemy() -> merge_excess_gems() via Holy Rosary on a nearby Bat.
+        (void)sim.spawn_enemy(EnemyKind::Bat, {pc.x + 40.0F, pc.y});
+        (void)sim.spawn_pickup(pc, PickupKind::HolyRosary);
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+
+        if (!world.registry().valid(near_gem)) {
+            std::fprintf(stderr, "merge_excess_gems() erroneously destroyed closest gem to player\n");
+            return 97;
+        }
+        if (sim.active_gem_count() > kMaxGroundGems) {
+            std::fprintf(stderr, "merge_excess_gems() did not reduce gem count (%u)\n",
+                         sim.active_gem_count());
+            return 98;
+        }
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -558,6 +678,9 @@ int main() {
         return r;
     }
     if (const int r = test_all_six_evolutions_and_pickups_and_ai(); r != 0) {
+        return r;
+    }
+    if (const int r = test_review_regressions(); r != 0) {
         return r;
     }
     std::printf("wope_crimson_survivor_test: ALL CHECKS PASSED\n");
