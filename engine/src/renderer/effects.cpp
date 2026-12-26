@@ -162,8 +162,12 @@ void FloatingTextBuffer::clear() noexcept {
 }
 
 void FloatingTextBuffer::emit(FloatingText item) {
-    if (capacity_ == 0U || item.text.empty() || item.life <= 0.0F) {
+    if (capacity_ == 0U || item.text.empty() || !std::isfinite(item.life) || item.life <= 0.0F ||
+        !std::isfinite(item.pos.x) || !std::isfinite(item.pos.y)) {
         return;
+    }
+    if (!std::isfinite(item.vel.x) || !std::isfinite(item.vel.y)) {
+        item.vel = Vec2{0.0F, 0.0F};
     }
     if (items_.size() < capacity_) {
         items_.push_back(std::move(item));
@@ -175,7 +179,7 @@ void FloatingTextBuffer::emit(FloatingText item) {
 }
 
 void FloatingTextBuffer::update(f32 dt, f32 vertical_drag) {
-    if (count_ == 0U || dt <= 0.0F) {
+    if (count_ == 0U || !std::isfinite(dt) || dt <= 0.0F) {
         return;
     }
     if (head_ != 0U) {
@@ -183,14 +187,15 @@ void FloatingTextBuffer::update(f32 dt, f32 vertical_drag) {
                     items_.end());
         head_ = 0U;
     }
-    const f32 damp = vertical_drag > 0.0F ? std::exp(-vertical_drag * dt) : 1.0F;
+    const bool apply_drag = std::isfinite(vertical_drag) && vertical_drag > 0.0F;
+    const f32 damp = apply_drag ? std::exp(-vertical_drag * dt) : 1.0F;
     usize write = 0U;
     for (usize read = 0U; read < count_; ++read) {
         FloatingText item = std::move(items_[read]);
         item.life -= dt;
         if (item.life > 0.0F) {
             item.pos += item.vel * dt;
-            if (vertical_drag > 0.0F) {
+            if (apply_drag) {
                 item.vel.y *= damp;
             }
             items_[write++] = std::move(item);
@@ -202,10 +207,13 @@ void FloatingTextBuffer::update(f32 dt, f32 vertical_drag) {
 
 void FloatingTextBuffer::render(Renderer& renderer, const Vec2& world_origin,
                                 const Vec2& canvas_size, f32 pixels_per_unit) const {
-    if (count_ == 0U) {
+    if (count_ == 0U || canvas_size.x <= 0.0F || canvas_size.y <= 0.0F ||
+        !std::isfinite(world_origin.x) || !std::isfinite(world_origin.y) ||
+        !std::isfinite(canvas_size.x) || !std::isfinite(canvas_size.y)) {
         return;
     }
-    const f32 ppu = pixels_per_unit > 0.0F ? pixels_per_unit : 1.0F;
+    const f32 ppu =
+        (std::isfinite(pixels_per_unit) && pixels_per_unit > 0.0F) ? pixels_per_unit : 1.0F;
     const usize cap = items_.size();
     for (usize i = 0U; i < count_; ++i) {
         const FloatingText& item = items_[(head_ + i) % cap];
@@ -220,6 +228,11 @@ void FloatingTextBuffer::render(Renderer& renderer, const Vec2& world_origin,
                         item.shadow_color, scale);
         draw_pixel_text(renderer, draw_pos, item.text, item.color, scale);
     }
+}
+
+const FloatingText& FloatingTextBuffer::at_oldest(usize index) const noexcept {
+    WOPE_ASSERT(index < count_, "FloatingTextBuffer::at_oldest index out of range");
+    return items_[(head_ + index) % items_.size()];
 }
 
 void draw_radial_burst(Renderer& renderer, Vec2 center, f32 inner_r, f32 outer_r, u32 ray_count,
@@ -263,7 +276,8 @@ void draw_pulse_ring(Renderer& renderer, Vec2 center, f32 max_radius, f32 progre
         return;
     }
     const f32 t = std::clamp(progress, 0.0F, 1.0F);
-    const i32 r = std::max<i32>(2, static_cast<i32>(std::round(max_radius * (0.45F + 0.55F * t))));
+    const f32 clamped_r = std::min(max_radius * (0.45F + 0.55F * t), 16384.0F);
+    const i32 r = std::max<i32>(2, static_cast<i32>(std::round(clamped_r)));
     renderer.draw_circle_outline(center, r, outer_color);
     if (r > 4) {
         renderer.draw_circle_outline(center, r - 2, inner_color);
@@ -278,10 +292,14 @@ void draw_lightning_bolt(Renderer& renderer, Vec2 start, Vec2 end, Color outer_c
     }
     const Vec2 delta = end - start;
     const f32 len = length(delta);
-    const Vec2 perp = (len > 1.0e-4F) ? Vec2{-delta.y / len, delta.x / len} : Vec2{1.0F, 0.0F};
+    if (len <= 1.0e-4F || !std::isfinite(len)) {
+        return;
+    }
+    const Vec2 perp{-delta.y / len, delta.x / len};
+    const Vec2 core_off{std::round(perp.x), std::round(perp.y)};
     const f32 safe_amp = std::isfinite(jitter_amp) ? std::max(0.0F, jitter_amp) : 0.0F;
 
-    Vec2 prev = start;
+    Vec2 prev{std::round(start.x), std::round(start.y)};
     for (u32 seg = 1U; seg <= segments; ++seg) {
         const f32 t = static_cast<f32>(seg) / static_cast<f32>(segments);
         Vec2 cur = lerp(start, end, t);
@@ -295,7 +313,7 @@ void draw_lightning_bolt(Renderer& renderer, Vec2 start, Vec2 end, Color outer_c
         cur.x = std::round(cur.x);
         cur.y = std::round(cur.y);
         renderer.draw_line(prev, cur, outer_color);
-        renderer.draw_line(prev + perp, cur + perp, core_color);
+        renderer.draw_line(prev + core_off, cur + core_off, core_color);
         prev = cur;
     }
 }

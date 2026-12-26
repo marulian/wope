@@ -2585,5 +2585,154 @@ int main() {
         uninit_audio.play_sequence(seq, -1.0F);
     }
 
+    // 106. Review hardening regressions across UniformGrid2D, resolve_circle_tilemap, PixelBuffer,
+    //      FloatingTextBuffer, BannerState, ModalInputLock, AudioDevice, and UI/FX helpers.
+    {
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        const wope::f32 kInf = std::numeric_limits<wope::f32>::infinity();
+
+        // 106a. UniformGrid2D: world_origin, out-of-bounds query early-exit, extreme float safety.
+        wope::spatial::UniformGrid2D neg_grid(256.0F, 256.0F, 32.0F, {-128.0F, -128.0F});
+        if (neg_grid.empty() || neg_grid.origin().x != -128.0F || neg_grid.origin().y != -128.0F) {
+            return 106;
+        }
+        neg_grid.insert(7U, {-110.0F, -110.0F});
+        neg_grid.insert(8U, {1.0e12F, -1.0e12F});
+        wope::u32 oob_hits = 0U;
+        neg_grid.query_aabb({-300.0F, -300.0F}, {-200.0F, -200.0F},
+                            [&](wope::u32) { ++oob_hits; });
+        if (oob_hits != 0U) {
+            return 106;
+        }
+        bool found_neg = false;
+        neg_grid.query_radius({-112.0F, -112.0F}, 8.0F, [&](wope::u32 id) {
+            if (id == 7U) {
+                found_neg = true;
+            }
+        });
+        if (!found_neg) {
+            return 106;
+        }
+        // Extreme grid size must fail safely to empty rather than overflowing u32.
+        neg_grid.configure(1.0e12F, 1.0e12F, 1.0F);
+        if (!neg_grid.empty()) {
+            return 106;
+        }
+
+        // 106b. resolve_circle_tilemap: concave 2-tile L-corner & extreme unclamped coords.
+        wope::components::TilemapComponent corner_map{};
+        corner_map.width = 4U;
+        corner_map.height = 4U;
+        corner_map.tile_size = 16U;
+        corner_map.tiles.assign(16U, 0U);
+        corner_map.solid_tiles = {0U, wope::tile_flag::kSolid};
+        // Solid tiles at (2, 1) and (1, 2) forming an inner L-corner around tile (1, 1) [16..32)^2.
+        corner_map.tiles[1U * 4U + 2U] = 1U;
+        corner_map.tiles[2U * 4U + 1U] = 1U;
+        const wope::Vec2 resolved =
+            wope::spatial::resolve_circle_tilemap(corner_map, {30.0F, 30.0F}, 6.0F);
+        if (resolved.x > 26.01F || resolved.y > 26.01F) {
+            return 106;
+        }
+        const wope::Vec2 far_pos = wope::spatial::resolve_circle_tilemap(
+            corner_map, {1.0e12F, -1.0e12F}, 6.0F, wope::tile_flag::kSolid, false);
+        if (!std::isfinite(far_pos.x) || !std::isfinite(far_pos.y)) {
+            return 106;
+        }
+
+        // 106c. PixelBuffer::outline_region honors cutout alpha threshold (>= 128).
+        wope::PixelBuffer cutout_pb(5U, 5U);
+        cutout_pb.set_pixel(2, 2, {200U, 50U, 50U, 64U});  // below cutout threshold -> ignored
+        cutout_pb.outline({10U, 10U, 10U, 255U}, false);
+        if (cutout_pb.get_pixel(2, 1).a != 0U) {
+            return 106;
+        }
+        cutout_pb.set_pixel(2, 2, {200U, 50U, 50U, 128U});  // at cutout threshold -> outlined
+        cutout_pb.outline({10U, 10U, 10U, 255U}, false);
+        if (cutout_pb.get_pixel(2, 1).a != 255U) {
+            return 106;
+        }
+
+        // 106d. FloatingTextBuffer at_oldest/for_each ring order & NaN/Inf resilience.
+        wope::fx::FloatingTextBuffer ftb(3U);
+        ftb.emit({.pos = {kNaN, 0.0F}, .text = "BAD", .life = 1.0F});
+        ftb.emit({.pos = {0.0F, 0.0F}, .text = "BAD", .life = kNaN});
+        ftb.emit({.pos = {0.0F, 0.0F}, .text = "BAD", .life = kInf});
+        if (!ftb.empty()) {
+            return 106;
+        }
+        for (int i = 1; i <= 5; ++i) {
+            ftb.emit({.pos = {static_cast<wope::f32>(i), 0.0F},
+                      .vel = {kNaN, kInf},
+                      .text = std::to_string(i),
+                      .life = 1.0F});
+        }
+        if (ftb.size() != 3U || ftb.at_oldest(0U).text != "3" || ftb.at_oldest(2U).text != "5") {
+            return 106;
+        }
+        wope::usize seen = 0U;
+        ftb.for_each([&](const wope::fx::FloatingText& t) {
+            if (std::isfinite(t.vel.x) && std::isfinite(t.vel.y)) {
+                ++seen;
+            }
+        });
+        if (seen != 3U) {
+            return 106;
+        }
+        ftb.update(kNaN, kNaN);
+        ftb.update(0.1F, kNaN);
+        if (ftb.size() != 3U || !std::isfinite(ftb.at_oldest(0U).pos.x)) {
+            return 106;
+        }
+
+        // 106e. BannerState & ModalInputLock reject +Inf / NaN durations.
+        wope::ui::BannerState inf_banner{};
+        inf_banner.show("INF", kInf, {255U, 255U, 255U, 255U});
+        if (inf_banner.active()) {
+            return 106;
+        }
+        wope::ModalInputLock inf_lock{};
+        inf_lock.lock(kInf);
+        if (!inf_lock.ready()) {
+            return 106;
+        }
+        inf_lock.lock(0.5F);
+        inf_lock.update(kNaN);
+        if (inf_lock.ready()) {
+            return 106;
+        }
+
+        // 106f. AudioDevice::synthesize_tone_samples produces finite samples for NaN/Inf inputs.
+        std::array<wope::f32, 64> samples{};
+        wope::AudioDevice::synthesize_tone_samples(
+            wope::ToneParams{
+                .freq_start_hz = kNaN,
+                .freq_end_hz = kInf,
+                .duration_sec = 0.05F,
+                .volume = 0.5F,
+                .waveform = wope::SynthWaveform::Square,
+                .delay_sec = kNaN,
+            },
+            22050U, samples.data(), samples.size());
+        for (wope::f32 s : samples) {
+            if (!std::isfinite(s) || s < -1.0F || s > 1.0F) {
+                return 106;
+            }
+        }
+
+        // 106g. Extreme radius pulse ring & edge-clamped progress markers on dummy renderer.
+        wope::Renderer dummy_renderer{};
+        wope::fx::draw_pulse_ring(dummy_renderer, {100.0F, 100.0F}, 1.0e12F, 0.5F,
+                                  {255U, 0U, 0U, 255U});
+        const std::array<wope::f32, 2> edge_markers{0.0001F, 0.9999F};
+        wope::ui::draw_marked_progress_bar(dummy_renderer, {0.0F, 0.0F, 40.0F, 8.0F}, 0.5F,
+                                           {255U, 0U, 0U, 255U}, {0U, 0U, 0U, 255U},
+                                           {255U, 255U, 255U, 255U}, edge_markers,
+                                           {255U, 255U, 0U, 255U});
+        wope::ui::BannerState ok_banner{};
+        ok_banner.show("OK", 1.0F, {255U, 255U, 255U, 255U});
+        wope::ui::draw_banner(dummy_renderer, ok_banner, kNaN, 10.0F, 100.0F, {0U, 0U, 0U, 255U});
+    }
+
     return 0;
 }

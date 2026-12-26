@@ -6,6 +6,7 @@
  */
 
 #include <array>
+#include <cmath>
 
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
@@ -161,13 +162,13 @@ struct MenuNavState {
 class ModalInputLock {
 public:
     void lock(f32 duration_sec = 0.25F) noexcept {
-        timer_ = duration_sec > 0.0F ? duration_sec : 0.0F;
+        timer_ = (std::isfinite(duration_sec) && duration_sec > 0.0F) ? duration_sec : 0.0F;
     }
 
     void clear() noexcept { timer_ = 0.0F; }
 
     void update(f32 dt) noexcept {
-        if (dt > 0.0F && timer_ > 0.0F) {
+        if (std::isfinite(dt) && dt > 0.0F && timer_ > 0.0F) {
             timer_ = timer_ > dt ? (timer_ - dt) : 0.0F;
         }
     }

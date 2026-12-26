@@ -354,38 +354,75 @@ bool AudioDevice::is_muted() const noexcept {
     return impl_ != nullptr && impl_->muted;
 }
 
+namespace {
+
+[[nodiscard]] bool make_synth_voice(const ToneParams& raw, f32 pitch_scale, u32 sample_rate,
+                                    SynthVoice& out_voice) noexcept {
+    if (sample_rate == 0U || !std::isfinite(raw.duration_sec) || raw.duration_sec <= 0.0F) {
+        return false;
+    }
+    const f32 safe_pitch =
+        std::isfinite(pitch_scale) ? std::clamp(pitch_scale, 0.125F, 8.0F) : 1.0F;
+    ToneParams clean = raw;
+    clean.freq_start_hz =
+        std::isfinite(raw.freq_start_hz) ? std::clamp(raw.freq_start_hz * safe_pitch, 20.0F, 16000.0F)
+                                         : 440.0F;
+    clean.freq_end_hz =
+        std::isfinite(raw.freq_end_hz) ? std::clamp(raw.freq_end_hz * safe_pitch, 20.0F, 16000.0F)
+                                       : clean.freq_start_hz;
+    clean.duration_sec = std::clamp(raw.duration_sec, 0.001F, 30.0F);
+    clean.volume = std::isfinite(raw.volume) ? std::clamp(raw.volume, 0.0F, 1.0F) : 0.0F;
+    clean.delay_sec =
+        std::isfinite(raw.delay_sec) ? std::clamp(raw.delay_sec, 0.0F, 30.0F) : 0.0F;
+
+    out_voice = SynthVoice{
+        .active = true,
+        .params = clean,
+        .delay_samples =
+            static_cast<u32>(clean.delay_sec * static_cast<f32>(sample_rate)),
+        .elapsed_samples = 0U,
+        .total_samples = static_cast<u32>(
+            std::max(1.0F, clean.duration_sec * static_cast<f32>(sample_rate))),
+        .phase = 0.0F,
+        .lfsr = 0xACE1U,
+        .held_noise = 0.0F,
+    };
+    return true;
+}
+
+void enqueue_voice_locked(std::array<SynthVoice, kMaxVoices>& voices, const ToneParams& raw,
+                          f32 pitch_scale) noexcept {
+    SynthVoice candidate{};
+    if (!make_synth_voice(raw, pitch_scale, kSampleRate, candidate)) {
+        return;
+    }
+    SynthVoice* slot = &voices[0];
+    u32 min_remaining = slot->remaining_samples();
+    for (auto& voice : voices) {
+        if (!voice.active) {
+            slot = &voice;
+            break;
+        }
+        const u32 rem = voice.remaining_samples();
+        if (rem < min_remaining) {
+            min_remaining = rem;
+            slot = &voice;
+        }
+    }
+    *slot = candidate;
+}
+
+}  // namespace
+
 void AudioDevice::play_tone(const ToneParams& params) {
-    if (impl_ == nullptr || impl_->stream == nullptr || params.duration_sec <= 0.0F) {
+    if (impl_ == nullptr || impl_->stream == nullptr || !std::isfinite(params.duration_sec) ||
+        params.duration_sec <= 0.0F) {
         return;
     }
 
     SDL_LockAudioStream(impl_->stream);
     if (!impl_->muted) {
-        SynthVoice* slot = &impl_->voices[0];
-        u32 min_remaining = slot->remaining_samples();
-        for (auto& voice : impl_->voices) {
-            if (!voice.active) {
-                slot = &voice;
-                break;
-            }
-            const u32 rem = voice.remaining_samples();
-            if (rem < min_remaining) {
-                min_remaining = rem;
-                slot = &voice;
-            }
-        }
-        *slot = SynthVoice{
-            .active = true,
-            .params = params,
-            .delay_samples =
-                static_cast<u32>(std::max(0.0F, params.delay_sec) * static_cast<f32>(kSampleRate)),
-            .elapsed_samples = 0U,
-            .total_samples = static_cast<u32>(
-                std::max(1.0F, params.duration_sec * static_cast<f32>(kSampleRate))),
-            .phase = 0.0F,
-            .lfsr = 0xACE1U,
-            .held_noise = 0.0F,
-        };
+        enqueue_voice_locked(impl_->voices, params, 1.0F);
     }
     SDL_UnlockAudioStream(impl_->stream);
 }
@@ -400,38 +437,7 @@ void AudioDevice::play_sequence(std::span<const ToneParams> notes, f32 pitch_sca
     SDL_LockAudioStream(impl_->stream);
     if (!impl_->muted) {
         for (const ToneParams& raw : notes) {
-            if (raw.duration_sec <= 0.0F || !std::isfinite(raw.duration_sec)) {
-                continue;
-            }
-            ToneParams scaled = raw;
-            scaled.freq_start_hz *= safe_pitch;
-            scaled.freq_end_hz *= safe_pitch;
-
-            SynthVoice* slot = &impl_->voices[0];
-            u32 min_remaining = slot->remaining_samples();
-            for (auto& voice : impl_->voices) {
-                if (!voice.active) {
-                    slot = &voice;
-                    break;
-                }
-                const u32 rem = voice.remaining_samples();
-                if (rem < min_remaining) {
-                    min_remaining = rem;
-                    slot = &voice;
-                }
-            }
-            *slot = SynthVoice{
-                .active = true,
-                .params = scaled,
-                .delay_samples = static_cast<u32>(
-                    std::max(0.0F, scaled.delay_sec) * static_cast<f32>(kSampleRate)),
-                .elapsed_samples = 0U,
-                .total_samples = static_cast<u32>(
-                    std::max(1.0F, scaled.duration_sec * static_cast<f32>(kSampleRate))),
-                .phase = 0.0F,
-                .lfsr = 0xACE1U,
-                .held_noise = 0.0F,
-            };
+            enqueue_voice_locked(impl_->voices, raw, safe_pitch);
         }
     }
     SDL_UnlockAudioStream(impl_->stream);
@@ -455,25 +461,13 @@ void AudioDevice::synthesize_tone_samples(const ToneParams& params, u32 sample_r
     if (out_samples == nullptr || sample_count == 0U) {
         return;
     }
-    if (sample_rate == 0U || params.duration_sec <= 0.0F) {
+    SynthVoice voice{};
+    if (!make_synth_voice(params, 1.0F, sample_rate, voice)) {
         for (usize i = 0U; i < sample_count; ++i) {
             out_samples[i] = 0.0F;
         }
         return;
     }
-
-    SynthVoice voice{
-        .active = true,
-        .params = params,
-        .delay_samples =
-            static_cast<u32>(std::max(0.0F, params.delay_sec) * static_cast<f32>(sample_rate)),
-        .elapsed_samples = 0U,
-        .total_samples = static_cast<u32>(
-            std::max(1.0F, params.duration_sec * static_cast<f32>(sample_rate))),
-        .phase = 0.0F,
-        .lfsr = 0xACE1U,
-        .held_noise = 0.0F,
-    };
 
     for (usize i = 0U; i < sample_count; ++i) {
         out_samples[i] = std::clamp(sample_voice(voice, sample_rate), -1.0F, 1.0F);

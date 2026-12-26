@@ -47,15 +47,18 @@ struct RaycastHit2D {
 class UniformGrid2D {
 public:
     UniformGrid2D() = default;
-    UniformGrid2D(f32 world_width, f32 world_height, f32 cell_size);
+    UniformGrid2D(f32 world_width, f32 world_height, f32 cell_size,
+                  Vec2 world_origin = Vec2{0.0F, 0.0F});
 
-    void configure(f32 world_width, f32 world_height, f32 cell_size);
+    void configure(f32 world_width, f32 world_height, f32 cell_size,
+                   Vec2 world_origin = Vec2{0.0F, 0.0F});
     void clear() noexcept;
     void insert(u32 item_id, Vec2 pos);
 
     [[nodiscard]] u32 cols() const noexcept { return cols_; }
     [[nodiscard]] u32 rows() const noexcept { return rows_; }
     [[nodiscard]] f32 cell_size() const noexcept { return cell_size_; }
+    [[nodiscard]] Vec2 origin() const noexcept { return origin_; }
     [[nodiscard]] bool empty() const noexcept { return cols_ == 0U || rows_ == 0U; }
 
     template <typename Fn>
@@ -64,19 +67,23 @@ public:
             !std::isfinite(max_pt.x) || !std::isfinite(max_pt.y)) {
             return;
         }
-        const f32 lo_x = std::min(min_pt.x, max_pt.x);
-        const f32 hi_x = std::max(min_pt.x, max_pt.x);
-        const f32 lo_y = std::min(min_pt.y, max_pt.y);
-        const f32 hi_y = std::max(min_pt.y, max_pt.y);
+        const f32 lo_x = std::min(min_pt.x, max_pt.x) - origin_.x;
+        const f32 hi_x = std::max(min_pt.x, max_pt.x) - origin_.x;
+        const f32 lo_y = std::min(min_pt.y, max_pt.y) - origin_.y;
+        const f32 hi_y = std::max(min_pt.y, max_pt.y) - origin_.y;
 
-        const i32 min_cx = std::clamp(static_cast<i32>(std::floor(lo_x * inv_cell_size_)), 0,
-                                      static_cast<i32>(cols_) - 1);
-        const i32 max_cx = std::clamp(static_cast<i32>(std::floor(hi_x * inv_cell_size_)), 0,
-                                      static_cast<i32>(cols_) - 1);
-        const i32 min_cy = std::clamp(static_cast<i32>(std::floor(lo_y * inv_cell_size_)), 0,
-                                      static_cast<i32>(rows_) - 1);
-        const i32 max_cy = std::clamp(static_cast<i32>(std::floor(hi_y * inv_cell_size_)), 0,
-                                      static_cast<i32>(rows_) - 1);
+        const f32 grid_w = static_cast<f32>(cols_) * cell_size_;
+        const f32 grid_h = static_cast<f32>(rows_) * cell_size_;
+        if (hi_x < 0.0F || lo_x >= grid_w || hi_y < 0.0F || lo_y >= grid_h) {
+            return;
+        }
+
+        const f32 max_col_f = static_cast<f32>(cols_ - 1U);
+        const f32 max_row_f = static_cast<f32>(rows_ - 1U);
+        const i32 min_cx = static_cast<i32>(std::clamp(std::floor(lo_x * inv_cell_size_), 0.0F, max_col_f));
+        const i32 max_cx = static_cast<i32>(std::clamp(std::floor(hi_x * inv_cell_size_), 0.0F, max_col_f));
+        const i32 min_cy = static_cast<i32>(std::clamp(std::floor(lo_y * inv_cell_size_), 0.0F, max_row_f));
+        const i32 max_cy = static_cast<i32>(std::clamp(std::floor(hi_y * inv_cell_size_), 0.0F, max_row_f));
 
         for (i32 cy = min_cy; cy <= max_cy; ++cy) {
             const usize row_off = static_cast<usize>(cy) * static_cast<usize>(cols_);
@@ -103,6 +110,7 @@ private:
     u32 rows_{0U};
     f32 cell_size_{32.0F};
     f32 inv_cell_size_{1.0F / 32.0F};
+    Vec2 origin_{0.0F, 0.0F};
     std::vector<std::vector<u32>> cells_{};
     std::vector<usize> dirty_cells_{};
 };

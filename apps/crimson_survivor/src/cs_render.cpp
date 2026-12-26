@@ -7,6 +7,7 @@
 #include <string>
 
 #include "cs_art.hpp"
+#include "wope/core/rng.hpp"
 #include "wope/ecs/components/sprite.hpp"
 #include "wope/ecs/components/transform.hpp"
 #include "wope/renderer/bitmap_font.hpp"
@@ -248,10 +249,12 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     for (const auto& bolt : sim_.lightning_fx()) {
         const Vec2 dst = wope::components::snap_to_canvas_grid(bolt.target, origin);
         const Color main_col = bolt.evolved ? kGold : kCyan;
-        const Vec2 src{dst.x + ((static_cast<wope::i32>(dst.y) & 1) ? -8.0F : 8.0F),
-                       dst.y - 160.0F};
-        wope::fx::draw_lightning_bolt(renderer_, src, dst, main_col, kWhite, 6U, 6.0F,
-                                      static_cast<wope::u32>(std::abs(static_cast<wope::i32>(dst.x))));
+        const wope::u32 bolt_seed = wope::hash_2d(
+            static_cast<wope::u32>(static_cast<wope::i32>(std::round(bolt.target.x))),
+            static_cast<wope::u32>(static_cast<wope::i32>(std::round(bolt.target.y))),
+            0xB017U);
+        const Vec2 src{dst.x + ((bolt_seed & 1U) != 0U ? -8.0F : 8.0F), dst.y - 160.0F};
+        wope::fx::draw_lightning_bolt(renderer_, src, dst, main_col, kWhite, 6U, 6.0F, bolt_seed);
         renderer_.draw_circle_outline(dst, static_cast<wope::i32>(bolt.radius * 0.6F), kWhite);
         renderer_.draw_circle_outline(dst, static_cast<wope::i32>(bolt.radius), main_col);
     }

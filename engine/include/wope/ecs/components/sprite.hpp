@@ -70,11 +70,11 @@ struct ZoomVisibilityComponent {
     if (columns == 0U || cell_width == 0U || cell_height == 0U) {
         return RectF{0.0F, 0.0F, 0.0F, 0.0F};
     }
-    const u32 col = index % columns;
-    const u32 row = index / columns;
+    const u64 col = static_cast<u64>(index % columns);
+    const u64 row = static_cast<u64>(index / columns);
     return RectF{
-        static_cast<f32>(col * cell_width),
-        static_cast<f32>(row * cell_height),
+        static_cast<f32>(col * static_cast<u64>(cell_width)),
+        static_cast<f32>(row * static_cast<u64>(cell_height)),
         static_cast<f32>(cell_width),
         static_cast<f32>(cell_height),
     };
