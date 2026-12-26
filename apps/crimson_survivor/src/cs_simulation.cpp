@@ -334,8 +334,20 @@ void CrimsonSimulation::step(const PlayerInputState& input, wope::f32 dt) {
     update_player(input, dt);
     update_wave_director(dt);
     update_weapons(dt);
+    if (gs.phase != GamePhase::Playing) {
+        update_vfx(dt);
+        return;
+    }
     update_projectiles(dt);
+    if (gs.phase != GamePhase::Playing) {
+        update_vfx(dt);
+        return;
+    }
     update_enemies(dt);
+    if (gs.phase != GamePhase::Playing) {
+        update_vfx(dt);
+        return;
+    }
     update_pickups_and_gems(dt);
     update_vfx(dt);
 }
@@ -760,6 +772,13 @@ entt::entity CrimsonSimulation::spawn_enemy(EnemyKind kind, wope::Vec2 pos) {
     }
 
     ec.hp = ec.max_hp;
+    if (!ec.passes_walls && tilemap_entity_ != entt::null && reg_.valid(tilemap_entity_)) {
+        const auto& tm = reg_.get<wope::components::TilemapComponent>(tilemap_entity_);
+        pos = resolve_circle_tile_collision(tm, pos, ec.radius);
+    } else {
+        pos.x = std::clamp(pos.x, 20.0F, kArenaWidthF - 20.0F);
+        pos.y = std::clamp(pos.y, 20.0F, kArenaHeightF - 20.0F);
+    }
     const wope::f32 half = sprite_size * 0.5F;
     reg_.emplace<wope::components::TransformComponent>(
         e, wope::components::TransformComponent{.position = {pos.x - half, pos.y - half, 0.0F}});
@@ -1305,6 +1324,11 @@ void CrimsonSimulation::fire_lightning(const ComputedPlayerStats& stats, wope::u
     emit_sfx(SfxKind::LightningStrike, evolved ? 0.90F : 1.0F);
     wope::components::trigger_camera_shake(reg_, 0.12F, evolved ? 2.2F : 1.2F);
 
+    std::vector<entt::entity> all_enemies{};
+    for (auto e : reg_.view<EnemyComponent>()) {
+        all_enemies.push_back(e);
+    }
+
     for (wope::u32 s = 0U; s < strike_count; ++s) {
         if (candidates.empty()) {
             break;
@@ -1337,10 +1361,6 @@ void CrimsonSimulation::fire_lightning(const ComputedPlayerStats& stats, wope::u
         emit_burst_particles(strike_pos, wope::Color{164U, 234U, 255U, 255U}, 8U, 35.0F, 95.0F,
                              0.25F);
 
-        std::vector<entt::entity> all_enemies{};
-        for (auto e : reg_.view<EnemyComponent>()) {
-            all_enemies.push_back(e);
-        }
         for (auto e : all_enemies) {
             if (!reg_.valid(e)) {
                 continue;
@@ -1370,6 +1390,14 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
     for (auto e : reg_.view<ProjectileComponent>()) {
         projs.push_back(e);
     }
+    std::vector<entt::entity> enemies{};
+    for (auto e : reg_.view<EnemyComponent>()) {
+        enemies.push_back(e);
+    }
+    std::vector<entt::entity> torches{};
+    for (auto t : reg_.view<TorchComponent>()) {
+        torches.push_back(t);
+    }
 
     for (auto p_ent : projs) {
         if (!reg_.valid(p_ent)) {
@@ -1391,10 +1419,6 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
 
         // Check enemy collisions.
         bool destroyed = false;
-        std::vector<entt::entity> enemies{};
-        for (auto e : reg_.view<EnemyComponent>()) {
-            enemies.push_back(e);
-        }
         for (auto e : enemies) {
             if (!reg_.valid(e) || e == proj.last_hit) {
                 continue;
@@ -1424,10 +1448,6 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
         }
 
         // Check torch collisions.
-        std::vector<entt::entity> torches{};
-        for (auto t : reg_.view<TorchComponent>()) {
-            torches.push_back(t);
-        }
         for (auto t : torches) {
             if (!reg_.valid(t)) {
                 continue;
@@ -1538,9 +1558,6 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
 
         if (ec.hit_flash_timer > 0.0F) {
             ec.hit_flash_timer = std::max(0.0F, ec.hit_flash_timer - dt);
-        }
-        if (ec.garlic_hit_cd > 0.0F) {
-            ec.garlic_hit_cd = std::max(0.0F, ec.garlic_hit_cd - dt);
         }
         if (ec.orbital_hit_cd > 0.0F) {
             ec.orbital_hit_cd = std::max(0.0F, ec.orbital_hit_cd - dt);
@@ -1672,12 +1689,24 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                 if (!eca.is_boss) {
                     pa.x -= nx * push;
                     pa.y -= ny * push;
+                    if (eca.passes_walls) {
+                        pa.x = std::clamp(pa.x, 20.0F, kArenaWidthF - 20.0F);
+                        pa.y = std::clamp(pa.y, 20.0F, kArenaHeightF - 20.0F);
+                    } else {
+                        pa = resolve_circle_tile_collision(tm, pa, eca.radius);
+                    }
                     tfa.position.x = pa.x - ha;
                     tfa.position.y = pa.y - ha;
                 }
                 if (!ecb.is_boss) {
                     pb.x += nx * push;
                     pb.y += ny * push;
+                    if (ecb.passes_walls) {
+                        pb.x = std::clamp(pb.x, 20.0F, kArenaWidthF - 20.0F);
+                        pb.y = std::clamp(pb.y, 20.0F, kArenaHeightF - 20.0F);
+                    } else {
+                        pb = resolve_circle_tile_collision(tm, pb, ecb.radius);
+                    }
                     tfb.position.x = pb.x - hb;
                     tfb.position.y = pb.y - hb;
                 }
@@ -2173,11 +2202,14 @@ void CrimsonSimulation::update_pickups_and_gems(wope::f32 dt) {
 
     // 1. XP Gems
     std::vector<entt::entity> collected_gems{};
-    auto gview = reg_.view<XpGemComponent, wope::components::TransformComponent>();
+    auto gview = reg_.view<XpGemComponent, wope::components::TransformComponent,
+                           wope::components::SpriteComponent>();
     for (auto e : gview) {
         auto& gem = gview.get<XpGemComponent>(e);
         auto& tf = gview.get<wope::components::TransformComponent>(e);
+        auto& sp = gview.get<wope::components::SpriteComponent>(e);
         gem.bob_phase += dt * 4.5F;
+        sp.origin.y = gem.magnetized ? 0.0F : std::round(std::sin(gem.bob_phase));
         wope::Vec2 pos = entity_center(tf);
 
         const wope::f32 dx = pc.x - pos.x;
@@ -2219,11 +2251,14 @@ void CrimsonSimulation::update_pickups_and_gems(wope::f32 dt) {
 
     // 2. World Pickups (Chicken, Magnet, Rosary, Treasure Chest)
     std::vector<entt::entity> expired_or_taken{};
-    auto pview = reg_.view<PickupComponent, wope::components::TransformComponent>();
+    auto pview = reg_.view<PickupComponent, wope::components::TransformComponent,
+                           wope::components::SpriteComponent>();
     for (auto e : pview) {
         auto& pk = pview.get<PickupComponent>(e);
         auto& tf = pview.get<wope::components::TransformComponent>(e);
+        auto& sp = pview.get<wope::components::SpriteComponent>(e);
         pk.bob_phase += dt * 4.0F;
+        sp.origin.y = std::round(std::sin(pk.bob_phase));
         pk.lifetime -= dt;
         if (pk.lifetime <= 0.0F) {
             expired_or_taken.push_back(e);
@@ -2405,7 +2440,7 @@ void CrimsonSimulation::build_upgrade_choices() {
             .is_evolution = false,
             .is_new = false,
             .passive = PassiveType::HollowHeart,
-            .target_level = 99U,
+            .target_level = kBanquetUpgradeLevel,
             .title = "CRIMSON BANQUET",
             .detail = "HEAL 40 HP & +10% MIGHT",
         };
@@ -2423,7 +2458,7 @@ bool CrimsonSimulation::select_upgrade(wope::u32 choice_index) {
     auto& inv = inventory();
     auto& p = player();
 
-    if (chosen.target_level == 99U) {
+    if (chosen.target_level == kBanquetUpgradeLevel) {
         heal_player(40.0F);
         p.base_might += 0.10F;
         emit_sfx(SfxKind::UpgradePick);
@@ -2462,29 +2497,53 @@ bool CrimsonSimulation::select_upgrade(wope::u32 choice_index) {
 }
 
 void CrimsonSimulation::merge_excess_gems() {
+    struct GemEntry {
+        entt::entity entity{entt::null};
+        wope::f32 dist_sq{0.0F};
+    };
+    const wope::Vec2 pc =
+        (player_entity_ != entt::null && reg_.valid(player_entity_))
+            ? entity_center(reg_.get<wope::components::TransformComponent>(player_entity_))
+            : arena_.player_spawn;
+
     auto view = reg_.view<XpGemComponent, wope::components::TransformComponent>();
-    std::vector<entt::entity> gems{};
+    std::vector<GemEntry> gems{};
     for (auto e : view) {
         if (!view.get<XpGemComponent>(e).magnetized) {
-            gems.push_back(e);
+            const wope::Vec2 gp = entity_center(view.get<wope::components::TransformComponent>(e));
+            const wope::f32 dx = gp.x - pc.x;
+            const wope::f32 dy = gp.y - pc.y;
+            gems.push_back(GemEntry{.entity = e, .dist_sq = dx * dx + dy * dy});
         }
     }
     if (gems.size() <= kMaxGroundGems) {
         return;
     }
-    // Consolidate the oldest 10 gems into one high-value Red Gem so frame rate stays locked.
-    wope::u32 merged_xp = 0U;
-    wope::Vec2 merged_pos = entity_center(reg_.get<wope::components::TransformComponent>(gems[0]));
+    // Consolidate the 10 unmagnetized gems farthest from the player into one high-value Red Gem.
     const wope::usize merge_count = std::min<wope::usize>(10U, gems.size());
+    std::nth_element(gems.begin(), gems.begin() + static_cast<std::ptrdiff_t>(merge_count),
+                     gems.end(),
+                     [](const GemEntry& a, const GemEntry& b) { return a.dist_sq > b.dist_sq; });
+
+    wope::u32 merged_xp = 0U;
+    const wope::Vec2 merged_pos =
+        entity_center(reg_.get<wope::components::TransformComponent>(gems[0].entity));
     for (wope::usize i = 0U; i < merge_count; ++i) {
-        merged_xp += reg_.get<XpGemComponent>(gems[i]).xp_value;
-        reg_.destroy(gems[i]);
+        merged_xp += reg_.get<XpGemComponent>(gems[i].entity).xp_value;
+        reg_.destroy(gems[i].entity);
     }
     (void)spawn_xp_gem(merged_pos, XpGemTier::Red, merged_xp);
 }
 
 void CrimsonSimulation::update_vfx(wope::f32 dt) {
     particles_.update(dt, 4.5F);
+
+    for (auto t : reg_.view<TorchComponent>()) {
+        auto& tc = reg_.get<TorchComponent>(t);
+        if (tc.hit_flash_timer > 0.0F) {
+            tc.hit_flash_timer = std::max(0.0F, tc.hit_flash_timer - dt);
+        }
+    }
 
     for (auto& dn : damage_numbers_) {
         dn.life -= dt;
