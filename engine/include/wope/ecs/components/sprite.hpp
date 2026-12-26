@@ -64,4 +64,20 @@ struct ZoomVisibilityComponent {
     }
 };
 
+/// Computes the source rectangle for cell `index` in a regular spritesheet grid.
+[[nodiscard]] constexpr RectF sprite_grid_rect(u32 index, u32 columns, u32 cell_width,
+                                               u32 cell_height) noexcept {
+    if (columns == 0U || cell_width == 0U || cell_height == 0U) {
+        return RectF{0.0F, 0.0F, 0.0F, 0.0F};
+    }
+    const u32 col = index % columns;
+    const u32 row = index / columns;
+    return RectF{
+        static_cast<f32>(col * cell_width),
+        static_cast<f32>(row * cell_height),
+        static_cast<f32>(cell_width),
+        static_cast<f32>(cell_height),
+    };
+}
+
 }  // namespace wope::components

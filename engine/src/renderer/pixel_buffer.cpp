@@ -145,6 +145,67 @@ void PixelBuffer::draw_line(Vec2 a, Vec2 b, Color color, i32 thickness) noexcept
     }
 }
 
+void PixelBuffer::outline_region(i32 x, i32 y, i32 w, i32 h, Color color, bool eight_way) {
+    if (w <= 0 || h <= 0 || empty()) {
+        return;
+    }
+    const i64 rx0 = std::max<i64>(0, x);
+    const i64 ry0 = std::max<i64>(0, y);
+    const i64 rx1 =
+        std::min<i64>(static_cast<i64>(width_), static_cast<i64>(x) + static_cast<i64>(w));
+    const i64 ry1 =
+        std::min<i64>(static_cast<i64>(height_), static_cast<i64>(y) + static_cast<i64>(h));
+    if (rx1 <= rx0 || ry1 <= ry0) {
+        return;
+    }
+
+    const i32 cw = static_cast<i32>(rx1 - rx0);
+    const i32 ch = static_cast<i32>(ry1 - ry0);
+    const i32 ox = static_cast<i32>(rx0);
+    const i32 oy = static_cast<i32>(ry0);
+
+    std::vector<u8> mask(static_cast<usize>(cw) * static_cast<usize>(ch), 0U);
+    for (i32 py = 0; py < ch; ++py) {
+        const usize row_off = static_cast<usize>(py) * static_cast<usize>(cw);
+        for (i32 px = 0; px < cw; ++px) {
+            if (get_pixel(ox + px, oy + py).a > 0U) {
+                mask[row_off + static_cast<usize>(px)] = 1U;
+            }
+        }
+    }
+
+    const auto is_solid = [&](i32 px, i32 py) -> bool {
+        if (px < 0 || py < 0 || px >= cw || py >= ch) {
+            return false;
+        }
+        return mask[static_cast<usize>(py) * static_cast<usize>(cw) + static_cast<usize>(px)] != 0U;
+    };
+
+    for (i32 py = 0; py < ch; ++py) {
+        for (i32 px = 0; px < cw; ++px) {
+            if (is_solid(px, py)) {
+                continue;
+            }
+            bool touch = is_solid(px - 1, py) || is_solid(px + 1, py) || is_solid(px, py - 1) ||
+                         is_solid(px, py + 1);
+            if (!touch && eight_way) {
+                touch = is_solid(px - 1, py - 1) || is_solid(px + 1, py - 1) ||
+                        is_solid(px - 1, py + 1) || is_solid(px + 1, py + 1);
+            }
+            if (touch) {
+                set_pixel(ox + px, oy + py, color);
+            }
+        }
+    }
+}
+
+void PixelBuffer::outline(Color color, bool eight_way) {
+    if (empty()) {
+        return;
+    }
+    outline_region(0, 0, static_cast<i32>(width_), static_cast<i32>(height_), color, eight_way);
+}
+
 void PixelBuffer::sanitize_in_place(TextureAlphaMode mode) noexcept {
     const usize count = pixels_.size();
     for (usize i = 0U; i + 3U < count; i += 4U) {

@@ -5,6 +5,7 @@
  * @brief Reusable cutout-safe pixel particle/decal ring buffer and procedural explosion FX.
  */
 
+#include <string>
 #include <vector>
 
 #include "wope/core/types.hpp"
@@ -63,6 +64,40 @@ private:
     std::vector<Particle> items_{};
 };
 
+struct FloatingText {
+    Vec2 pos{0.0F, 0.0F};
+    Vec2 vel{0.0F, -24.0F};
+    std::string text{};
+    Color color{255U, 255U, 255U, 255U};
+    Color shadow_color{10U, 8U, 16U, 255U};
+    f32 life{0.55F};
+    i32 scale{1};
+};
+
+/// Capped ring-evicting buffer for world-space floating damage, heal, score, or combo text popups.
+class FloatingTextBuffer {
+public:
+    explicit FloatingTextBuffer(usize max_count = 64U);
+
+    void set_capacity(usize max_count);
+    void clear() noexcept;
+
+    void emit(FloatingText item);
+    void update(f32 dt, f32 vertical_drag = 3.0F);
+    void render(Renderer& renderer, const Vec2& world_origin, const Vec2& canvas_size,
+                f32 pixels_per_unit = 1.0F) const;
+
+    [[nodiscard]] usize size() const noexcept { return count_; }
+    [[nodiscard]] usize capacity() const noexcept { return capacity_; }
+    [[nodiscard]] bool empty() const noexcept { return count_ == 0U; }
+
+private:
+    usize capacity_{0U};
+    usize head_{0U};
+    usize count_{0U};
+    std::vector<FloatingText> items_{};
+};
+
 struct FireballColors {
     Color smoke_rim{46U, 42U, 44U, 255U};
     Color outer{212U, 38U, 20U, 255U};
@@ -74,6 +109,19 @@ struct FireballColors {
 /// Draws radial pixel-art speed lines expanding from center.
 void draw_radial_burst(Renderer& renderer, Vec2 center, f32 inner_r, f32 outer_r, u32 ray_count,
                        f32 phase, Color color);
+
+/// Draws a rotating cutout-safe dashed circle outline (useful for auras, AoEs, and range rings).
+void draw_dashed_circle(Renderer& renderer, Vec2 center, f32 radius, Color color,
+                        f32 phase = 0.0F, u32 segments = 28U);
+
+/// Draws an expanding two-layer shockwave ring (`progress` normalized in [0, 1]).
+void draw_pulse_ring(Renderer& renderer, Vec2 center, f32 max_radius, f32 progress,
+                     Color outer_color, Color inner_color = Color{255U, 255U, 255U, 255U});
+
+/// Draws a jagged two-tone pixel lightning bolt between `start` and `end`.
+void draw_lightning_bolt(Renderer& renderer, Vec2 start, Vec2 end, Color outer_color,
+                         Color core_color = Color{255U, 255U, 255U, 255U}, u32 segments = 6U,
+                         f32 jitter_amp = 6.0F, u32 seed = 0U);
 
 /// Draws a layered cutout pixel-art fireball with 6 rotating outer lobes and optional smoke rim.
 /// `progress` is normalized in [0, 1] over the fireball's lifetime.

@@ -6,6 +6,7 @@
  */
 
 #include <memory>
+#include <span>
 
 #include "wope/core/types.hpp"
 
@@ -74,6 +75,7 @@ public:
     [[nodiscard]] bool is_muted() const noexcept;
 
     void play_tone(const ToneParams& params);
+    void play_sequence(std::span<const ToneParams> notes, f32 pitch_scale = 1.0F);
     void set_ambient_noise(const AmbientNoiseParams& params) noexcept;
 
     static void synthesize_tone_samples(const ToneParams& params, u32 sample_rate,

@@ -13,6 +13,7 @@
 #include "cs_types.hpp"
 #include "wope/core/events.hpp"
 #include "wope/core/rng.hpp"
+#include "wope/ecs/spatial_query.hpp"
 #include "wope/renderer/effects.hpp"
 #include "wope/renderer/render_types.hpp"
 
@@ -111,8 +112,8 @@ public:
 
     // Ephemeral world-space VFX buffers rendered by WorldFxRenderSystem.
     [[nodiscard]] const wope::fx::ParticleBuffer& particles() const noexcept { return particles_; }
-    [[nodiscard]] const std::vector<DamageNumber>& damage_numbers() const noexcept {
-        return damage_numbers_;
+    [[nodiscard]] const wope::fx::FloatingTextBuffer& floating_text() const noexcept {
+        return floating_text_;
     }
     [[nodiscard]] const std::vector<SlashArcFx>& slash_fx() const noexcept { return slash_fx_; }
     [[nodiscard]] const std::vector<LightningBoltFx>& lightning_fx() const noexcept {
@@ -169,13 +170,14 @@ private:
     SpriteAtlasHandles textures_{};
     ArenaLayout arena_{};
     wope::DeterministicRng rng_{};
+    wope::spatial::UniformGrid2D enemy_grid_{kArenaWidthF, kArenaHeightF, 48.0F};
 
     entt::entity state_entity_{entt::null};
     entt::entity tilemap_entity_{entt::null};
     entt::entity player_entity_{entt::null};
 
     wope::fx::ParticleBuffer particles_{260U};
-    std::vector<DamageNumber> damage_numbers_{};
+    wope::fx::FloatingTextBuffer floating_text_{64U};
     std::vector<SlashArcFx> slash_fx_{};
     std::vector<LightningBoltFx> lightning_fx_{};
     std::vector<PulseRingFx> pulse_rings_{};

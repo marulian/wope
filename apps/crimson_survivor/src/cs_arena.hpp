@@ -26,8 +26,4 @@ struct ArenaLayout {
 [[nodiscard]] std::vector<wope::u8> build_arena_solid_flags();
 [[nodiscard]] ArenaLayout build_gothic_arena();
 
-/// Resolves a circular actor against solid tiles in `tilemap` and clamps inside arena bounds.
-[[nodiscard]] wope::Vec2 resolve_circle_tile_collision(
-    const wope::components::TilemapComponent& tilemap, wope::Vec2 center, wope::f32 radius) noexcept;
-
 }  // namespace crimson_survivor

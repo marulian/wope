@@ -67,6 +67,152 @@ u8 sample_tile_flags_at_point(const entt::registry& registry, Vec2 world_point) 
     return combined;
 }
 
+Vec2 resolve_circle_tilemap(const components::TilemapComponent& map,
+                            Vec2 center,
+                            f32 radius,
+                            u8 flag_mask,
+                            bool clamp_to_map,
+                            Vec2 map_origin) noexcept {
+    if (map.tile_size == 0U || map.width == 0U || map.height == 0U ||
+        !std::isfinite(center.x) || !std::isfinite(center.y) ||
+        !std::isfinite(radius) || !std::isfinite(map_origin.x) || !std::isfinite(map_origin.y)) {
+        return center;
+    }
+
+    const f32 r = std::max(0.0F, radius);
+    const f32 ts = static_cast<f32>(map.tile_size);
+    const f32 map_w = static_cast<f32>(map.width) * ts;
+    const f32 map_h = static_cast<f32>(map.height) * ts;
+
+    Vec2 local{center.x - map_origin.x, center.y - map_origin.y};
+
+    auto clamp_local = [&]() {
+        if (!clamp_to_map) {
+            return;
+        }
+        const f32 min_x = std::min(r, map_w * 0.5F);
+        const f32 max_x = std::max(min_x, map_w - r);
+        const f32 min_y = std::min(r, map_h * 0.5F);
+        const f32 max_y = std::max(min_y, map_h - r);
+        local.x = std::clamp(local.x, min_x, max_x);
+        local.y = std::clamp(local.y, min_y, max_y);
+    };
+
+    clamp_local();
+
+    if (flag_mask != tile_flag::kNone && !map.solid_tiles.empty() && r > 0.0F) {
+        const i32 min_tx = static_cast<i32>(std::floor((local.x - r) / ts));
+        const i32 max_tx = static_cast<i32>(std::floor((local.x + r) / ts));
+        const i32 min_ty = static_cast<i32>(std::floor((local.y - r) / ts));
+        const i32 max_ty = static_cast<i32>(std::floor((local.y + r) / ts));
+
+        for (i32 ty = min_ty; ty <= max_ty; ++ty) {
+            for (i32 tx = min_tx; tx <= max_tx; ++tx) {
+                if (!map.in_bounds(tx, ty) || !map.has_tile_flag(tx, ty, flag_mask)) {
+                    continue;
+                }
+                const f32 rx0 = static_cast<f32>(tx) * ts;
+                const f32 ry0 = static_cast<f32>(ty) * ts;
+                const f32 rx1 = rx0 + ts;
+                const f32 ry1 = ry0 + ts;
+
+                const f32 closest_x = std::clamp(local.x, rx0, rx1);
+                const f32 closest_y = std::clamp(local.y, ry0, ry1);
+                const f32 dx = local.x - closest_x;
+                const f32 dy = local.y - closest_y;
+                const f32 dist_sq = dx * dx + dy * dy;
+
+                if (dist_sq < r * r) {
+                    if (dist_sq > 1.0e-5F) {
+                        const f32 dist = std::sqrt(dist_sq);
+                        const f32 push = r - dist;
+                        local.x += (dx / dist) * push;
+                        local.y += (dy / dist) * push;
+                    } else {
+                        const f32 overlap_l = local.x - rx0;
+                        const f32 overlap_r = rx1 - local.x;
+                        const f32 overlap_t = local.y - ry0;
+                        const f32 overlap_b = ry1 - local.y;
+                        const f32 min_o =
+                            std::min(std::min(overlap_l, overlap_r), std::min(overlap_t, overlap_b));
+                        if (min_o == overlap_l) {
+                            local.x = rx0 - r;
+                        } else if (min_o == overlap_r) {
+                            local.x = rx1 + r;
+                        } else if (min_o == overlap_t) {
+                            local.y = ry0 - r;
+                        } else {
+                            local.y = ry1 + r;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    clamp_local();
+    return Vec2{local.x + map_origin.x, local.y + map_origin.y};
+}
+
+UniformGrid2D::UniformGrid2D(f32 world_width, f32 world_height, f32 cell_size) {
+    configure(world_width, world_height, cell_size);
+}
+
+void UniformGrid2D::configure(f32 world_width, f32 world_height, f32 cell_size) {
+    dirty_cells_.clear();
+    if (!std::isfinite(world_width) || !std::isfinite(world_height) || !std::isfinite(cell_size) ||
+        world_width <= 0.0F || world_height <= 0.0F || cell_size <= 0.0F) {
+        cols_ = 0U;
+        rows_ = 0U;
+        cell_size_ = 0.0F;
+        inv_cell_size_ = 0.0F;
+        cells_.clear();
+        return;
+    }
+
+    const u32 c = static_cast<u32>(std::max(1.0F, std::ceil(world_width / cell_size)));
+    const u32 r = static_cast<u32>(std::max(1.0F, std::ceil(world_height / cell_size)));
+    constexpr u32 kMaxGridCells = 262144U;
+    if (static_cast<u64>(c) * static_cast<u64>(r) > kMaxGridCells) {
+        cols_ = 0U;
+        rows_ = 0U;
+        cell_size_ = 0.0F;
+        inv_cell_size_ = 0.0F;
+        cells_.clear();
+        return;
+    }
+
+    cols_ = c;
+    rows_ = r;
+    cell_size_ = cell_size;
+    inv_cell_size_ = 1.0F / cell_size;
+    cells_.assign(static_cast<usize>(cols_) * static_cast<usize>(rows_), {});
+}
+
+void UniformGrid2D::clear() noexcept {
+    for (usize idx : dirty_cells_) {
+        if (idx < cells_.size()) {
+            cells_[idx].clear();
+        }
+    }
+    dirty_cells_.clear();
+}
+
+void UniformGrid2D::insert(u32 item_id, Vec2 pos) {
+    if (empty() || !std::isfinite(pos.x) || !std::isfinite(pos.y)) {
+        return;
+    }
+    const i32 cx = std::clamp(static_cast<i32>(std::floor(pos.x * inv_cell_size_)), 0,
+                              static_cast<i32>(cols_) - 1);
+    const i32 cy = std::clamp(static_cast<i32>(std::floor(pos.y * inv_cell_size_)), 0,
+                              static_cast<i32>(rows_) - 1);
+    const usize idx = static_cast<usize>(cy) * static_cast<usize>(cols_) + static_cast<usize>(cx);
+    if (cells_[idx].empty()) {
+        dirty_cells_.push_back(idx);
+    }
+    cells_[idx].push_back(item_id);
+}
+
 RaycastHit2D raycast_tilemap(const components::TilemapComponent& map,
                              Vec2 map_origin,
                              Vec2 origin,

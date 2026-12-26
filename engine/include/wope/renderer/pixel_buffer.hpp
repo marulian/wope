@@ -38,6 +38,11 @@ public:
     void fill_circle(i32 cx, i32 cy, i32 radius, Color color) noexcept;
     void draw_line(Vec2 a, Vec2 b, Color color, i32 thickness = 1) noexcept;
 
+    /// Adds a 1px silhouette outline around opaque pixels inside the clipped region [x,x+w) x [y,y+h).
+    void outline_region(i32 x, i32 y, i32 w, i32 h, Color color, bool eight_way = false);
+    /// Adds a 1px silhouette outline around opaque pixels across the entire buffer.
+    void outline(Color color, bool eight_way = false);
+
     /// Sanitizes pixel alpha in place to enforce WOPE's cutout-only transparency contract.
     void sanitize_in_place(TextureAlphaMode mode) noexcept;
 

@@ -38,9 +38,6 @@ inline constexpr wope::u32 kArenaHeight = kArenaTilesH * kTileSize;
 inline constexpr wope::f32 kArenaWidthF = static_cast<wope::f32>(kArenaWidth);
 inline constexpr wope::f32 kArenaHeightF = static_cast<wope::f32>(kArenaHeight);
 
-inline constexpr wope::f32 kPi = 3.14159265F;
-inline constexpr wope::f32 kTwoPi = 6.28318530F;
-
 // Run timeline milestones (seconds).
 inline constexpr wope::f32 kMiniBossTimeSec = 90.0F;
 inline constexpr wope::f32 kFinalBossTimeSec = 180.0F;
@@ -206,17 +203,6 @@ struct UpgradeChoice {
 struct PlayerInputState {
     wope::Vec2 move_dir{0.0F, 0.0F};
     bool dash_pressed{false};
-};
-
-struct DamageNumber {
-    wope::Vec2 pos{0.0F, 0.0F};
-    wope::Vec2 vel{0.0F, -24.0F};
-    wope::i32 value{0};
-    wope::Color color{255U, 255U, 255U, 255U};
-    wope::f32 life{0.55F};
-    wope::f32 max_life{0.55F};
-    bool is_crit{false};
-    bool is_heal{false};
 };
 
 struct SlashArcFx {

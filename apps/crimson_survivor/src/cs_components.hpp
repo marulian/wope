@@ -12,6 +12,7 @@
 #include "cs_types.hpp"
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
+#include "wope/renderer/ui.hpp"
 
 namespace crimson_survivor {
 
@@ -40,9 +41,7 @@ struct GameStateComponent {
     // Screen-level feedback & banners.
     wope::f32 lightning_flash_timer{0.0F};
     wope::f32 impact_flash_timer{0.0F};
-    wope::f32 banner_timer{0.0F};
-    wope::Color banner_color{250U, 212U, 96U, 255U};
-    std::string banner_text{};
+    wope::ui::BannerState banner{};
 
     // Run telemetry: total damage dealt per weapon type.
     std::array<wope::u64, static_cast<wope::usize>(WeaponType::Count)> weapon_damage{};

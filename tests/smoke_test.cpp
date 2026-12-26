@@ -2301,5 +2301,289 @@ int main() {
         wope::fx::draw_screen_impact_flash(dummy_renderer, {0.0F, 0.0F, 0.0F, 0.0F}, 0.1F);
     }
 
+    // 100. PixelBuffer::outline_region & outline (4-way, 8-way, cell isolation, overflow clamping).
+    {
+        const wope::Color fg{200U, 50U, 60U, 255U};
+        const wope::Color rim{10U, 12U, 16U, 255U};
+
+        // 4-way outline: cardinal neighbors outlined, diagonal untouched.
+        wope::PixelBuffer pb4(5U, 5U);
+        pb4.set_pixel(2, 2, fg);
+        pb4.outline(rim, false);
+        if (pb4.get_pixel(2, 2) != fg || pb4.get_pixel(2, 1) != rim ||
+            pb4.get_pixel(2, 3) != rim || pb4.get_pixel(1, 2) != rim ||
+            pb4.get_pixel(3, 2) != rim || pb4.get_pixel(1, 1).a != 0U ||
+            pb4.get_pixel(3, 3).a != 0U) {
+            return 100;
+        }
+
+        // 8-way outline: diagonals also outlined.
+        wope::PixelBuffer pb8(5U, 5U);
+        pb8.set_pixel(2, 2, fg);
+        pb8.outline(rim, true);
+        if (pb8.get_pixel(1, 1) != rim || pb8.get_pixel(3, 1) != rim ||
+            pb8.get_pixel(1, 3) != rim || pb8.get_pixel(3, 3) != rim ||
+            pb8.get_pixel(0, 0).a != 0U) {
+            return 100;
+        }
+
+        // Spritesheet cell isolation: pixel on right edge of cell 0 must not bleed into cell 1.
+        wope::PixelBuffer atlas(8U, 4U);
+        atlas.set_pixel(3, 2, fg);
+        atlas.outline_region(0, 0, 4, 4, rim, true);
+        if (atlas.get_pixel(2, 2) != rim || atlas.get_pixel(3, 1) != rim ||
+            atlas.get_pixel(4, 2).a != 0U || atlas.get_pixel(4, 1).a != 0U) {
+            return 100;
+        }
+
+        // Overflow & degenerate bounds safety.
+        const wope::i32 kHuge = std::numeric_limits<wope::i32>::max();
+        atlas.outline_region(6, 2, kHuge, kHuge, rim, false);
+        atlas.outline_region(0, 0, 0, 4, rim, false);
+        atlas.outline_region(0, 0, -5, -5, rim, false);
+    }
+
+    // 101. wope::spatial::resolve_circle_tilemap & UniformGrid2D.
+    {
+        wope::components::TilemapComponent map{};
+        map.width = 4U;
+        map.height = 4U;
+        map.tile_size = 16U;
+        map.tiles.assign(16U, 0U);
+        map.solid_tiles = {0U, wope::tile_flag::kSolid};
+        // Solid wall at tile (2, 1): world [32..48) x [16..32).
+        map.tiles[1U * 4U + 2U] = 1U;
+
+        // Circle pressing into left side of solid tile (2,1) from x=29, y=24, radius=6.
+        const wope::Vec2 pushed = wope::spatial::resolve_circle_tilemap(map, {29.0F, 24.0F}, 6.0F);
+        if (pushed.x > 26.01F || std::abs(pushed.y - 24.0F) > 0.01F) {
+            return 101;
+        }
+
+        // Non-zero map_origin shifts solid tile to [132..148) x [66..82).
+        const wope::Vec2 origin{100.0F, 50.0F};
+        const wope::Vec2 pushed_origin = wope::spatial::resolve_circle_tilemap(
+            map, {129.0F, 74.0F}, 6.0F, wope::tile_flag::kSolid, true, origin);
+        if (pushed_origin.x > 126.01F || std::abs(pushed_origin.y - 74.0F) > 0.01F) {
+            return 101;
+        }
+
+        // NaN radius/center guard returns input without crashing; clamp_to_map clamps inside [r, size-r].
+        const wope::Vec2 clamped = wope::spatial::resolve_circle_tilemap(map, {-10.0F, 200.0F}, 6.0F);
+        if (clamped.x < 5.99F || clamped.y > 58.01F) {
+            return 101;
+        }
+        const wope::Vec2 bad_r = wope::spatial::resolve_circle_tilemap(
+            map, {20.0F, 20.0F}, std::numeric_limits<wope::f32>::quiet_NaN());
+        if (std::abs(bad_r.x - 20.0F) > 0.01F) {
+            return 101;
+        }
+
+        // UniformGrid2D basic insert, query_aabb, query_radius, clear, and invalid configure.
+        wope::spatial::UniformGrid2D grid(256.0F, 256.0F, 32.0F);
+        if (grid.empty() || grid.cols() != 8U || grid.rows() != 8U) {
+            return 101;
+        }
+        grid.insert(10U, {16.0F, 16.0F});
+        grid.insert(20U, {40.0F, 16.0F});
+        grid.insert(30U, {200.0F, 200.0F});
+
+        wope::u32 hit_mask = 0U;
+        grid.query_radius({20.0F, 16.0F}, 24.0F, [&](wope::u32 id) { hit_mask |= (1U << (id / 10U)); });
+        if ((hit_mask & (1U << 1U)) == 0U || (hit_mask & (1U << 2U)) == 0U ||
+            (hit_mask & (1U << 3U)) != 0U) {
+            return 101;
+        }
+
+        grid.clear();
+        wope::u32 after_clear = 0U;
+        grid.query_aabb({0.0F, 0.0F}, {256.0F, 256.0F}, [&](wope::u32) { ++after_clear; });
+        if (after_clear != 0U) {
+            return 101;
+        }
+
+        // Negative / NaN query_radius and invalid configure safety.
+        grid.insert(1U, {10.0F, 10.0F});
+        wope::u32 bad_hits = 0U;
+        grid.query_radius({10.0F, 10.0F}, -5.0F, [&](wope::u32) { ++bad_hits; });
+        grid.query_radius({10.0F, 10.0F}, std::numeric_limits<wope::f32>::quiet_NaN(),
+                          [&](wope::u32) { ++bad_hits; });
+        if (bad_hits != 0U) {
+            return 101;
+        }
+        grid.configure(0.0F, 128.0F, 32.0F);
+        if (!grid.empty()) {
+            return 101;
+        }
+        grid.configure(128.0F, 128.0F, std::numeric_limits<wope::f32>::quiet_NaN());
+        if (!grid.empty()) {
+            return 101;
+        }
+    }
+
+    // 102. wope::fx::FloatingTextBuffer & procedural FX helpers (dashed circle, pulse ring, lightning).
+    {
+        wope::fx::FloatingTextBuffer ftb(3U);
+        if (!ftb.empty() || ftb.capacity() != 3U) {
+            return 102;
+        }
+        // Empty text or non-positive life ignored.
+        ftb.emit(wope::fx::FloatingText{.pos = {10.0F, 10.0F}, .text = "", .life = 0.5F});
+        ftb.emit(wope::fx::FloatingText{.pos = {10.0F, 10.0F}, .text = "0", .life = 0.0F});
+        if (!ftb.empty()) {
+            return 102;
+        }
+        for (int i = 0; i < 5; ++i) {
+            ftb.emit(wope::fx::FloatingText{
+                .pos = {static_cast<wope::f32>(i * 10), 20.0F},
+                .vel = {0.0F, -20.0F},
+                .text = std::to_string(i + 1),
+                .life = 0.5F,
+            });
+        }
+        if (ftb.size() != 3U) {
+            return 102;
+        }
+        ftb.update(0.25F);
+        if (ftb.size() != 3U) {
+            return 102;
+        }
+
+        wope::Renderer dummy_renderer{};
+        ftb.render(dummy_renderer, {0.0F, 0.0F}, {320.0F, 240.0F}, 1.0F);
+
+        ftb.update(0.5F);
+        if (!ftb.empty()) {
+            return 102;
+        }
+        ftb.set_capacity(0U);
+        ftb.emit(wope::fx::FloatingText{.pos = {0.0F, 0.0F}, .text = "99", .life = 1.0F});
+        if (!ftb.empty()) {
+            return 102;
+        }
+
+        // Exercise procedural FX helpers with normal and degenerate inputs.
+        wope::fx::draw_dashed_circle(dummy_renderer, {100.0F, 100.0F}, 24.0F,
+                                     {255U, 255U, 255U, 255U}, 0.5F, 24U);
+        wope::fx::draw_dashed_circle(dummy_renderer, {100.0F, 100.0F}, 0.0F,
+                                     {255U, 255U, 255U, 255U}, 0.0F, 0U);
+        wope::fx::draw_pulse_ring(dummy_renderer, {80.0F, 80.0F}, 32.0F, 0.5F,
+                                  {200U, 40U, 60U, 255U});
+        wope::fx::draw_pulse_ring(dummy_renderer, {80.0F, 80.0F}, -4.0F, 2.0F,
+                                  {200U, 40U, 60U, 255U});
+        wope::fx::draw_lightning_bolt(dummy_renderer, {50.0F, 0.0F}, {50.0F, 120.0F},
+                                      {86U, 214U, 252U, 255U}, {255U, 255U, 255U, 255U}, 6U, 6.0F,
+                                      42U);
+        wope::fx::draw_lightning_bolt(dummy_renderer, {50.0F, 50.0F}, {50.0F, 50.0F},
+                                      {86U, 214U, 252U, 255U});
+    }
+
+    // 103. wope::ui::BannerState, shadowed text, marked progress bar, and draw_banner.
+    {
+        wope::ui::BannerState banner{};
+        if (banner.active()) {
+            return 103;
+        }
+        banner.show("BOSS APPROACHING", 1.5F, {250U, 210U, 68U, 255U});
+        if (!banner.active()) {
+            return 103;
+        }
+        wope::Renderer dummy_renderer{};
+        wope::ui::draw_banner(dummy_renderer, banner, 160.0F, 30.0F, 300.0F,
+                              {16U, 14U, 24U, 255U});
+        banner.update(1.0F);
+        if (!banner.active()) {
+            return 103;
+        }
+        banner.update(0.6F);
+        if (banner.active()) {
+            return 103;
+        }
+        banner.show("TEMP", 2.0F, {255U, 255U, 255U, 255U});
+        banner.clear();
+        if (banner.active()) {
+            return 103;
+        }
+
+        wope::ui::draw_shadowed_text(dummy_renderer, {10.0F, 10.0F}, "HELLO",
+                                     {255U, 255U, 255U, 255U});
+        wope::ui::draw_centered_shadowed_text(dummy_renderer, 160.0F, 20.0F, "CENTER",
+                                              {250U, 210U, 68U, 255U});
+        const std::array<wope::f32, 4> markers{-0.1F, 0.30F, 0.65F, 1.5F};
+        wope::ui::draw_marked_progress_bar(dummy_renderer, {20.0F, 200.0F, 200.0F, 8.0F}, 0.5F,
+                                           {220U, 40U, 60U, 255U}, {20U, 20U, 30U, 255U},
+                                           {80U, 80U, 100U, 255U}, markers,
+                                           {250U, 210U, 68U, 255U});
+    }
+
+    // 104. wope::sample_menu_input & wope::ModalInputLock.
+    {
+        wope::Input menu_in{};
+        menu_in.begin_frame();
+        menu_in.set_key_state(wope::KeyCode::W, true);
+        menu_in.set_key_state(wope::KeyCode::Enter, true);
+        menu_in.set_key_state(wope::KeyCode::P, true);
+        const auto nav1 = wope::sample_menu_input(menu_in, 0U);
+        if (!nav1.up || nav1.down || !nav1.confirm || !nav1.pause || nav1.cancel) {
+            return 104;
+        }
+        // Holding keys on next frame must not fire one-shot edges.
+        menu_in.begin_frame();
+        const auto nav2 = wope::sample_menu_input(menu_in, 0U);
+        if (nav2.up || nav2.confirm || nav2.pause) {
+            return 104;
+        }
+        // Gamepad edge detection.
+        menu_in.set_gamepad_connected(0U, true);
+        menu_in.set_gamepad_button(0U, wope::GamepadButton::DPadRight, true);
+        menu_in.set_gamepad_button(0U, wope::GamepadButton::East, true);
+        const auto nav3 = wope::sample_menu_input(menu_in, 0U);
+        if (!nav3.right || !nav3.cancel || nav3.left) {
+            return 104;
+        }
+
+        wope::ModalInputLock lock{};
+        if (!lock.ready() || lock.remaining() != 0.0F) {
+            return 104;
+        }
+        lock.lock(0.25F);
+        if (lock.ready()) {
+            return 104;
+        }
+        lock.update(0.10F);
+        if (lock.ready() || lock.remaining() <= 0.10F) {
+            return 104;
+        }
+        lock.update(0.20F);
+        if (!lock.ready() || lock.remaining() != 0.0F) {
+            return 104;
+        }
+        lock.lock(1.0F);
+        lock.clear();
+        if (!lock.ready()) {
+            return 104;
+        }
+    }
+
+    // 105. sprite_grid_rect & AudioDevice::play_sequence edge cases.
+    {
+        constexpr wope::RectF r0 = wope::components::sprite_grid_rect(5U, 4U, 16U, 16U);
+        constexpr wope::RectF r_bad = wope::components::sprite_grid_rect(5U, 0U, 16U, 16U);
+        if (r0.x != 16.0F || r0.y != 16.0F || r0.w != 16.0F || r0.h != 16.0F ||
+            r_bad.w != 0.0F || r_bad.h != 0.0F) {
+            return 105;
+        }
+
+        wope::AudioDevice uninit_audio{};
+        const std::array<wope::ToneParams, 2> seq{{
+            {440.0F, 440.0F, 0.05F, 0.2F, wope::SynthWaveform::Square, 0.0F},
+            {660.0F, 660.0F, 0.05F, 0.2F, wope::SynthWaveform::Triangle, 0.05F},
+        }};
+        uninit_audio.play_sequence(seq, 1.0F);
+        uninit_audio.play_sequence({}, 1.0F);
+        uninit_audio.play_sequence(seq, std::numeric_limits<wope::f32>::quiet_NaN());
+        uninit_audio.play_sequence(seq, -1.0F);
+    }
+
     return 0;
 }
