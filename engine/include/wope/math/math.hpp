@@ -180,4 +180,272 @@ inline constexpr f32 kTwoPi = 6.28318530F;
     return wrap_angle(from + wrap_angle(to - from) * t);
 }
 
+// --- 3D Vector & Matrix Math (right-handed, column-major Mat4) ---
+
+[[nodiscard]] constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept {
+    return Vec3{a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+[[nodiscard]] constexpr Vec3 operator-(Vec3 a, Vec3 b) noexcept {
+    return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+[[nodiscard]] constexpr Vec3 operator-(Vec3 v) noexcept {
+    return Vec3{-v.x, -v.y, -v.z};
+}
+
+[[nodiscard]] constexpr Vec3 operator*(Vec3 v, f32 s) noexcept {
+    return Vec3{v.x * s, v.y * s, v.z * s};
+}
+
+[[nodiscard]] constexpr Vec3 operator*(f32 s, Vec3 v) noexcept {
+    return Vec3{v.x * s, v.y * s, v.z * s};
+}
+
+[[nodiscard]] constexpr Vec3 operator/(Vec3 v, f32 s) noexcept {
+    return Vec3{v.x / s, v.y / s, v.z / s};
+}
+
+constexpr Vec3& operator+=(Vec3& a, Vec3 b) noexcept {
+    a.x += b.x;
+    a.y += b.y;
+    a.z += b.z;
+    return a;
+}
+
+constexpr Vec3& operator-=(Vec3& a, Vec3 b) noexcept {
+    a.x -= b.x;
+    a.y -= b.y;
+    a.z -= b.z;
+    return a;
+}
+
+constexpr Vec3& operator*=(Vec3& v, f32 s) noexcept {
+    v.x *= s;
+    v.y *= s;
+    v.z *= s;
+    return v;
+}
+
+constexpr Vec3& operator/=(Vec3& v, f32 s) noexcept {
+    v.x /= s;
+    v.y /= s;
+    v.z /= s;
+    return v;
+}
+
+[[nodiscard]] constexpr bool operator==(Vec3 a, Vec3 b) noexcept {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+[[nodiscard]] constexpr f32 dot(Vec3 a, Vec3 b) noexcept {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+[[nodiscard]] constexpr Vec3 cross(Vec3 a, Vec3 b) noexcept {
+    return Vec3{
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    };
+}
+
+[[nodiscard]] constexpr f32 length_sq(Vec3 v) noexcept {
+    return dot(v, v);
+}
+
+[[nodiscard]] inline f32 length(Vec3 v) noexcept {
+    return std::sqrt(length_sq(v));
+}
+
+[[nodiscard]] constexpr f32 distance_sq(Vec3 a, Vec3 b) noexcept {
+    return length_sq(b - a);
+}
+
+[[nodiscard]] inline f32 distance(Vec3 a, Vec3 b) noexcept {
+    return length(b - a);
+}
+
+[[nodiscard]] inline Vec3 normalized(Vec3 v) noexcept {
+    const f32 len_sq = length_sq(v);
+    if (len_sq <= 1.0e-10F) {
+        return Vec3{0.0F, 0.0F, 0.0F};
+    }
+    const f32 inv_len = 1.0F / std::sqrt(len_sq);
+    return Vec3{v.x * inv_len, v.y * inv_len, v.z * inv_len};
+}
+
+[[nodiscard]] constexpr Vec3 lerp(Vec3 a, Vec3 b, f32 t) noexcept {
+    return Vec3{
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+    };
+}
+
+[[nodiscard]] constexpr Vec4 operator+(Vec4 a, Vec4 b) noexcept {
+    return Vec4{a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w};
+}
+
+[[nodiscard]] constexpr Vec4 operator-(Vec4 a, Vec4 b) noexcept {
+    return Vec4{a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w};
+}
+
+[[nodiscard]] constexpr Vec4 operator*(Vec4 v, f32 s) noexcept {
+    return Vec4{v.x * s, v.y * s, v.z * s, v.w * s};
+}
+
+[[nodiscard]] constexpr Vec4 lerp(Vec4 a, Vec4 b, f32 t) noexcept {
+    return Vec4{
+        a.x + (b.x - a.x) * t,
+        a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t,
+        a.w + (b.w - a.w) * t,
+    };
+}
+
+[[nodiscard]] constexpr Mat4 mat4_identity() noexcept {
+    return Mat4{};
+}
+
+[[nodiscard]] constexpr Mat4 mat4_translation(Vec3 t) noexcept {
+    Mat4 m{};
+    m.elements[12] = t.x;
+    m.elements[13] = t.y;
+    m.elements[14] = t.z;
+    return m;
+}
+
+[[nodiscard]] constexpr Mat4 mat4_scale(Vec3 s) noexcept {
+    Mat4 m{};
+    m.elements[0] = s.x;
+    m.elements[5] = s.y;
+    m.elements[10] = s.z;
+    return m;
+}
+
+[[nodiscard]] inline Mat4 mat4_rotation_x(f32 radians) noexcept {
+    const f32 c = std::cos(radians);
+    const f32 s = std::sin(radians);
+    Mat4 m{};
+    m.elements[5] = c;
+    m.elements[6] = s;
+    m.elements[9] = -s;
+    m.elements[10] = c;
+    return m;
+}
+
+[[nodiscard]] inline Mat4 mat4_rotation_y(f32 radians) noexcept {
+    const f32 c = std::cos(radians);
+    const f32 s = std::sin(radians);
+    Mat4 m{};
+    m.elements[0] = c;
+    m.elements[2] = -s;
+    m.elements[8] = s;
+    m.elements[10] = c;
+    return m;
+}
+
+[[nodiscard]] inline Mat4 mat4_rotation_z(f32 radians) noexcept {
+    const f32 c = std::cos(radians);
+    const f32 s = std::sin(radians);
+    Mat4 m{};
+    m.elements[0] = c;
+    m.elements[1] = s;
+    m.elements[4] = -s;
+    m.elements[5] = c;
+    return m;
+}
+
+[[nodiscard]] inline Mat4 mat4_perspective(f32 fov_y_rad, f32 aspect, f32 near_z,
+                                           f32 far_z) noexcept {
+    Mat4 m{};
+    for (f32& e : m.elements) {
+        e = 0.0F;
+    }
+    const f32 safe_aspect = aspect > 1.0e-5F ? aspect : 1.0F;
+    const f32 safe_near = near_z > 1.0e-5F ? near_z : 0.1F;
+    const f32 safe_far = far_z > safe_near + 1.0e-4F ? far_z : (safe_near + 100.0F);
+    const f32 half_tan = std::tan(std::clamp(fov_y_rad, 0.05F, kPi - 0.05F) * 0.5F);
+    const f32 f = 1.0F / half_tan;
+
+    m.elements[0] = f / safe_aspect;
+    m.elements[5] = f;
+    m.elements[10] = (safe_far + safe_near) / (safe_near - safe_far);
+    m.elements[11] = -1.0F;
+    m.elements[14] = (2.0F * safe_far * safe_near) / (safe_near - safe_far);
+    return m;
+}
+
+[[nodiscard]] inline Mat4 mat4_look_at(Vec3 eye, Vec3 target, Vec3 up) noexcept {
+    const Vec3 f = normalized(target - eye);
+    Vec3 s = normalized(cross(f, up));
+    if (length_sq(s) <= 1.0e-8F) {
+        // Fallback up vector when looking nearly straight along `up`.
+        s = normalized(cross(f, Vec3{0.0F, 0.0F, -1.0F}));
+    }
+    const Vec3 u = cross(s, f);
+
+    Mat4 m{};
+    m.elements[0] = s.x;
+    m.elements[4] = s.y;
+    m.elements[8] = s.z;
+    m.elements[12] = -dot(s, eye);
+
+    m.elements[1] = u.x;
+    m.elements[5] = u.y;
+    m.elements[9] = u.z;
+    m.elements[13] = -dot(u, eye);
+
+    m.elements[2] = -f.x;
+    m.elements[6] = -f.y;
+    m.elements[10] = -f.z;
+    m.elements[14] = dot(f, eye);
+
+    m.elements[3] = 0.0F;
+    m.elements[7] = 0.0F;
+    m.elements[11] = 0.0F;
+    m.elements[15] = 1.0F;
+    return m;
+}
+
+[[nodiscard]] constexpr Mat4 operator*(const Mat4& a, const Mat4& b) noexcept {
+    Mat4 out{};
+    for (u32 col = 0U; col < 4U; ++col) {
+        for (u32 row = 0U; row < 4U; ++row) {
+            out.elements[col * 4U + row] =
+                a.elements[0U * 4U + row] * b.elements[col * 4U + 0U] +
+                a.elements[1U * 4U + row] * b.elements[col * 4U + 1U] +
+                a.elements[2U * 4U + row] * b.elements[col * 4U + 2U] +
+                a.elements[3U * 4U + row] * b.elements[col * 4U + 3U];
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] constexpr Vec4 operator*(const Mat4& m, Vec4 v) noexcept {
+    return Vec4{
+        m.elements[0] * v.x + m.elements[4] * v.y + m.elements[8] * v.z + m.elements[12] * v.w,
+        m.elements[1] * v.x + m.elements[5] * v.y + m.elements[9] * v.z + m.elements[13] * v.w,
+        m.elements[2] * v.x + m.elements[6] * v.y + m.elements[10] * v.z + m.elements[14] * v.w,
+        m.elements[3] * v.x + m.elements[7] * v.y + m.elements[11] * v.z + m.elements[15] * v.w,
+    };
+}
+
+[[nodiscard]] constexpr Vec3 transform_point(const Mat4& m, Vec3 p) noexcept {
+    return Vec3{
+        m.elements[0] * p.x + m.elements[4] * p.y + m.elements[8] * p.z + m.elements[12],
+        m.elements[1] * p.x + m.elements[5] * p.y + m.elements[9] * p.z + m.elements[13],
+        m.elements[2] * p.x + m.elements[6] * p.y + m.elements[10] * p.z + m.elements[14],
+    };
+}
+
+[[nodiscard]] constexpr Vec3 transform_vector(const Mat4& m, Vec3 v) noexcept {
+    return Vec3{
+        m.elements[0] * v.x + m.elements[4] * v.y + m.elements[8] * v.z,
+        m.elements[1] * v.x + m.elements[5] * v.y + m.elements[9] * v.z,
+        m.elements[2] * v.x + m.elements[6] * v.y + m.elements[10] * v.z,
+    };
+}
+
 }  // namespace wope

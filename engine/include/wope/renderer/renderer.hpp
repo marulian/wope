@@ -40,6 +40,12 @@ public:
     [[nodiscard]] TextureHandle create_texture_rgba(
         u32 width, u32 height, const u8* rgba_pixels,
         TextureAlphaMode alpha_mode = TextureAlphaMode::Cutout);
+    [[nodiscard]] TextureHandle create_streaming_texture_rgba(
+        u32 width, u32 height, ScaleMode scale_mode = ScaleMode::PixelArt,
+        TextureAlphaMode alpha_mode = TextureAlphaMode::Opaque);
+    bool update_texture_rgba(TextureHandle handle, u32 width, u32 height,
+                             const u8* rgba_pixels,
+                             TextureAlphaMode alpha_mode = TextureAlphaMode::Opaque);
     [[nodiscard]] TextureHandle create_render_target(
         u32 width, u32 height, ScaleMode scale_mode = ScaleMode::PixelArt,
         TextureAlphaMode alpha_mode = TextureAlphaMode::Opaque);

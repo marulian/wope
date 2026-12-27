@@ -55,6 +55,7 @@
 #include "wope/renderer/pixel_canvas_stack.hpp"
 #include "wope/renderer/render_types.hpp"
 #include "wope/renderer/renderer.hpp"
+#include "wope/renderer/renderer3d.hpp"
 #include "wope/renderer/ui.hpp"
 #include "wope/renderer/weather_fx.hpp"
 #include "wope/scene/scene.hpp"

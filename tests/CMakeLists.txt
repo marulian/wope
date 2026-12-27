@@ -72,6 +72,31 @@ if(WOPE_BUILD_TANK_U)
     add_test(NAME wope_tank_u_test COMMAND wope_tank_u_test)
 endif()
 
+if(WOPE_BUILD_TANK_U_3D)
+    add_executable(wope_tank_u_3d_test
+        tank_u_3d_test.cpp
+    )
+
+    target_link_libraries(wope_tank_u_3d_test
+        PRIVATE
+            wope_tank_u_3d_core
+            wope::engine
+            wope_project_options
+    )
+
+    if(WIN32)
+        add_custom_command(TARGET wope_tank_u_3d_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_tank_u_3d_test>>,copy_if_different,true>
+                $<TARGET_RUNTIME_DLLS:wope_tank_u_3d_test>
+                $<TARGET_FILE_DIR:wope_tank_u_3d_test>
+            COMMAND_EXPAND_LISTS
+            COMMENT "Copying runtime DLLs for wope_tank_u_3d_test if present"
+        )
+    endif()
+
+    add_test(NAME wope_tank_u_3d_test COMMAND wope_tank_u_3d_test)
+endif()
+
 if(WOPE_BUILD_CRIMSON_SURVIVOR)
     add_executable(wope_crimson_survivor_test
         crimson_survivor_test.cpp

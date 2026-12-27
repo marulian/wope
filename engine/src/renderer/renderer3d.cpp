@@ -1,0 +1,807 @@
+#include "wope/renderer/renderer3d.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace wope {
+
+namespace {
+
+constexpr std::array<u8, 16> kBayer4x4 = {
+    0U,  8U,  2U,  10U,
+    12U, 4U,  14U, 6U,
+    3U,  11U, 1U,  9U,
+    15U, 7U,  13U, 5U,
+};
+
+[[nodiscard]] inline u8 clamp_u8(f32 v) noexcept {
+    if (v <= 0.0F) {
+        return 0U;
+    }
+    if (v >= 255.0F) {
+        return 255U;
+    }
+    return static_cast<u8>(v + 0.5F);
+}
+
+struct Mat3 {
+    f32 m[9]{
+        1.0F, 0.0F, 0.0F,
+        0.0F, 1.0F, 0.0F,
+        0.0F, 0.0F, 1.0F,
+    };
+};
+
+/// Computes the cofactor matrix (inverse-transpose up to positive scale) of the upper 3x3 of a column-major Mat4.
+[[nodiscard]] inline Mat3 compute_normal_matrix(const Mat4& model) noexcept {
+    const f32 a00 = model.elements[0];
+    const f32 a10 = model.elements[1];
+    const f32 a20 = model.elements[2];
+    const f32 a01 = model.elements[4];
+    const f32 a11 = model.elements[5];
+    const f32 a21 = model.elements[6];
+    const f32 a02 = model.elements[8];
+    const f32 a12 = model.elements[9];
+    const f32 a22 = model.elements[10];
+
+    Mat3 n{};
+    // Column 0
+    n.m[0] = a11 * a22 - a12 * a21;
+    n.m[1] = a02 * a21 - a01 * a22;
+    n.m[2] = a01 * a12 - a02 * a11;
+    // Column 1
+    n.m[3] = a12 * a20 - a10 * a22;
+    n.m[4] = a00 * a22 - a02 * a20;
+    n.m[5] = a02 * a10 - a00 * a12;
+    // Column 2
+    n.m[6] = a10 * a21 - a11 * a20;
+    n.m[7] = a01 * a20 - a00 * a21;
+    n.m[8] = a00 * a11 - a01 * a10;
+
+    // Preserve outward orientation if determinant is negative (reflected transform).
+    const f32 det = a00 * n.m[0] + a01 * n.m[3] + a02 * n.m[6];
+    if (det < 0.0F) {
+        for (f32& c : n.m) {
+            c = -c;
+        }
+    }
+    return n;
+}
+
+[[nodiscard]] inline Vec3 mul_mat3(const Mat3& m, Vec3 v) noexcept {
+    return Vec3{
+        m.m[0] * v.x + m.m[3] * v.y + m.m[6] * v.z,
+        m.m[1] * v.x + m.m[4] * v.y + m.m[7] * v.z,
+        m.m[2] * v.x + m.m[5] * v.y + m.m[8] * v.z,
+    };
+}
+
+[[nodiscard]] inline f32 edge_func(f32 ax, f32 ay, f32 bx, f32 by, f32 px, f32 py) noexcept {
+    return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+}
+
+}  // namespace
+
+void Mesh3D::append_quad(const Vertex3D& v0, const Vertex3D& v1, const Vertex3D& v2,
+                         const Vertex3D& v3) {
+    const u32 base = static_cast<u32>(vertices.size());
+    vertices.push_back(v0);
+    vertices.push_back(v1);
+    vertices.push_back(v2);
+    vertices.push_back(v3);
+    indices.push_back(base + 0U);
+    indices.push_back(base + 1U);
+    indices.push_back(base + 2U);
+    indices.push_back(base + 0U);
+    indices.push_back(base + 2U);
+    indices.push_back(base + 3U);
+}
+
+void Mesh3D::append_triangle(const Vertex3D& v0, const Vertex3D& v1, const Vertex3D& v2) {
+    const u32 base = static_cast<u32>(vertices.size());
+    vertices.push_back(v0);
+    vertices.push_back(v1);
+    vertices.push_back(v2);
+    indices.push_back(base + 0U);
+    indices.push_back(base + 1U);
+    indices.push_back(base + 2U);
+}
+
+void Mesh3D::append_box(Vec3 center, Vec3 half_extents, Color color, u8 face_mask, Vec2 uv_scale) {
+    const f32 x0 = center.x - half_extents.x;
+    const f32 x1 = center.x + half_extents.x;
+    const f32 y0 = center.y - half_extents.y;
+    const f32 y1 = center.y + half_extents.y;
+    const f32 z0 = center.z - half_extents.z;
+    const f32 z1 = center.z + half_extents.z;
+    const f32 u1 = uv_scale.x;
+    const f32 v1 = uv_scale.y;
+
+    // All faces wound CCW when viewed from outside (+normal side).
+    if ((face_mask & box_face::kPosY) != 0U) {
+        const Vec3 n{0.0F, 1.0F, 0.0F};
+        append_quad({{x0, y1, z1}, n, {0.0F, v1}, color},
+                    {{x1, y1, z1}, n, {u1, v1}, color},
+                    {{x1, y1, z0}, n, {u1, 0.0F}, color},
+                    {{x0, y1, z0}, n, {0.0F, 0.0F}, color});
+    }
+    if ((face_mask & box_face::kNegY) != 0U) {
+        const Vec3 n{0.0F, -1.0F, 0.0F};
+        append_quad({{x0, y0, z0}, n, {0.0F, 0.0F}, color},
+                    {{x1, y0, z0}, n, {u1, 0.0F}, color},
+                    {{x1, y0, z1}, n, {u1, v1}, color},
+                    {{x0, y0, z1}, n, {0.0F, v1}, color});
+    }
+    if ((face_mask & box_face::kPosZ) != 0U) {
+        const Vec3 n{0.0F, 0.0F, 1.0F};
+        append_quad({{x0, y0, z1}, n, {0.0F, v1}, color},
+                    {{x1, y0, z1}, n, {u1, v1}, color},
+                    {{x1, y1, z1}, n, {u1, 0.0F}, color},
+                    {{x0, y1, z1}, n, {0.0F, 0.0F}, color});
+    }
+    if ((face_mask & box_face::kNegZ) != 0U) {
+        const Vec3 n{0.0F, 0.0F, -1.0F};
+        append_quad({{x1, y0, z0}, n, {0.0F, v1}, color},
+                    {{x0, y0, z0}, n, {u1, v1}, color},
+                    {{x0, y1, z0}, n, {u1, 0.0F}, color},
+                    {{x1, y1, z0}, n, {0.0F, 0.0F}, color});
+    }
+    if ((face_mask & box_face::kPosX) != 0U) {
+        const Vec3 n{1.0F, 0.0F, 0.0F};
+        append_quad({{x1, y0, z1}, n, {0.0F, v1}, color},
+                    {{x1, y0, z0}, n, {u1, v1}, color},
+                    {{x1, y1, z0}, n, {u1, 0.0F}, color},
+                    {{x1, y1, z1}, n, {0.0F, 0.0F}, color});
+    }
+    if ((face_mask & box_face::kNegX) != 0U) {
+        const Vec3 n{-1.0F, 0.0F, 0.0F};
+        append_quad({{x0, y0, z0}, n, {0.0F, v1}, color},
+                    {{x0, y0, z1}, n, {u1, v1}, color},
+                    {{x0, y1, z1}, n, {u1, 0.0F}, color},
+                    {{x0, y1, z0}, n, {0.0F, 0.0F}, color});
+    }
+}
+
+void Mesh3D::append_tapered_box(Vec3 center, Vec3 bottom_half, Vec3 top_half, f32 half_height,
+                                Color color, u8 face_mask) {
+    const f32 y0 = center.y - half_height;
+    const f32 y1 = center.y + half_height;
+
+    const Vec3 b00{center.x - bottom_half.x, y0, center.z - bottom_half.z};
+    const Vec3 b10{center.x + bottom_half.x, y0, center.z - bottom_half.z};
+    const Vec3 b11{center.x + bottom_half.x, y0, center.z + bottom_half.z};
+    const Vec3 b01{center.x - bottom_half.x, y0, center.z + bottom_half.z};
+
+    const Vec3 t00{center.x - top_half.x, y1, center.z - top_half.z};
+    const Vec3 t10{center.x + top_half.x, y1, center.z - top_half.z};
+    const Vec3 t11{center.x + top_half.x, y1, center.z + top_half.z};
+    const Vec3 t01{center.x - top_half.x, y1, center.z + top_half.z};
+
+    const auto emit_face = [&](Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3) {
+        const Vec3 n = normalized(cross(p1 - p0, p2 - p0));
+        append_quad({p0, n, {0.0F, 1.0F}, color},
+                    {p1, n, {1.0F, 1.0F}, color},
+                    {p2, n, {1.0F, 0.0F}, color},
+                    {p3, n, {0.0F, 0.0F}, color});
+    };
+
+    if ((face_mask & box_face::kPosY) != 0U) {
+        emit_face(t01, t11, t10, t00);
+    }
+    if ((face_mask & box_face::kNegY) != 0U) {
+        emit_face(b00, b10, b11, b01);
+    }
+    if ((face_mask & box_face::kPosZ) != 0U) {
+        emit_face(b01, b11, t11, t01);
+    }
+    if ((face_mask & box_face::kNegZ) != 0U) {
+        emit_face(b10, b00, t00, t10);
+    }
+    if ((face_mask & box_face::kPosX) != 0U) {
+        emit_face(b11, b10, t10, t11);
+    }
+    if ((face_mask & box_face::kNegX) != 0U) {
+        emit_face(b00, b01, t01, t00);
+    }
+}
+
+void Mesh3D::append_cylinder(Vec3 center, f32 radius, f32 height, u32 segments, Color color,
+                             bool cap_top, bool cap_bottom) {
+    const u32 segs = std::max(3U, segments);
+    const f32 y0 = center.y - height * 0.5F;
+    const f32 y1 = center.y + height * 0.5F;
+    const f32 step = kTwoPi / static_cast<f32>(segs);
+
+    for (u32 i = 0U; i < segs; ++i) {
+        const f32 a0 = static_cast<f32>(i) * step;
+        const f32 a1 = static_cast<f32>(i + 1U) * step;
+        const f32 c0 = std::cos(a0);
+        const f32 s0 = std::sin(a0);
+        const f32 c1 = std::cos(a1);
+        const f32 s1 = std::sin(a1);
+
+        const Vec3 p00{center.x + c0 * radius, y0, center.z + s0 * radius};
+        const Vec3 p10{center.x + c1 * radius, y0, center.z + s1 * radius};
+        const Vec3 p11{center.x + c1 * radius, y1, center.z + s1 * radius};
+        const Vec3 p01{center.x + c0 * radius, y1, center.z + s0 * radius};
+
+        const Vec3 n0{c0, 0.0F, s0};
+        const Vec3 n1{c1, 0.0F, s1};
+        const f32 u0 = static_cast<f32>(i) / static_cast<f32>(segs);
+        const f32 u1 = static_cast<f32>(i + 1U) / static_cast<f32>(segs);
+
+        // CCW viewed from outside (angle increases from +X toward +Z, which is clockwise from +Y,
+        // so outward CCW order is p10 -> p00 -> p01 -> p11).
+        append_quad({p10, n1, {u1, 1.0F}, color},
+                    {p00, n0, {u0, 1.0F}, color},
+                    {p01, n0, {u0, 0.0F}, color},
+                    {p11, n1, {u1, 0.0F}, color});
+
+        if (cap_top) {
+            const Vec3 tn{0.0F, 1.0F, 0.0F};
+            append_triangle({{center.x, y1, center.z}, tn, {0.5F, 0.5F}, color},
+                            {p11, tn, {0.5F + c1 * 0.5F, 0.5F + s1 * 0.5F}, color},
+                            {p01, tn, {0.5F + c0 * 0.5F, 0.5F + s0 * 0.5F}, color});
+        }
+        if (cap_bottom) {
+            const Vec3 bn{0.0F, -1.0F, 0.0F};
+            append_triangle({{center.x, y0, center.z}, bn, {0.5F, 0.5F}, color},
+                            {p00, bn, {0.5F + c0 * 0.5F, 0.5F + s0 * 0.5F}, color},
+                            {p10, bn, {0.5F + c1 * 0.5F, 0.5F + s1 * 0.5F}, color});
+        }
+    }
+}
+
+void Mesh3D::append_octahedron(Vec3 center, Vec3 radii, Color color) {
+    const Vec3 top{center.x, center.y + radii.y, center.z};
+    const Vec3 bot{center.x, center.y - radii.y, center.z};
+    const Vec3 px{center.x + radii.x, center.y, center.z};
+    const Vec3 nx{center.x - radii.x, center.y, center.z};
+    const Vec3 pz{center.x, center.y, center.z + radii.z};
+    const Vec3 nz{center.x, center.y, center.z - radii.z};
+
+    const auto emit_tri = [&](Vec3 a, Vec3 b, Vec3 c) {
+        const Vec3 n = normalized(cross(b - a, c - a));
+        append_triangle({a, n, {0.5F, 0.0F}, color},
+                        {b, n, {0.0F, 1.0F}, color},
+                        {c, n, {1.0F, 1.0F}, color});
+    };
+
+    // Upper 4 faces (CCW from outside)
+    emit_tri(top, nx, pz);
+    emit_tri(top, pz, px);
+    emit_tri(top, px, nz);
+    emit_tri(top, nz, nx);
+    // Lower 4 faces (CCW from outside)
+    emit_tri(bot, pz, nx);
+    emit_tri(bot, px, pz);
+    emit_tri(bot, nz, px);
+    emit_tri(bot, nx, nz);
+}
+
+bool Camera3D::project_to_screen(Vec3 world_pos, u32 viewport_w, u32 viewport_h, Vec2& out_screen,
+                                 f32* out_depth) const noexcept {
+    if (viewport_w == 0U || viewport_h == 0U) {
+        return false;
+    }
+    const f32 aspect = static_cast<f32>(viewport_w) / static_cast<f32>(viewport_h);
+    const Vec4 clip = view_projection(aspect) * Vec4{world_pos.x, world_pos.y, world_pos.z, 1.0F};
+    if (clip.w <= 1.0e-5F || clip.z < -clip.w) {
+        return false;
+    }
+    const f32 inv_w = 1.0F / clip.w;
+    const f32 ndc_x = clip.x * inv_w;
+    const f32 ndc_y = clip.y * inv_w;
+    const f32 ndc_z = clip.z * inv_w;
+
+    out_screen.x = (ndc_x * 0.5F + 0.5F) * static_cast<f32>(viewport_w);
+    out_screen.y = (0.5F - ndc_y * 0.5F) * static_cast<f32>(viewport_h);
+    if (out_depth != nullptr) {
+        *out_depth = ndc_z * 0.5F + 0.5F;
+    }
+    return true;
+}
+
+Rasterizer3D::Rasterizer3D(u32 width, u32 height) {
+    resize(width, height);
+}
+
+void Rasterizer3D::resize(u32 width, u32 height) {
+    width_ = width;
+    height_ = height;
+    color_buffer_ = PixelBuffer(width, height, Color{0U, 0U, 0U, 255U});
+    depth_buffer_.assign(static_cast<usize>(width) * static_cast<usize>(height), 1.0F);
+    set_camera(camera_);
+}
+
+void Rasterizer3D::clear(Color bg_color) noexcept {
+    bg_color.a = 255U;
+    color_buffer_.clear(bg_color);
+    std::fill(depth_buffer_.begin(), depth_buffer_.end(), 1.0F);
+    stats_ = {};
+}
+
+void Rasterizer3D::clear_vertical_gradient(Color top_color, Color bottom_color) noexcept {
+    if (width_ > 0U && height_ > 0U) {
+        u8* dst = color_buffer_.data();
+        const f32 denom = height_ > 1U ? static_cast<f32>(height_ - 1U) : 1.0F;
+        for (u32 y = 0U; y < height_; ++y) {
+            const f32 t = static_cast<f32>(y) / denom;
+            const u8 r = clamp_u8(static_cast<f32>(top_color.r) +
+                                  (static_cast<f32>(bottom_color.r) - static_cast<f32>(top_color.r)) * t);
+            const u8 g = clamp_u8(static_cast<f32>(top_color.g) +
+                                  (static_cast<f32>(bottom_color.g) - static_cast<f32>(top_color.g)) * t);
+            const u8 b = clamp_u8(static_cast<f32>(top_color.b) +
+                                  (static_cast<f32>(bottom_color.b) - static_cast<f32>(top_color.b)) * t);
+            usize row_idx = static_cast<usize>(y) * static_cast<usize>(width_) * 4U;
+            for (u32 x = 0U; x < width_; ++x) {
+                dst[row_idx + 0U] = r;
+                dst[row_idx + 1U] = g;
+                dst[row_idx + 2U] = b;
+                dst[row_idx + 3U] = 255U;
+                row_idx += 4U;
+            }
+        }
+    }
+    std::fill(depth_buffer_.begin(), depth_buffer_.end(), 1.0F);
+    stats_ = {};
+}
+
+void Rasterizer3D::set_camera(const Camera3D& camera) noexcept {
+    camera_ = camera;
+    if (width_ > 0U && height_ > 0U) {
+        const f32 aspect = static_cast<f32>(width_) / static_cast<f32>(height_);
+        view_proj_ = camera_.view_projection(aspect);
+    }
+}
+
+void Rasterizer3D::set_light(const DirectionalLight3D& light) noexcept {
+    light_ = light;
+    light_dir_norm_ = normalized(light.direction);
+    if (length_sq(light_dir_norm_) <= 1.0e-6F) {
+        light_dir_norm_ = Vec3{0.0F, 1.0F, 0.0F};
+    }
+}
+
+void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
+    if (width_ == 0U || height_ == 0U || mesh.vertices.empty() || mesh.indices.size() < 3U) {
+        return;
+    }
+
+    const Mat4 mvp = view_proj_ * params.model;
+    const Mat3 normal_mat = compute_normal_matrix(params.model);
+    const f32 tint_r = static_cast<f32>(params.tint.r) * (1.0F / 255.0F);
+    const f32 tint_g = static_cast<f32>(params.tint.g) * (1.0F / 255.0F);
+    const f32 tint_b = static_cast<f32>(params.tint.b) * (1.0F / 255.0F);
+
+    const Vec3 sun_rgb{
+        static_cast<f32>(light_.sun_color.r) * (1.0F / 255.0F),
+        static_cast<f32>(light_.sun_color.g) * (1.0F / 255.0F),
+        static_cast<f32>(light_.sun_color.b) * (1.0F / 255.0F),
+    };
+    const Vec3 sky_rgb{
+        static_cast<f32>(light_.sky_ambient.r) * (1.0F / 255.0F),
+        static_cast<f32>(light_.sky_ambient.g) * (1.0F / 255.0F),
+        static_cast<f32>(light_.sky_ambient.b) * (1.0F / 255.0F),
+    };
+    const Vec3 gnd_rgb{
+        static_cast<f32>(light_.ground_ambient.r) * (1.0F / 255.0F),
+        static_cast<f32>(light_.ground_ambient.g) * (1.0F / 255.0F),
+        static_cast<f32>(light_.ground_ambient.b) * (1.0F / 255.0F),
+    };
+
+    const f32 fog_span = std::max(1.0e-3F, light_.fog_end - light_.fog_start);
+
+    transformed_verts_.resize(mesh.vertices.size());
+    for (usize i = 0U; i < mesh.vertices.size(); ++i) {
+        const Vertex3D& v = mesh.vertices[i];
+        ClipVertex& out = transformed_verts_[i];
+        out.clip = mvp * Vec4{v.position.x, v.position.y, v.position.z, 1.0F};
+        out.uv = v.uv;
+
+        const Vec3 base_rgb{
+            static_cast<f32>(v.color.r) * tint_r,
+            static_cast<f32>(v.color.g) * tint_g,
+            static_cast<f32>(v.color.b) * tint_b,
+        };
+
+        if (params.unlit) {
+            out.light_rgb = base_rgb;
+            out.fog_factor = 0.0F;
+        } else {
+            const Vec3 world_pos = transform_point(params.model, v.position);
+            const Vec3 world_n = normalized(mul_mat3(normal_mat, v.normal));
+
+            const f32 hemi_t = std::clamp(world_n.y * 0.5F + 0.5F, 0.0F, 1.0F);
+            const Vec3 amb_rgb = lerp(gnd_rgb, sky_rgb, hemi_t) * light_.ambient_strength;
+            const f32 ndotl = std::max(0.0F, dot(world_n, light_dir_norm_));
+            Vec3 lit = amb_rgb + sun_rgb * (ndotl * light_.diffuse_strength);
+
+            if (params.specular_strength > 0.0F && ndotl > 0.0F) {
+                const Vec3 view_dir = normalized(camera_.eye - world_pos);
+                const Vec3 half_v = normalized(light_dir_norm_ + view_dir);
+                const f32 ndoth = std::max(0.0F, dot(world_n, half_v));
+                const f32 spec = std::pow(ndoth, params.shininess) * params.specular_strength;
+                lit += sun_rgb * spec;
+            }
+
+            out.light_rgb = Vec3{
+                std::min(255.0F, base_rgb.x * lit.x),
+                std::min(255.0F, base_rgb.y * lit.y),
+                std::min(255.0F, base_rgb.z * lit.z),
+            };
+
+            if (light_.enable_fog) {
+                const f32 cam_dist = distance(world_pos, camera_.eye);
+                out.fog_factor = std::clamp((cam_dist - light_.fog_start) / fog_span, 0.0F, 0.85F);
+            } else {
+                out.fog_factor = 0.0F;
+            }
+        }
+    }
+
+    const auto lerp_clip = [](const ClipVertex& a, const ClipVertex& b, f32 t) -> ClipVertex {
+        return ClipVertex{
+            .clip = lerp(a.clip, b.clip, t),
+            .light_rgb = lerp(a.light_rgb, b.light_rgb, t),
+            .uv = lerp(a.uv, b.uv, t),
+            .fog_factor = a.fog_factor + (b.fog_factor - a.fog_factor) * t,
+        };
+    };
+
+    const usize tri_count = mesh.indices.size() / 3U;
+    stats_.triangles_submitted += static_cast<u32>(tri_count);
+
+    for (usize t = 0U; t < tri_count; ++t) {
+        const u32 i0 = mesh.indices[t * 3U + 0U];
+        const u32 i1 = mesh.indices[t * 3U + 1U];
+        const u32 i2 = mesh.indices[t * 3U + 2U];
+        if (i0 >= transformed_verts_.size() || i1 >= transformed_verts_.size() ||
+            i2 >= transformed_verts_.size()) {
+            continue;
+        }
+
+        const ClipVertex& a = transformed_verts_[i0];
+        const ClipVertex& b = transformed_verts_[i1];
+        const ClipVertex& c = transformed_verts_[i2];
+
+        // Trivial frustum reject on all 6 planes.
+        if ((a.clip.x < -a.clip.w && b.clip.x < -b.clip.w && c.clip.x < -c.clip.w) ||
+            (a.clip.x > a.clip.w && b.clip.x > b.clip.w && c.clip.x > c.clip.w) ||
+            (a.clip.y < -a.clip.w && b.clip.y < -b.clip.w && c.clip.y < -c.clip.w) ||
+            (a.clip.y > a.clip.w && b.clip.y > b.clip.w && c.clip.y > c.clip.w) ||
+            (a.clip.z > a.clip.w && b.clip.z > b.clip.w && c.clip.z > c.clip.w)) {
+            continue;
+        }
+
+        // Near-plane clipping: keep vertices with d = z_clip + w_clip >= 0 and w > 0.
+        const f32 d0 = a.clip.z + a.clip.w;
+        const f32 d1 = b.clip.z + b.clip.w;
+        const f32 d2 = c.clip.z + c.clip.w;
+        const bool in0 = d0 >= 0.0F && a.clip.w > 1.0e-5F;
+        const bool in1 = d1 >= 0.0F && b.clip.w > 1.0e-5F;
+        const bool in2 = d2 >= 0.0F && c.clip.w > 1.0e-5F;
+
+        if (in0 && in1 && in2) {
+            rasterize_clipped_triangle(a, b, c, params);
+        } else if (in0 || in1 || in2) {
+            // Sutherland-Hodgman clip against near plane (produces 3 or 4 vertices).
+            std::array<ClipVertex, 3> poly_in = {a, b, c};
+            std::array<f32, 3> dists = {d0, d1, d2};
+            std::array<bool, 3> inside = {in0, in1, in2};
+            std::array<ClipVertex, 4> poly_out{};
+            u32 out_count = 0U;
+
+            for (u32 e = 0U; e < 3U; ++e) {
+                const u32 next = (e + 1U) % 3U;
+                if (inside[e]) {
+                    poly_out[out_count++] = poly_in[e];
+                }
+                if (inside[e] != inside[next]) {
+                    const f32 denom = dists[e] - dists[next];
+                    const f32 frac = std::abs(denom) > 1.0e-6F ? (dists[e] / denom) : 0.5F;
+                    poly_out[out_count++] = lerp_clip(poly_in[e], poly_in[next], frac);
+                }
+            }
+
+            if (out_count >= 3U) {
+                rasterize_clipped_triangle(poly_out[0], poly_out[1], poly_out[2], params);
+            }
+            if (out_count == 4U) {
+                rasterize_clipped_triangle(poly_out[0], poly_out[2], poly_out[3], params);
+            }
+        }
+    }
+}
+
+void Rasterizer3D::rasterize_clipped_triangle(const ClipVertex& v0, const ClipVertex& v1,
+                                              const ClipVertex& v2,
+                                              const DrawParams3D& params) noexcept {
+    if (v0.clip.w <= 1.0e-5F || v1.clip.w <= 1.0e-5F || v2.clip.w <= 1.0e-5F) {
+        return;
+    }
+
+    const f32 inv_w0 = 1.0F / v0.clip.w;
+    const f32 inv_w1 = 1.0F / v1.clip.w;
+    const f32 inv_w2 = 1.0F / v2.clip.w;
+
+    const f32 fw = static_cast<f32>(width_);
+    const f32 fh = static_cast<f32>(height_);
+
+    const f32 sx0 = (v0.clip.x * inv_w0 * 0.5F + 0.5F) * fw;
+    const f32 sy0 = (0.5F - v0.clip.y * inv_w0 * 0.5F) * fh;
+    const f32 sz0 = v0.clip.z * inv_w0 * 0.5F + 0.5F;
+
+    const f32 sx1 = (v1.clip.x * inv_w1 * 0.5F + 0.5F) * fw;
+    const f32 sy1 = (0.5F - v1.clip.y * inv_w1 * 0.5F) * fh;
+    const f32 sz1 = v1.clip.z * inv_w1 * 0.5F + 0.5F;
+
+    const f32 sx2 = (v2.clip.x * inv_w2 * 0.5F + 0.5F) * fw;
+    const f32 sy2 = (0.5F - v2.clip.y * inv_w2 * 0.5F) * fh;
+    const f32 sz2 = v2.clip.z * inv_w2 * 0.5F + 0.5F;
+
+    // In screen space (+Y downward), a CCW 3D front-facing triangle has negative signed area
+    // under edge_func(v0, v1, v2) = (x2-x0)*(y1-y0) - (y2-y0)*(x1-x0).
+    // Wait: let's check with (0,0), (1,0), (0,-1) [CCW in Y-up -> (0,0), (1,0), (0,1) in Y-down? No, Y-up (0,1) is Y-down (0,0) and Y-up (0,0) is Y-down (0,1)!]:
+    // Y-up CCW: v0=(0,0), v1=(1,0), v2=(0,1). In Y-down: v0=(0,1), v1=(1,1), v2=(0,0).
+    // edge_func(v0, v1, v2) = (0-0)*(1-1) - (0-1)*(1-0) = +1 > 0!
+    f32 area = edge_func(sx0, sy0, sx1, sy1, sx2, sy2);
+    if (std::abs(area) < 1.0e-4F) {
+        return;
+    }
+
+    const ClipVertex* p0 = &v0;
+    const ClipVertex* p1 = &v1;
+    const ClipVertex* p2 = &v2;
+    f32 x0 = sx0, y0 = sy0, z0 = sz0, w0 = inv_w0;
+    f32 x1 = sx1, y1 = sy1, z1 = sz1, w1 = inv_w1;
+    f32 x2 = sx2, y2 = sy2, z2 = sz2, w2 = inv_w2;
+
+    if (area < 0.0F) {
+        if (!params.double_sided) {
+            return;
+        }
+        std::swap(p1, p2);
+        std::swap(x1, x2);
+        std::swap(y1, y2);
+        std::swap(z1, z2);
+        std::swap(w1, w2);
+        area = -area;
+    }
+
+    const i32 min_x = std::max<i32>(0, static_cast<i32>(std::floor(std::min({x0, x1, x2}))));
+    const i32 max_x = std::min<i32>(static_cast<i32>(width_) - 1,
+                                    static_cast<i32>(std::ceil(std::max({x0, x1, x2}))));
+    const i32 min_y = std::max<i32>(0, static_cast<i32>(std::floor(std::min({y0, y1, y2}))));
+    const i32 max_y = std::min<i32>(static_cast<i32>(height_) - 1,
+                                    static_cast<i32>(std::ceil(std::max({y0, y1, y2}))));
+    if (min_x > max_x || min_y > max_y) {
+        return;
+    }
+
+    ++stats_.triangles_rasterized;
+
+    const f32 inv_area = 1.0F / area;
+
+    // Perspective-weighted UV attributes.
+    const f32 u0w = p0->uv.x * w0;
+    const f32 v0w = p0->uv.y * w0;
+    const f32 u1w = p1->uv.x * w1;
+    const f32 v1w = p1->uv.y * w1;
+    const f32 u2w = p2->uv.x * w2;
+    const f32 v2w = p2->uv.y * w2;
+
+    const Vec3 c0 = p0->light_rgb;
+    const Vec3 c1 = p1->light_rgb;
+    const Vec3 c2 = p2->light_rgb;
+
+    const f32 f0 = p0->fog_factor;
+    const f32 f1 = p1->fog_factor;
+    const f32 f2 = p2->fog_factor;
+
+    const bool has_tex = (params.texture != nullptr && params.texture->valid());
+    const u32 tex_w = has_tex ? params.texture->width : 0U;
+    const u32 tex_h = has_tex ? params.texture->height : 0U;
+    const u8* tex_px = has_tex ? params.texture->rgba_pixels : nullptr;
+    const bool tex_repeat = has_tex ? params.texture->repeat : false;
+    const f32 ftex_w = static_cast<f32>(tex_w);
+    const f32 ftex_h = static_cast<f32>(tex_h);
+
+    const bool use_fog = light_.enable_fog && !params.unlit;
+    const f32 fog_r = static_cast<f32>(light_.fog_color.r);
+    const f32 fog_g = static_cast<f32>(light_.fog_color.g);
+    const f32 fog_b = static_cast<f32>(light_.fog_color.b);
+
+    // Incremental edge-function deltas for fast inner loop.
+    const f32 d0_dx = y2 - y1;
+    const f32 d0_dy = -(x2 - x1);
+    const f32 d1_dx = y0 - y2;
+    const f32 d1_dy = -(x0 - x2);
+    const f32 d2_dx = y1 - y0;
+    const f32 d2_dy = -(x1 - x0);
+
+    const f32 start_px = static_cast<f32>(min_x) + 0.5F;
+    const f32 start_py = static_cast<f32>(min_y) + 0.5F;
+    f32 e0_row = edge_func(x1, y1, x2, y2, start_px, start_py);
+    f32 e1_row = edge_func(x2, y2, x0, y0, start_px, start_py);
+    f32 e2_row = edge_func(x0, y0, x1, y1, start_px, start_py);
+
+    u8* color_dst = color_buffer_.data();
+    f32* z_dst = depth_buffer_.data();
+
+    for (i32 py = min_y; py <= max_y; ++py) {
+        f32 e0 = e0_row;
+        f32 e1 = e1_row;
+        f32 e2 = e2_row;
+        const usize row_off = static_cast<usize>(py) * static_cast<usize>(width_);
+
+        for (i32 px = min_x; px <= max_x; ++px) {
+            if (e0 >= 0.0F && e1 >= 0.0F && e2 >= 0.0F) {
+                if (params.dither_stipple) {
+                    const u32 bx = (static_cast<u32>(px) + params.dither_phase) & 3U;
+                    const u32 by = (static_cast<u32>(py) + (params.dither_phase >> 1U)) & 3U;
+                    if (kBayer4x4[by * 4U + bx] >= params.dither_level) {
+                        e0 += d0_dx;
+                        e1 += d1_dx;
+                        e2 += d2_dx;
+                        continue;
+                    }
+                }
+
+                const f32 b0 = e0 * inv_area;
+                const f32 b1 = e1 * inv_area;
+                const f32 b2 = e2 * inv_area;
+
+                const f32 depth = (b0 * z0 + b1 * z1 + b2 * z2) + params.depth_bias;
+                const usize idx = row_off + static_cast<usize>(px);
+                if (depth >= 0.0F && depth <= 1.0F && depth < z_dst[idx]) {
+                    f32 out_r = b0 * c0.x + b1 * c1.x + b2 * c2.x;
+                    f32 out_g = b0 * c0.y + b1 * c1.y + b2 * c2.y;
+                    f32 out_b = b0 * c0.z + b1 * c1.z + b2 * c2.z;
+
+                    if (has_tex) {
+                        const f32 inv_w = b0 * w0 + b1 * w1 + b2 * w2;
+                        const f32 w = inv_w > 1.0e-7F ? (1.0F / inv_w) : 1.0F;
+                        f32 u = (b0 * u0w + b1 * u1w + b2 * u2w) * w;
+                        f32 v = (b0 * v0w + b1 * v1w + b2 * v2w) * w;
+
+                        if (tex_repeat) {
+                            u = u - std::floor(u);
+                            v = v - std::floor(v);
+                        } else {
+                            u = std::clamp(u, 0.0F, 0.9999F);
+                            v = std::clamp(v, 0.0F, 0.9999F);
+                        }
+
+                        const u32 tx = std::min(tex_w - 1U, static_cast<u32>(u * ftex_w));
+                        const u32 ty = std::min(tex_h - 1U, static_cast<u32>(v * ftex_h));
+                        const usize tidx = (static_cast<usize>(ty) * static_cast<usize>(tex_w) +
+                                            static_cast<usize>(tx)) *
+                                           4U;
+                        if (tex_px[tidx + 3U] < 128U) {
+                            e0 += d0_dx;
+                            e1 += d1_dx;
+                            e2 += d2_dx;
+                            continue;
+                        }
+                        out_r *= static_cast<f32>(tex_px[tidx + 0U]) * (1.0F / 255.0F);
+                        out_g *= static_cast<f32>(tex_px[tidx + 1U]) * (1.0F / 255.0F);
+                        out_b *= static_cast<f32>(tex_px[tidx + 2U]) * (1.0F / 255.0F);
+                    }
+
+                    if (use_fog) {
+                        const f32 fog = b0 * f0 + b1 * f1 + b2 * f2;
+                        out_r = out_r + (fog_r - out_r) * fog;
+                        out_g = out_g + (fog_g - out_g) * fog;
+                        out_b = out_b + (fog_b - out_b) * fog;
+                    }
+
+                    if (params.write_depth) {
+                        z_dst[idx] = depth;
+                    }
+                    const usize cidx = idx * 4U;
+                    color_dst[cidx + 0U] = clamp_u8(out_r);
+                    color_dst[cidx + 1U] = clamp_u8(out_g);
+                    color_dst[cidx + 2U] = clamp_u8(out_b);
+                    color_dst[cidx + 3U] = 255U;
+                    ++stats_.pixels_shaded;
+                }
+            }
+
+            e0 += d0_dx;
+            e1 += d1_dx;
+            e2 += d2_dx;
+        }
+
+        e0_row += d0_dy;
+        e1_row += d1_dy;
+        e2_row += d2_dy;
+    }
+}
+
+void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias) {
+    if (width_ == 0U || height_ == 0U) {
+        return;
+    }
+
+    Vec4 ca = view_proj_ * Vec4{a.x, a.y, a.z, 1.0F};
+    Vec4 cb = view_proj_ * Vec4{b.x, b.y, b.z, 1.0F};
+    const f32 da = ca.z + ca.w;
+    const f32 db = cb.z + cb.w;
+    if (da < 0.0F && db < 0.0F) {
+        return;
+    }
+    if (da < 0.0F) {
+        const f32 t = da / (da - db);
+        ca = lerp(ca, cb, t);
+    } else if (db < 0.0F) {
+        const f32 t = da / (da - db);
+        cb = lerp(ca, cb, t);
+    }
+    if (ca.w <= 1.0e-5F || cb.w <= 1.0e-5F) {
+        return;
+    }
+
+    const f32 fw = static_cast<f32>(width_);
+    const f32 fh = static_cast<f32>(height_);
+    const f32 ax = (ca.x / ca.w * 0.5F + 0.5F) * fw;
+    const f32 ay = (0.5F - ca.y / ca.w * 0.5F) * fh;
+    const f32 az = ca.z / ca.w * 0.5F + 0.5F + depth_bias;
+    const f32 bx = (cb.x / cb.w * 0.5F + 0.5F) * fw;
+    const f32 by = (0.5F - cb.y / cb.w * 0.5F) * fh;
+    const f32 bz = cb.z / cb.w * 0.5F + 0.5F + depth_bias;
+
+    const f32 dx = bx - ax;
+    const f32 dy = by - ay;
+    const i32 steps = std::min(1024, std::max(1, static_cast<i32>(std::ceil(std::max(std::abs(dx), std::abs(dy))))));
+
+    u8* color_dst = color_buffer_.data();
+    f32* z_dst = depth_buffer_.data();
+    for (i32 i = 0; i <= steps; ++i) {
+        const f32 t = static_cast<f32>(i) / static_cast<f32>(steps);
+        const i32 px = static_cast<i32>(std::lround(ax + dx * t));
+        const i32 py = static_cast<i32>(std::lround(ay + dy * t));
+        if (px < 0 || py < 0 || static_cast<u32>(px) >= width_ || static_cast<u32>(py) >= height_) {
+            continue;
+        }
+        const f32 depth = az + (bz - az) * t;
+        const usize idx = static_cast<usize>(py) * static_cast<usize>(width_) + static_cast<usize>(px);
+        if (depth >= 0.0F && depth <= 1.0F && depth <= z_dst[idx]) {
+            z_dst[idx] = depth;
+            const usize cidx = idx * 4U;
+            color_dst[cidx + 0U] = color.r;
+            color_dst[cidx + 1U] = color.g;
+            color_dst[cidx + 2U] = color.b;
+            color_dst[cidx + 3U] = 255U;
+        }
+    }
+}
+
+void Rasterizer3D::draw_aabb_wireframe(Vec3 min_pt, Vec3 max_pt, Color color) {
+    const Vec3 c000{min_pt.x, min_pt.y, min_pt.z};
+    const Vec3 c100{max_pt.x, min_pt.y, min_pt.z};
+    const Vec3 c110{max_pt.x, max_pt.y, min_pt.z};
+    const Vec3 c010{min_pt.x, max_pt.y, min_pt.z};
+    const Vec3 c001{min_pt.x, min_pt.y, max_pt.z};
+    const Vec3 c101{max_pt.x, min_pt.y, max_pt.z};
+    const Vec3 c111{max_pt.x, max_pt.y, max_pt.z};
+    const Vec3 c011{min_pt.x, max_pt.y, max_pt.z};
+
+    draw_line_3d(c000, c100, color);
+    draw_line_3d(c100, c110, color);
+    draw_line_3d(c110, c010, color);
+    draw_line_3d(c010, c000, color);
+
+    draw_line_3d(c001, c101, color);
+    draw_line_3d(c101, c111, color);
+    draw_line_3d(c111, c011, color);
+    draw_line_3d(c011, c001, color);
+
+    draw_line_3d(c000, c001, color);
+    draw_line_3d(c100, c101, color);
+    draw_line_3d(c110, c111, color);
+    draw_line_3d(c010, c011, color);
+}
+
+}  // namespace wope
