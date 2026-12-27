@@ -143,6 +143,18 @@ protected:
                     overlay_system_->render_ground(reg, frame);
                 }
             });
+        render_sys.add_overlay_after_layer(
+            0, [this](entt::registry& reg, const wope::components::WorldCanvasFrame& frame) {
+                if (overlay_system_ != nullptr) {
+                    overlay_system_->render_underpass_fx(reg, frame);
+                }
+            });
+        render_sys.add_overlay_after_layer(
+            10, [this](entt::registry& reg, const wope::components::WorldCanvasFrame& frame) {
+                if (overlay_system_ != nullptr) {
+                    overlay_system_->render_overpass_deck(reg, frame);
+                }
+            });
 
         online_.set_callbacks(wope::net::OnlineCallbacks{
             .on_enter_lobby = [this](wope::u32 stage_id, wope::u32, bool is_rematch) {
@@ -692,10 +704,12 @@ protected:
         audio_.shutdown();
         scene_.on_unload();
         renderer().destroy_texture(track_tex_);
+        renderer().destroy_texture(overpass_tex_);
         renderer().destroy_texture(car_sheet_tex_);
         renderer().destroy_texture(cloud_shadow_tex_);
         canvases_.shutdown(renderer());
         track_tex_ = {};
+        overpass_tex_ = {};
         car_sheet_tex_ = {};
         cloud_shadow_tex_ = {};
     }
@@ -957,10 +971,20 @@ private:
         if (!already_current) {
             renderer().destroy_texture(track_tex_);
             track_tex_ = {};
+            renderer().destroy_texture(overpass_tex_);
+            overpass_tex_ = {};
             const auto track_rgba = f1_racer::build_track_texture_rgba(track_, weather);
             track_tex_ = renderer().create_texture_rgba(
                 f1_racer::kTrackTexWidth, f1_racer::kTrackTexHeight, track_rgba.data(),
                 wope::TextureAlphaMode::Opaque);
+            if (track_.has_overpass) {
+                const auto overpass_rgba = f1_racer::build_overpass_texture_rgba(track_, weather);
+                if (!overpass_rgba.empty()) {
+                    overpass_tex_ = renderer().create_texture_rgba(
+                        f1_racer::kTrackTexWidth, f1_racer::kTrackTexHeight, overpass_rgba.data(),
+                        wope::TextureAlphaMode::Cutout);
+                }
+            }
             has_track_tex_key_ = true;
             track_tex_circuit_ = track_.id;
             track_tex_weather_ = weather;
@@ -973,6 +997,12 @@ private:
             auto& sp = reg.get<wope::components::SpriteComponent>(track_entity_);
             sp.texture = track_tex_;
             sp.visible = true;
+        }
+        if (overpass_entity_ != entt::null && reg.valid(overpass_entity_) &&
+            reg.all_of<wope::components::SpriteComponent>(overpass_entity_)) {
+            auto& osp = reg.get<wope::components::SpriteComponent>(overpass_entity_);
+            osp.texture = overpass_tex_;
+            osp.visible = track_.has_overpass && overpass_tex_.valid();
         }
     }
 
@@ -989,6 +1019,10 @@ private:
         if (track_entity_ != entt::null && reg.valid(track_entity_)) {
             reg.destroy(track_entity_);
             track_entity_ = entt::null;
+        }
+        if (overpass_entity_ != entt::null && reg.valid(overpass_entity_)) {
+            reg.destroy(overpass_entity_);
+            overpass_entity_ = entt::null;
         }
         for (auto e : car_entities_) {
             if (e != entt::null && reg.valid(e)) {
@@ -1069,6 +1103,23 @@ private:
                 .visible = !track_tex_dirty_,
             });
 
+        // Elevated overpass bridge deck entity (Cutout alpha, sorts above Layer 0 cars and below Layer 1 cars).
+        overpass_entity_ = world.create_entity();
+        reg.emplace<wope::components::TagComponent>(overpass_entity_, "TrackOverpass");
+        reg.emplace<wope::components::TransformComponent>(overpass_entity_);
+        reg.emplace<wope::components::SpriteComponent>(
+            overpass_entity_,
+            wope::components::SpriteComponent{
+                .texture = overpass_tex_,
+                .source_rect = {0.0F, 0.0F, static_cast<wope::f32>(f1_racer::kTrackTexWidth),
+                                static_cast<wope::f32>(f1_racer::kTrackTexHeight)},
+                .size = {static_cast<wope::f32>(f1_racer::kTrackTexWidth),
+                         static_cast<wope::f32>(f1_racer::kTrackTexHeight)},
+                .origin = {0.0F, 0.0F},
+                .sort_layer = 10,
+                .visible = !track_tex_dirty_ && track_.has_overpass && overpass_tex_.valid(),
+            });
+
         // Spawn 6 cars on the staggered 2x3 starting grid in canonical car_index order.
         const auto& roster = f1_racer::get_driver_roster();
         for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
@@ -1099,7 +1150,7 @@ private:
                                   static_cast<wope::f32>(f1_racer::kCarSpriteSize)},
                          .origin = {static_cast<wope::f32>(f1_racer::kCarSpriteSize) * 0.5F,
                                     static_cast<wope::f32>(f1_racer::kCarSpriteSize) * 0.5F},
-                         .sort_layer = 0,
+                         .sort_layer = (slot.layer == f1_racer::kTrackLayerOverpass) ? 20 : 0,
                          .visible = true,
                      });
             reg.emplace<f1_racer::CarIdentityComponent>(
@@ -1111,7 +1162,7 @@ private:
                      });
             reg.emplace<f1_racer::CarInputComponent>(car);
             reg.emplace<f1_racer::CarPhysicsComponent>(
-                car, f1_racer::CarPhysicsComponent{.heading = slot.heading});
+                car, f1_racer::CarPhysicsComponent{.heading = slot.heading, .layer = slot.layer});
             reg.emplace<f1_racer::AIControllerComponent>(
                 car, f1_racer::AIControllerComponent{
                          .pace = profile.ai_pace,
@@ -1291,13 +1342,49 @@ private:
         const wope::f32 sx = (kMapW - 6.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
         const wope::f32 sy = (kMapH - 6.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
         const wope::usize n = track_.samples.size();
+        // Pass 1: Layer 0 ground track.
         for (wope::usize i = 0U; i < n; i += 4U) {
-            const auto& a = track_.samples[i].pos;
-            const auto& b = track_.samples[(i + 4U) % n].pos;
+            const auto& sa = track_.samples[i];
+            const auto& sb = track_.samples[(i + 4U) % n];
+            if (sa.layer != f1_racer::kTrackLayerGround &&
+                sb.layer != f1_racer::kTrackLayerGround) {
+                continue;
+            }
             renderer().draw_line(
-                {kMapX + 3.0F + a.x * sx, kMapY + 3.0F + a.y * sy},
-                {kMapX + 3.0F + b.x * sx, kMapY + 3.0F + b.y * sy},
+                {kMapX + 3.0F + sa.pos.x * sx, kMapY + 3.0F + sa.pos.y * sy},
+                {kMapX + 3.0F + sb.pos.x * sx, kMapY + 3.0F + sb.pos.y * sy},
                 {118U, 128U, 142U, 255U});
+        }
+        // Pass 2: Layer 1 elevated overpass with dark casing so crossings read clearly.
+        if (track_.has_overpass) {
+            for (wope::usize i = 0U; i < n; i += 4U) {
+                const auto& sa = track_.samples[i];
+                const auto& sb = track_.samples[(i + 4U) % n];
+                if (sa.layer != f1_racer::kTrackLayerOverpass &&
+                    sb.layer != f1_racer::kTrackLayerOverpass) {
+                    continue;
+                }
+                const wope::Vec2 pa{kMapX + 3.0F + sa.pos.x * sx, kMapY + 3.0F + sa.pos.y * sy};
+                const wope::Vec2 pb{kMapX + 3.0F + sb.pos.x * sx, kMapY + 3.0F + sb.pos.y * sy};
+                renderer().draw_line(pa + wope::Vec2{1.0F, 1.0F}, pb + wope::Vec2{1.0F, 1.0F},
+                                     {10U, 12U, 18U, 255U});
+                renderer().draw_line(pa + wope::Vec2{-1.0F, 0.0F}, pb + wope::Vec2{-1.0F, 0.0F},
+                                     {10U, 12U, 18U, 255U});
+                renderer().draw_line(pa + wope::Vec2{0.0F, -1.0F}, pb + wope::Vec2{0.0F, -1.0F},
+                                     {10U, 12U, 18U, 255U});
+            }
+            for (wope::usize i = 0U; i < n; i += 4U) {
+                const auto& sa = track_.samples[i];
+                const auto& sb = track_.samples[(i + 4U) % n];
+                if (sa.layer != f1_racer::kTrackLayerOverpass &&
+                    sb.layer != f1_racer::kTrackLayerOverpass) {
+                    continue;
+                }
+                renderer().draw_line(
+                    {kMapX + 3.0F + sa.pos.x * sx, kMapY + 3.0F + sa.pos.y * sy},
+                    {kMapX + 3.0F + sb.pos.x * sx, kMapY + 3.0F + sb.pos.y * sy},
+                    {236U, 206U, 94U, 255U});
+            }
         }
         if (!track_.samples.empty()) {
             const auto& s0 = track_.samples.front().pos;
@@ -1307,17 +1394,24 @@ private:
 
         const auto& roster = f1_racer::get_driver_roster();
         auto view = reg.view<const wope::components::TransformComponent,
-                             const f1_racer::CarIdentityComponent>();
-        for (auto e : view) {
-            const auto& tf = view.get<const wope::components::TransformComponent>(e);
-            const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
-            const wope::f32 mx = kMapX + 3.0F + tf.position.x * sx;
-            const wope::f32 my = kMapY + 3.0F + tf.position.y * sy;
-            if (id.is_player) {
-                renderer().draw_rect_filled({mx - 1.5F, my - 1.5F, 4.0F, 4.0F}, kGold);
-            } else {
-                renderer().draw_rect_filled({mx - 1.0F, my - 1.0F, 3.0F, 3.0F},
-                                            roster[id.car_index].primary_color);
+                             const f1_racer::CarIdentityComponent,
+                             const f1_racer::CarPhysicsComponent>();
+        for (wope::u8 pass_layer = 0U; pass_layer < f1_racer::kTrackLayerCount; ++pass_layer) {
+            for (auto e : view) {
+                const auto& ph = view.get<const f1_racer::CarPhysicsComponent>(e);
+                if (ph.layer != pass_layer) {
+                    continue;
+                }
+                const auto& tf = view.get<const wope::components::TransformComponent>(e);
+                const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
+                const wope::f32 mx = kMapX + 3.0F + tf.position.x * sx;
+                const wope::f32 my = kMapY + 3.0F + tf.position.y * sy;
+                if (id.is_player) {
+                    renderer().draw_rect_filled({mx - 1.5F, my - 1.5F, 4.0F, 4.0F}, kGold);
+                } else {
+                    renderer().draw_rect_filled({mx - 1.0F, my - 1.0F, 3.0F, 3.0F},
+                                                roster[id.car_index].primary_color);
+                }
             }
         }
     }
@@ -1494,17 +1588,53 @@ private:
         }
         const wope::f32 sx = (w - 8.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
         const wope::f32 sy = (h - 8.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
+        // Pass 1: Ground layer (including low water bridges on Islands).
         for (wope::usize i = 0U; i < n; i += 3U) {
             const auto& a = track_.samples[i];
             const auto& b = track_.samples[(i + 3U) % n];
+            if (a.layer != f1_racer::kTrackLayerGround &&
+                b.layer != f1_racer::kTrackLayerGround) {
+                continue;
+            }
             const wope::Color seg_col =
-                a.is_bridge ? wope::Color{250U, 196U, 64U, 255U}
+                a.is_bridge ? wope::Color{176U, 152U, 88U, 255U}
                             : (track_.palette.is_ice_track
                                    ? wope::Color{124U, 222U, 255U, 255U}
                                    : wope::Color{198U, 210U, 224U, 255U});
             renderer().draw_line(
                 {x + 4.0F + a.pos.x * sx, y + 4.0F + a.pos.y * sy},
                 {x + 4.0F + b.pos.x * sx, y + 4.0F + b.pos.y * sy}, seg_col);
+        }
+        // Pass 2: Elevated overpass layer on top with dark bridge casing.
+        if (track_.has_overpass) {
+            for (wope::usize i = 0U; i < n; i += 3U) {
+                const auto& a = track_.samples[i];
+                const auto& b = track_.samples[(i + 3U) % n];
+                if (a.layer != f1_racer::kTrackLayerOverpass &&
+                    b.layer != f1_racer::kTrackLayerOverpass) {
+                    continue;
+                }
+                const wope::Vec2 pa{x + 4.0F + a.pos.x * sx, y + 4.0F + a.pos.y * sy};
+                const wope::Vec2 pb{x + 4.0F + b.pos.x * sx, y + 4.0F + b.pos.y * sy};
+                renderer().draw_line(pa + wope::Vec2{1.0F, 1.0F}, pb + wope::Vec2{1.0F, 1.0F},
+                                     {10U, 13U, 19U, 255U});
+                renderer().draw_line(pa + wope::Vec2{-1.0F, 0.0F}, pb + wope::Vec2{-1.0F, 0.0F},
+                                     {10U, 13U, 19U, 255U});
+                renderer().draw_line(pa + wope::Vec2{0.0F, -1.0F}, pb + wope::Vec2{0.0F, -1.0F},
+                                     {10U, 13U, 19U, 255U});
+            }
+            for (wope::usize i = 0U; i < n; i += 3U) {
+                const auto& a = track_.samples[i];
+                const auto& b = track_.samples[(i + 3U) % n];
+                if (a.layer != f1_racer::kTrackLayerOverpass &&
+                    b.layer != f1_racer::kTrackLayerOverpass) {
+                    continue;
+                }
+                renderer().draw_line(
+                    {x + 4.0F + a.pos.x * sx, y + 4.0F + a.pos.y * sy},
+                    {x + 4.0F + b.pos.x * sx, y + 4.0F + b.pos.y * sy},
+                    {250U, 206U, 64U, 255U});
+            }
         }
         const auto& s0 = track_.samples.front().pos;
         renderer().draw_rect_filled({x + 2.5F + s0.x * sx, y + 2.5F + s0.y * sy, 3.0F, 3.0F},
@@ -1942,6 +2072,7 @@ private:
 
     wope::PixelCanvasStack canvases_{};
     wope::TextureHandle track_tex_{};
+    wope::TextureHandle overpass_tex_{};
     bool track_tex_dirty_{false};
     wope::f32 track_tex_debounce_{0.0F};
     bool has_track_tex_key_{false};
@@ -1953,6 +2084,7 @@ private:
     entt::entity state_entity_{entt::null};
     entt::entity camera_entity_{entt::null};
     entt::entity track_entity_{entt::null};
+    entt::entity overpass_entity_{entt::null};
     entt::entity player_entity_{entt::null};
     std::array<entt::entity, f1_racer::kCarCount> car_entities_{
         entt::null, entt::null, entt::null, entt::null, entt::null, entt::null};

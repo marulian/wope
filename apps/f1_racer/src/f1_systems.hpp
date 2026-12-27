@@ -102,6 +102,10 @@ public:
     void set_track(const TrackData* track) noexcept { track_ = track; }
     void set_cloud_shadow_texture(wope::TextureHandle tex) noexcept { cloud_shadow_tex_ = tex; }
     void render_ground(entt::registry& registry, const wope::components::WorldCanvasFrame& frame);
+    void render_underpass_fx(entt::registry& registry,
+                             const wope::components::WorldCanvasFrame& frame);
+    void render_overpass_deck(entt::registry& registry,
+                              const wope::components::WorldCanvasFrame& frame);
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:
