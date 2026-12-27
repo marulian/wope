@@ -152,6 +152,69 @@ TextureHandle Renderer::create_texture_rgba(u32 width, u32 height, const u8* rgb
     return TextureHandle{id};
 }
 
+TextureHandle Renderer::create_streaming_texture_rgba(u32 width, u32 height, ScaleMode scale_mode,
+                                                     TextureAlphaMode alpha_mode) {
+    if (impl_ == nullptr || impl_->renderer == nullptr || width == 0U || height == 0U) {
+        return TextureHandle{};
+    }
+
+    SDL_Texture* texture = SDL_CreateTexture(impl_->renderer, SDL_PIXELFORMAT_RGBA32,
+                                             SDL_TEXTUREACCESS_STREAMING, static_cast<int>(width),
+                                             static_cast<int>(height));
+    if (texture == nullptr) {
+        Log::write(LogLevel::Error, "Renderer", SDL_GetError());
+        return TextureHandle{};
+    }
+
+    const SDL_ScaleMode sdl_scale =
+        (scale_mode == ScaleMode::PixelArt) ? SDL_SCALEMODE_PIXELART : SDL_SCALEMODE_NEAREST;
+    if (!SDL_SetTextureScaleMode(texture, sdl_scale)) {
+        Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
+    }
+    const SDL_BlendMode blend_mode =
+        (alpha_mode == TextureAlphaMode::Opaque) ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND;
+    if (!SDL_SetTextureBlendMode(texture, blend_mode)) {
+        Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
+    }
+
+    const u32 id = impl_->next_texture_id++;
+    impl_->textures.emplace(id, texture);
+    return TextureHandle{id};
+}
+
+bool Renderer::update_texture_rgba(TextureHandle handle, u32 width, u32 height,
+                                   const u8* rgba_pixels, TextureAlphaMode alpha_mode) {
+    if (!handle.valid() || impl_ == nullptr || impl_->renderer == nullptr ||
+        rgba_pixels == nullptr || width == 0U || height == 0U) {
+        return false;
+    }
+
+    const auto it = impl_->textures.find(handle.id);
+    if (it == impl_->textures.end() || it->second == nullptr) {
+        return false;
+    }
+
+    const int pitch = static_cast<int>(width * 4U);
+    if (alpha_mode == TextureAlphaMode::Opaque) {
+        // Opaque streaming textures use SDL_BLENDMODE_NONE (alpha ignored by GPU), avoiding a full-frame copy.
+        if (!SDL_UpdateTexture(it->second, nullptr, rgba_pixels, pitch)) {
+            Log::write(LogLevel::Error, "Renderer", SDL_GetError());
+            return false;
+        }
+        return true;
+    }
+
+    const auto sanitized = sanitize_texture_alpha_rgba(width, height, rgba_pixels, alpha_mode);
+    if (sanitized.empty()) {
+        return false;
+    }
+    if (!SDL_UpdateTexture(it->second, nullptr, sanitized.data(), pitch)) {
+        Log::write(LogLevel::Error, "Renderer", SDL_GetError());
+        return false;
+    }
+    return true;
+}
+
 TextureHandle Renderer::create_render_target(u32 width, u32 height, ScaleMode scale_mode,
                                              TextureAlphaMode alpha_mode) {
     if (impl_ == nullptr || impl_->renderer == nullptr || width == 0U || height == 0U) {

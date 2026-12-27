@@ -25,6 +25,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Project options
 option(WOPE_BUILD_SANDBOX "Build the WOPE sandbox application" ON)
 option(WOPE_BUILD_TANK_U "Build the WOPE Tank U retro tank co-op application" ON)
+option(WOPE_BUILD_TANK_U_3D "Build the WOPE Tank U 3D top-down perspective tank application" ON)
 option(WOPE_BUILD_METAL_GEAR "Build the WOPE Metal Gear Solid Game Boy stealth application" ON)
 option(WOPE_BUILD_F1_RACER "Build the WOPE F1 top-down racing game application" ON)
 option(WOPE_BUILD_CRIMSON_SURVIVOR "Build the WOPE Crimson Survivor vampire survival application" ON)
@@ -43,6 +44,10 @@ endif()
 
 if(WOPE_BUILD_TANK_U)
     add_subdirectory(apps/tank_u)
+endif()
+
+if(WOPE_BUILD_TANK_U_3D)
+    add_subdirectory(apps/tank_u_3d)
 endif()
 
 if(WOPE_BUILD_METAL_GEAR)

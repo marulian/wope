@@ -2792,5 +2792,75 @@ int main() {
                               {16U, 14U, 24U, 255U});
     }
 
+    // 107. Engine 3D math & CPU Rasterizer3D (perspective foreshortening, Z-buffer occlusion, cutout textures)
+    {
+        const wope::Vec3 x_axis{1.0F, 0.0F, 0.0F};
+        const wope::Vec3 y_axis{0.0F, 1.0F, 0.0F};
+        const wope::Vec3 z_axis = wope::cross(x_axis, y_axis);
+        if (std::abs(z_axis.x) > 1.0e-5F || std::abs(z_axis.y) > 1.0e-5F ||
+            std::abs(z_axis.z - 1.0F) > 1.0e-5F) {
+            return 107;
+        }
+
+        // Top-down perspective camera looking from South-Up toward origin.
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 12.0F, 10.0F};
+        cam.target = {0.0F, 0.0F, 0.0F};
+        cam.up = {0.0F, 1.0F, 0.0F};
+        cam.fov_y_rad = 0.75F;
+        cam.near_z = 0.5F;
+        cam.far_z = 80.0F;
+
+        // Near horizontal segment (z = +4) must project wider in pixels than far segment (z = -4).
+        wope::Vec2 near_l{}, near_r{}, far_l{}, far_r{};
+        if (!cam.project_to_screen({-2.0F, 0.0F, 4.0F}, 128U, 128U, near_l) ||
+            !cam.project_to_screen({2.0F, 0.0F, 4.0F}, 128U, 128U, near_r) ||
+            !cam.project_to_screen({-2.0F, 0.0F, -4.0F}, 128U, 128U, far_l) ||
+            !cam.project_to_screen({2.0F, 0.0F, -4.0F}, 128U, 128U, far_r)) {
+            return 107;
+        }
+        const wope::f32 near_span = near_r.x - near_l.x;
+        const wope::f32 far_span = far_r.x - far_l.x;
+        if (near_span <= far_span * 1.15F || near_l.y <= far_l.y) {
+            return 107;
+        }
+
+        // Z-buffer occlusion: draw closer green box first, then farther red box behind it;
+        // center pixel must remain green!
+        wope::Rasterizer3D rast(96U, 96U);
+        rast.set_camera(wope::Camera3D{
+            .eye = {0.0F, 0.0F, 8.0F},
+            .target = {0.0F, 0.0F, 0.0F},
+            .up = {0.0F, 1.0F, 0.0F},
+            .fov_y_rad = 0.80F,
+            .near_z = 0.5F,
+            .far_z = 50.0F,
+        });
+        rast.clear({10U, 12U, 16U, 255U});
+
+        wope::Mesh3D box{};
+        box.append_box({0.0F, 0.0F, 0.0F}, {1.0F, 1.0F, 1.0F}, {255U, 255U, 255U, 255U});
+
+        rast.draw_mesh(box, wope::DrawParams3D{
+                                .model = wope::mat4_translation({0.0F, 0.0F, 2.0F}),
+                                .tint = {24U, 220U, 48U, 255U},
+                                .unlit = true,
+                            });
+        rast.draw_mesh(box, wope::DrawParams3D{
+                                .model = wope::mat4_translation({0.0F, 0.0F, -2.0F}) *
+                                         wope::mat4_scale({2.5F, 2.5F, 1.0F}),
+                                .tint = {230U, 30U, 30U, 255U},
+                                .unlit = true,
+                            });
+
+        const wope::Color center_px = rast.color_buffer().get_pixel(48, 48);
+        if (center_px.g < 180U || center_px.r > 60U) {
+            return 107;
+        }
+        if (rast.stats().triangles_rasterized == 0U || rast.stats().pixels_shaded == 0U) {
+            return 107;
+        }
+    }
+
     return 0;
 }

@@ -18,6 +18,7 @@ add_library(wope_engine STATIC
     src/renderer/pixel_buffer.cpp
     src/renderer/pixel_canvas_stack.cpp
     src/renderer/renderer.cpp
+    src/renderer/renderer3d.cpp
     src/renderer/ui.cpp
     src/renderer/weather_fx.cpp
     src/audio/audio_device.cpp
