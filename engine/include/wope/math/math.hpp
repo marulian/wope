@@ -180,6 +180,33 @@ inline constexpr f32 kTwoPi = 6.28318530F;
     return wrap_angle(from + wrap_angle(to - from) * t);
 }
 
+/// Shortest signed delta from `from` to `to` on a periodic domain of length `period`
+/// (result in `[-period / 2, +period / 2]`). Returns `to - from` when `period <= 0` or
+/// non-finite, and `0` when `from` or `to` is non-finite.
+[[nodiscard]] inline f32 wrapped_delta(f32 from, f32 to, f32 period) noexcept {
+    if (!std::isfinite(from) || !std::isfinite(to)) {
+        return 0.0F;
+    }
+    const f32 raw = to - from;
+    if (!std::isfinite(period) || period <= 0.0F) {
+        return raw;
+    }
+    f32 d = std::fmod(raw, period);
+    const f32 half = period * 0.5F;
+    if (d > half) {
+        d -= period;
+    } else if (d < -half) {
+        d += period;
+    }
+    return d;
+}
+
+/// Shortest unsigned distance between `a` and `b` on a periodic domain of length `period`
+/// (result in `[0, period / 2]`). Returns `|a - b|` when `period <= 0`.
+[[nodiscard]] inline f32 wrapped_distance(f32 a, f32 b, f32 period) noexcept {
+    return std::abs(wrapped_delta(a, b, period));
+}
+
 // --- 3D Vector & Matrix Math (right-handed, column-major Mat4) ---
 
 [[nodiscard]] constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept {

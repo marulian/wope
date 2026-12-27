@@ -50,13 +50,16 @@ void draw_start_line_and_sectors(wope::PixelBuffer& buf, const TrackData& track)
         }
     }
 
-    // Faint dashed sector lines at 1/3 and 2/3 distance.
+    // Faint dashed sector lines at 1/3 and 2/3 distance (Layer 0 only; overpass draws its own).
     const wope::Color sec_col = (track.palette.theme == TrackTheme::Galaxy)
                                     ? wope::Color{216U, 108U, 252U, 255U}
                                     : wope::Color{196U, 206U, 214U, 255U};
     for (wope::u32 sec = 1U; sec <= 2U; ++sec) {
         const SplineSample ss =
             track.sample_at_distance(track.total_length * (static_cast<wope::f32>(sec) / 3.0F));
+        if (ss.layer == kTrackLayerOverpass && ss.elevation >= 0.48F) {
+            continue;
+        }
         for (wope::i32 lat = -half_w + 4; lat <= half_w - 4; ++lat) {
             if (((lat + 200) / 8) % 2 != 0) {
                 continue;
@@ -797,6 +800,8 @@ struct RefinedTrackSample {
     SurfaceType surface{SurfaceType::Grass};
     wope::f32 signed_off{1000.0F};
     wope::f32 arc_s{0.0F};
+    wope::f32 elevation{0.0F};
+    wope::u8 layer{kTrackLayerGround};
     bool is_bridge{false};
 };
 
@@ -806,10 +811,15 @@ struct RefinedTrackSample {
     const wope::f32 coarse_signed = static_cast<wope::f32>(coarse_cell.signed_offset_q) / 16.0F;
     const wope::usize n = track.samples.size();
     if (n == 0U || std::abs(coarse_signed) > track.corridor_half_width + 32.0F) {
+        const SplineSample* smp =
+            (n > 0U) ? &track.samples[static_cast<wope::usize>(coarse_cell.nearest_sample) % n]
+                     : nullptr;
         return RefinedTrackSample{
             .surface = coarse_cell.surface,
             .signed_off = coarse_signed,
-            .arc_s = n > 0U ? track.samples[coarse_cell.nearest_sample].arc_s : 0.0F,
+            .arc_s = smp != nullptr ? smp->arc_s : 0.0F,
+            .elevation = smp != nullptr ? smp->elevation : 0.0F,
+            .layer = smp != nullptr ? smp->layer : kTrackLayerGround,
             .is_bridge = (coarse_cell.flags & kTrackCellBridge) != 0U,
         };
     }
@@ -857,6 +867,9 @@ struct RefinedTrackSample {
     const wope::f32 abs_curv = std::abs(curvature);
     const bool outside_turn = (signed_off * curvature) < 0.0F;
     const bool is_bridge = (best_t < 0.5F) ? a.is_bridge : b.is_bridge;
+    const wope::u8 layer = (best_t < 0.5F) ? a.layer : b.layer;
+    const wope::f32 elevation = a.elevation + best_t * (b.elevation - a.elevation);
+    const bool is_deck = is_bridge || (layer == kTrackLayerOverpass);
 
     SurfaceType surface = SurfaceType::Grass;
     if (abs_off <= track.road_half_width) {
@@ -864,7 +877,7 @@ struct RefinedTrackSample {
     } else if (abs_off <= track.road_half_width + track.kerb_width && abs_curv > 0.0045F) {
         surface = SurfaceType::Kerb;
     } else if (abs_off < track.corridor_half_width) {
-        if (!is_bridge && abs_curv > 0.0050F &&
+        if (!is_deck && abs_curv > 0.0050F &&
             (outside_turn || abs_off <= track.road_half_width + track.gravel_margin)) {
             surface = SurfaceType::Gravel;
         } else {
@@ -878,6 +891,8 @@ struct RefinedTrackSample {
         .surface = surface,
         .signed_off = signed_off,
         .arc_s = arc_s,
+        .elevation = elevation,
+        .layer = layer,
         .is_bridge = is_bridge,
     };
 }
@@ -900,6 +915,9 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
     const auto& pal = track.palette;
     const TrackTheme theme = pal.theme;
     constexpr wope::u32 kTexPerGrid = kGridCellSize * kWorldArtScale;
+    const bool has_overpass = track.has_overpass && !track.overpass_grid.empty();
+    const wope::i32 overpass_shadow_q_limit =
+        static_cast<wope::i32>((track.corridor_half_width + 24.0F) * 16.0F);
 
     for (wope::u32 y = 0U; y < kTrackTexHeight; ++y) {
         const wope::u32 gy = y / kTexPerGrid;
@@ -1360,8 +1378,70 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
                 }
             }
 
+            bool in_overpass_shadow = false;
+            if (has_overpass) {
+                // Cast a tapered SE drop shadow from the elevated Layer 1 overpass onto Layer 0.
+                const wope::f32 probe_wx = wx - 5.5F;
+                const wope::f32 probe_wy = wy - 6.5F;
+                if (probe_wx >= 0.0F && probe_wx < static_cast<wope::f32>(kTrackWidth) &&
+                    probe_wy >= 0.0F && probe_wy < static_cast<wope::f32>(kTrackHeight)) {
+                    const wope::u32 pgx = std::min<wope::u32>(
+                        kGridWidth - 1U, static_cast<wope::u32>(probe_wx) / kGridCellSize);
+                    const wope::u32 pgy = std::min<wope::u32>(
+                        kGridHeight - 1U, static_cast<wope::u32>(probe_wy) / kGridCellSize);
+                    const TrackCell& pcell = track.overpass_grid
+                        [static_cast<wope::usize>(pgy) * static_cast<wope::usize>(kGridWidth) +
+                         static_cast<wope::usize>(pgx)];
+                    if (std::abs(static_cast<wope::i32>(pcell.signed_offset_q)) <=
+                        overpass_shadow_q_limit) {
+                        const RefinedTrackSample probe =
+                            refine_track_surface(track, pcell, {probe_wx, probe_wy});
+                        if (probe.layer == kTrackLayerOverpass && probe.elevation >= 0.35F) {
+                            const wope::f32 sh_wx = wx - 6.0F * probe.elevation;
+                            const wope::f32 sh_wy = wy - 7.0F * probe.elevation;
+                            if (sh_wx >= 0.0F && sh_wx < static_cast<wope::f32>(kTrackWidth) &&
+                                sh_wy >= 0.0F && sh_wy < static_cast<wope::f32>(kTrackHeight)) {
+                                const wope::u32 sgx = std::min<wope::u32>(
+                                    kGridWidth - 1U,
+                                    static_cast<wope::u32>(sh_wx) / kGridCellSize);
+                                const wope::u32 sgy = std::min<wope::u32>(
+                                    kGridHeight - 1U,
+                                    static_cast<wope::u32>(sh_wy) / kGridCellSize);
+                                const TrackCell& scell = track.overpass_grid
+                                    [static_cast<wope::usize>(sgy) *
+                                         static_cast<wope::usize>(kGridWidth) +
+                                     static_cast<wope::usize>(sgx)];
+                                const RefinedTrackSample ov =
+                                    refine_track_surface(track, scell, {sh_wx, sh_wy});
+                                const wope::f32 ov_abs = std::abs(ov.signed_off);
+                                const bool on_other_span =
+                                    (abs_off > track.corridor_half_width + 7.5F) ||
+                                    (wope::wrapped_distance(sample.arc_s, ov.arc_s,
+                                                            track.total_length) > 65.0F);
+                                if (on_other_span && ov.layer == kTrackLayerOverpass &&
+                                    ov.elevation >= 0.48F &&
+                                    ov_abs <= track.corridor_half_width + 10.5F) {
+                                    in_overpass_shadow = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             col = tint_pixel_for_weather(col, weather, sample.surface, pal.is_ice_track, x, y, h,
-                                         !is_limit_line, theme);
+                                         !is_limit_line && !in_overpass_shadow, theme);
+            if (in_overpass_shadow) {
+                const wope::u32 sr = (theme == TrackTheme::Clouds) ? 62U : 54U;
+                const wope::u32 sg = (theme == TrackTheme::Clouds) ? 66U : 56U;
+                const wope::u32 sb = (theme == TrackTheme::Clouds) ? 78U : 64U;
+                col = {
+                    static_cast<wope::u8>((static_cast<wope::u32>(col.r) * sr) / 100U),
+                    static_cast<wope::u8>((static_cast<wope::u32>(col.g) * sg) / 100U),
+                    static_cast<wope::u8>((static_cast<wope::u32>(col.b) * sb) / 100U),
+                    255U,
+                };
+            }
             buf.set_pixel(static_cast<wope::i32>(x), static_cast<wope::i32>(y), col);
         }
     }
@@ -1370,6 +1450,240 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
     draw_props(buf, track, weather);
 
     return buf.take_sanitized(wope::TextureAlphaMode::Opaque);
+}
+
+std::vector<wope::u8> build_overpass_texture_rgba(const TrackData& track, WeatherType weather) {
+    if (!track.has_overpass || track.overpass_grid.empty()) {
+        return {};
+    }
+
+    wope::PixelBuffer buf(kTrackTexWidth, kTrackTexHeight);
+    const auto& pal = track.palette;
+    const TrackTheme theme = pal.theme;
+    constexpr wope::u32 kTexPerGrid = kGridCellSize * kWorldArtScale;
+    const wope::f32 deck_edge = track.corridor_half_width + 8.0F;
+    const wope::f32 rim_edge = deck_edge + 2.5F;
+    const wope::i32 coarse_q_limit = static_cast<wope::i32>((rim_edge + 18.0F) * 16.0F);
+
+    auto lift_rgb = [](wope::Color c, wope::i32 delta) noexcept -> wope::Color {
+        return {
+            static_cast<wope::u8>(std::clamp(static_cast<wope::i32>(c.r) + delta, 0, 255)),
+            static_cast<wope::u8>(std::clamp(static_cast<wope::i32>(c.g) + delta, 0, 255)),
+            static_cast<wope::u8>(std::clamp(static_cast<wope::i32>(c.b) + delta, 0, 255)),
+            255U,
+        };
+    };
+
+    for (wope::u32 y = 0U; y < kTrackTexHeight; ++y) {
+        const wope::u32 gy = y / kTexPerGrid;
+        const wope::f32 wy = (static_cast<wope::f32>(y) + 0.5F) / kWorldArtScaleF;
+        const wope::usize row_off =
+            static_cast<wope::usize>(gy) * static_cast<wope::usize>(kGridWidth);
+        for (wope::u32 x = 0U; x < kTrackTexWidth; ++x) {
+            const wope::u32 gx = x / kTexPerGrid;
+            const TrackCell& cell = track.overpass_grid[row_off + static_cast<wope::usize>(gx)];
+            if (std::abs(static_cast<wope::i32>(cell.signed_offset_q)) > coarse_q_limit) {
+                continue;
+            }
+            const wope::f32 wx = (static_cast<wope::f32>(x) + 0.5F) / kWorldArtScaleF;
+            const RefinedTrackSample sample = refine_track_surface(track, cell, {wx, wy});
+            if (sample.layer != kTrackLayerOverpass || sample.elevation < 0.48F) {
+                continue;
+            }
+            const wope::f32 abs_off = std::abs(sample.signed_off);
+            if (abs_off > rim_edge) {
+                continue;
+            }
+
+            const wope::u32 h = wope::hash_2d(x, y);
+            const bool ramp_header_joint = sample.elevation < 0.525F;
+            const bool ramp_abutment_cap = sample.elevation < 0.58F;
+            wope::Color col{};
+            bool is_limit_line = false;
+
+            if (abs_off >= deck_edge) {
+                // Structural outer bridge deck girder / cornice lip.
+                const bool rivet = (static_cast<wope::i32>(std::floor(sample.arc_s / 8.0F)) & 1) == 0;
+                if (theme == TrackTheme::Clouds) {
+                    col = rivet ? wope::Color{216U, 182U, 92U, 255U}
+                                : wope::Color{154U, 170U, 204U, 255U};
+                } else if (theme == TrackTheme::Islands) {
+                    col = rivet ? wope::Color{58U, 72U, 88U, 255U}
+                                : wope::Color{32U, 42U, 54U, 255U};
+                } else {
+                    col = rivet ? wope::Color{52U, 58U, 68U, 255U}
+                                : wope::Color{26U, 30U, 36U, 255U};
+                }
+                is_limit_line = true;
+            } else if (abs_off >= track.corridor_half_width) {
+                // Elevated bridge parapet & racing guardrail.
+                const wope::i32 seg = static_cast<wope::i32>(std::floor(sample.arc_s / 14.0F));
+                const bool post = std::fmod(sample.arc_s, 14.0F) < 1.8F;
+                if (ramp_abutment_cap) {
+                    // Solid stone/steel abutment pillars anchoring the ramp seam.
+                    col = (theme == TrackTheme::Clouds) ? wope::Color{250U, 206U, 62U, 255U}
+                                                        : wope::Color{186U, 194U, 206U, 255U};
+                    if (abs_off < track.corridor_half_width + 1.2F ||
+                        abs_off > deck_edge - 1.2F) {
+                        col = {46U, 52U, 62U, 255U};
+                    }
+                } else if (theme == TrackTheme::Clouds) {
+                    if (abs_off < track.corridor_half_width + 1.3F ||
+                        abs_off > deck_edge - 1.3F) {
+                        col = {136U, 152U, 184U, 255U};
+                    } else if (post) {
+                        col = {250U, 206U, 62U, 255U};
+                    } else {
+                        col = (seg & 1) == 0 ? wope::Color{246U, 248U, 255U, 255U}
+                                             : wope::Color{228U, 236U, 248U, 255U};
+                    }
+                } else if (theme == TrackTheme::Islands) {
+                    if (abs_off < track.corridor_half_width + 1.4F ||
+                        abs_off > deck_edge - 1.5F) {
+                        col = {42U, 50U, 62U, 255U};
+                    } else if (post) {
+                        col = {250U, 206U, 56U, 255U};
+                    } else {
+                        col = (seg & 1) == 0 ? wope::Color{216U, 52U, 42U, 255U}
+                                             : wope::Color{236U, 242U, 248U, 255U};
+                    }
+                } else {
+                    // Concrete viaduct parapet with crisp red/white racing inner rail.
+                    if (abs_off < track.corridor_half_width + 1.1F ||
+                        abs_off > deck_edge - 1.2F) {
+                        col = {30U, 34U, 42U, 255U};
+                    } else if (abs_off < track.corridor_half_width + 4.2F) {
+                        col = (seg & 1) == 0 ? pal.barrier_a : pal.barrier_b;
+                    } else {
+                        col = post ? wope::Color{146U, 154U, 166U, 255U}
+                                   : wope::Color{192U, 198U, 208U, 255U};
+                    }
+                }
+                is_limit_line = true;
+            } else if (sample.surface == SurfaceType::Kerb) {
+                const wope::i32 stripe = static_cast<wope::i32>(std::floor(sample.arc_s / 8.0F));
+                if (abs_off < track.road_half_width + 0.55F) {
+                    col = {32U, 36U, 42U, 255U};
+                } else {
+                    col = (stripe & 1) == 0 ? pal.kerb_a : pal.kerb_b;
+                }
+            } else if (abs_off > track.road_half_width) {
+                // Solid elevated bridge shoulder / service walkway.
+                if (ramp_header_joint) {
+                    col = {76U, 86U, 100U, 255U};
+                } else if (theme == TrackTheme::Clouds) {
+                    const bool inlay =
+                        (static_cast<wope::i32>(std::floor(sample.arc_s / 10.0F)) & 1) == 0;
+                    col = inlay ? wope::Color{228U, 236U, 250U, 255U}
+                                : wope::Color{206U, 218U, 240U, 255U};
+                } else if (theme == TrackTheme::Islands) {
+                    const bool truss =
+                        (static_cast<wope::i32>(std::floor(sample.arc_s / 7.0F)) & 1) == 0;
+                    col = truss ? wope::Color{120U, 130U, 146U, 255U}
+                                : wope::Color{96U, 106U, 122U, 255U};
+                } else {
+                    const bool grate = std::fmod(sample.arc_s, 18.0F) < 1.4F;
+                    col = grate ? wope::Color{82U, 88U, 98U, 255U}
+                                : (((h & 3U) == 0U) ? wope::Color{112U, 118U, 128U, 255U}
+                                                    : wope::Color{126U, 132U, 142U, 255U});
+                }
+            } else {
+                // Elevated bridge road surface.
+                const bool deck_joint = ramp_header_joint || (std::fmod(sample.arc_s, 34.0F) < 1.1F);
+                if (sample.is_bridge && theme == TrackTheme::Islands) {
+                    const wope::i32 plank = static_cast<wope::i32>(std::floor(sample.arc_s / 3.5F));
+                    const wope::f32 plank_frac =
+                        sample.arc_s - std::floor(sample.arc_s / 3.5F) * 3.5F;
+                    if (deck_joint) {
+                        col = {86U, 98U, 114U, 255U};
+                    } else if (plank_frac < 0.45F) {
+                        col = pal.accent_b;
+                    } else {
+                        col = ((plank & 1) == 0) ? lift_rgb(pal.accent_a, 8)
+                                                 : wope::Color{156U, 110U, 66U, 255U};
+                        if ((h & 7U) == 0U) {
+                            col = pal.accent_b;
+                        }
+                    }
+                    if (abs_off < track.road_half_width * 0.36F && (h & 3U) == 0U) {
+                        col = {124U, 86U, 50U, 255U};
+                    }
+                    if (abs_off >= track.road_half_width - 1.35F) {
+                        col = {254U, 218U, 78U, 255U};
+                        is_limit_line = true;
+                    }
+                } else if (theme == TrackTheme::Clouds) {
+                    const bool tile =
+                        ((static_cast<wope::i32>(std::floor(sample.arc_s / 14.0F)) +
+                          static_cast<wope::i32>(
+                              std::floor((sample.signed_off + 64.0F) / 14.0F))) &
+                         1) == 0;
+                    col = deck_joint ? wope::Color{248U, 206U, 72U, 255U}
+                                     : (tile ? lift_rgb(pal.asphalt_a, 8)
+                                             : lift_rgb(pal.asphalt_b, 8));
+                    if (!deck_joint && abs_off < track.road_half_width * 0.40F && (h & 3U) != 0U) {
+                        col = lift_rgb(pal.groove, 6);
+                    }
+                    if (abs_off >= track.road_half_width - 1.35F) {
+                        col = {252U, 212U, 68U, 255U};
+                        is_limit_line = true;
+                    }
+                } else {
+                    // Viaduct bridge asphalt (slightly brighter than shadowed underpass below).
+                    const wope::Color deck_a = lift_rgb(pal.asphalt_a, 10);
+                    const wope::Color deck_b = lift_rgb(pal.asphalt_b, 10);
+                    const wope::Color deck_groove = lift_rgb(pal.groove, 8);
+                    if (deck_joint) {
+                        col = {94U, 102U, 116U, 255U};
+                    } else {
+                        col = ((h & 7U) == 0U) ? deck_b : deck_a;
+                        if (abs_off < track.road_half_width * 0.42F) {
+                            if ((h & 3U) != 0U) {
+                                col = deck_groove;
+                            }
+                        } else if (abs_off < track.road_half_width * 0.52F && (h & 7U) == 1U) {
+                            col = deck_groove;
+                        }
+                    }
+                    if (abs_off >= track.road_half_width - 1.35F) {
+                        col = pal.line_white;
+                        is_limit_line = true;
+                    }
+                }
+            }
+
+            col = tint_pixel_for_weather(col, weather, sample.surface, pal.is_ice_track, x, y, h,
+                                         !is_limit_line, theme);
+            buf.set_pixel(static_cast<wope::i32>(x), static_cast<wope::i32>(y), col);
+        }
+    }
+
+    // Draw dashed sector lines that happen to fall on the elevated overpass deck.
+    const wope::i32 half_w =
+        static_cast<wope::i32>(std::round(track.road_half_width * kWorldArtScaleF));
+    const wope::Color sec_col = (theme == TrackTheme::Galaxy)
+                                    ? wope::Color{216U, 108U, 252U, 255U}
+                                    : wope::Color{206U, 214U, 224U, 255U};
+    for (wope::u32 sec = 1U; sec <= 2U; ++sec) {
+        const SplineSample ss =
+            track.sample_at_distance(track.total_length * (static_cast<wope::f32>(sec) / 3.0F));
+        if (ss.layer != kTrackLayerOverpass || ss.elevation < 0.48F) {
+            continue;
+        }
+        for (wope::i32 lat = -half_w + 4; lat <= half_w - 4; ++lat) {
+            if (((lat + 200) / 8) % 2 != 0) {
+                continue;
+            }
+            const wope::f32 lat_w = static_cast<wope::f32>(lat) / kWorldArtScaleF;
+            const wope::Vec2 p = (ss.pos + ss.normal * lat_w) * kWorldArtScaleF;
+            const wope::i32 px = static_cast<wope::i32>(std::lround(p.x));
+            const wope::i32 py = static_cast<wope::i32>(std::lround(p.y));
+            buf.set_pixel(px, py, sec_col);
+            buf.set_pixel(px, py + 1, sec_col);
+        }
+    }
+
+    return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
 }
 
 std::vector<wope::u8> build_car_sheet_rgba() {

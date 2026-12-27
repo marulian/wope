@@ -6,6 +6,7 @@
  */
 
 #include <functional>
+#include <vector>
 
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/system.hpp"
@@ -25,18 +26,29 @@ public:
     explicit RenderSystem(Renderer& renderer, Vec2 viewport_size = {160.0F, 128.0F},
                           f32 pixels_per_unit = 1.0F);
 
-    /// Registers a custom draw pass executed once after all tilemaps and sprites with
-    /// sort_layer <= max_background_layer and before higher layers.
+    /// Replaces any registered overlays with a single custom draw pass executed once after all
+    /// tilemaps and sprites with sort_layer <= max_background_layer and before higher layers.
     void set_overlay_after_layer(i32 max_background_layer, LayerOverlayCallback callback);
+
+    /// Appends an additional custom draw pass executed once after all tilemaps and sprites with
+    /// sort_layer <= max_background_layer and before higher layers.
+    void add_overlay_after_layer(i32 max_background_layer, LayerOverlayCallback callback);
+
+    /// Removes all registered custom layer overlay passes.
+    void clear_overlays() noexcept;
 
     void update(entt::registry& registry, f32 dt) override;
 
 private:
+    struct LayerOverlayEntry {
+        i32 max_background_layer{0};
+        LayerOverlayCallback callback{};
+    };
+
     Renderer& renderer_;
     Vec2 viewport_size_{160.0F, 128.0F};
     f32 pixels_per_unit_{1.0F};
-    i32 overlay_after_layer_{0};
-    LayerOverlayCallback overlay_callback_{};
+    std::vector<LayerOverlayEntry> overlays_{};
 };
 
 }  // namespace wope::systems

@@ -32,6 +32,20 @@ struct SurfaceParams {
     wope::f32 brake_decel{250.0F};
 };
 
+/// Returns true when two cars occupy the same elevation layer OR straddle the same ramp seam
+/// (adjacent along the spline) rather than sitting on separate decks of an over/under crossing.
+[[nodiscard]] bool cars_on_same_road_span(wope::u8 layer_a, wope::f32 s_a, wope::u8 layer_b,
+                                          wope::f32 s_b, wope::f32 total_length,
+                                          wope::f32 max_seam_s_dist) noexcept {
+    if (layer_a == layer_b) {
+        return true;
+    }
+    if (total_length <= 0.0F) {
+        return false;
+    }
+    return wope::wrapped_distance(s_a, s_b, total_length) <= max_seam_s_dist;
+}
+
 [[nodiscard]] constexpr SurfaceParams get_surface_params(SurfaceType surface) noexcept {
     switch (surface) {
         case SurfaceType::Asphalt:
@@ -76,13 +90,15 @@ struct SurfaceParams {
 }
 
 void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
-              wope::u8 size) {
-    state.skids.emit(wope::fx::Particle{.pos = pos, .color = color, .life = life, .size = size});
+              wope::u8 size, wope::u8 layer = kTrackLayerGround) {
+    state.skids.emit(layer,
+                     wope::fx::Particle{.pos = pos, .color = color, .life = life, .size = size});
 }
 
 void add_fx(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
-            wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}) {
+            wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}, wope::u8 layer = kTrackLayerGround) {
     state.fx_particles.emit(
+        layer,
         wope::fx::Particle{.pos = pos, .vel = vel, .color = color, .life = life, .size = size});
 }
 
@@ -134,14 +150,23 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
         const wope::f32 spd = 24.0F + static_cast<wope::f32>((k * 17) % 38);
         const wope::Vec2 v = car_vel * 0.25F + wope::Vec2{std::cos(ang) * spd, std::sin(ang) * spd};
         add_fx(state, prop.pos, (k & 1) == 0 ? c0 : c1, 0.52F + 0.04F * static_cast<wope::f32>(k),
-               (k % 3 == 0) ? 3U : 2U, v);
+               (k % 3 == 0) ? 3U : 2U, v, prop.layer);
     }
 }
 
 [[nodiscard]] bool is_valid_bird_perch(const TrackData& track, const SplineSample& smp,
                                        wope::Vec2 pos) noexcept {
-    if (smp.is_bridge) {
+    if (smp.is_bridge || smp.layer != kTrackLayerGround) {
         return false;
+    }
+    if (track.has_overpass) {
+        const wope::f32 clear_sq =
+            (track.corridor_half_width + 12.0F) * (track.corridor_half_width + 12.0F);
+        for (const auto& os : track.samples) {
+            if (os.layer == kTrackLayerOverpass && wope::distance_sq(pos, os.pos) < clear_sq) {
+                return false;
+            }
+        }
     }
     const TrackTheme theme = track.palette.theme;
     if ((theme == TrackTheme::Islands || theme == TrackTheme::Beach) &&
@@ -571,6 +596,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         wope::f32 spline_s{0.0F};
         wope::f32 signed_offset{0.0F};
         wope::f32 forward_speed{0.0F};
+        wope::u8 layer{kTrackLayerGround};
     };
 
     std::array<OtherCar, kCarCount> cars{};
@@ -583,24 +609,19 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& tf = registry.get<wope::components::TransformComponent>(e);
         const auto& p_comp = registry.get<CarPhysicsComponent>(e);
         const wope::Vec2 p{tf.position.x, tf.position.y};
-        const TrackQueryResult q = track_->sample_at(p);
+        const TrackQueryResult q = track_->sample_at(p, p_comp.layer);
         cars[car_count++] = OtherCar{
             .entity = e,
             .pos = p,
             .spline_s = q.spline_s,
             .signed_offset = q.signed_offset,
             .forward_speed = p_comp.forward_speed,
+            .layer = p_comp.layer,
         };
     }
 
     auto wrap_ds = [&](wope::f32 ds) noexcept -> wope::f32 {
-        if (ds < -track_->total_length * 0.5F) {
-            return ds + track_->total_length;
-        }
-        if (ds > track_->total_length * 0.5F) {
-            return ds - track_->total_length;
-        }
-        return ds;
+        return wope::wrapped_delta(0.0F, ds, track_->total_length);
     };
 
     const WeatherType weather = resolve_race_weather(registry);
@@ -647,7 +668,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         }
 
         const wope::Vec2 pos{tf.position.x, tf.position.y};
-        const TrackQueryResult q = track_->sample_at(pos);
+        const TrackQueryResult q = track_->sample_at(pos, phys.layer);
         const wope::f32 speed = std::max(0.0F, phys.forward_speed);
         const bool on_ice = track_->palette.is_ice_track || q.surface == SurfaceType::Ice;
         const bool on_road = (phys.surface == SurfaceType::Asphalt || phys.surface == SurfaceType::Ice);
@@ -749,7 +770,9 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         wope::f32 blocker_speed = 999.0F;
         for (wope::usize oi = 0U; oi < car_count; ++oi) {
             const auto& other = cars[oi];
-            if (other.entity == entity) {
+            if (other.entity == entity ||
+                !cars_on_same_road_span(phys.layer, q.spline_s, other.layer, other.spline_s,
+                                        track_->total_length, 96.0F)) {
                 continue;
             }
             const wope::f32 ds = wrap_ds(other.spline_s - q.spline_s);
@@ -793,7 +816,9 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
                 bool right_blocked = false;
                 for (wope::usize bj = 0U; bj < car_count; ++bj) {
                     const auto& blocker = cars[bj];
-                    if (blocker.entity == entity || blocker.entity == other.entity) {
+                    if (blocker.entity == entity || blocker.entity == other.entity ||
+                        !cars_on_same_road_span(phys.layer, q.spline_s, blocker.layer,
+                                                blocker.spline_s, track_->total_length, 96.0F)) {
                         continue;
                     }
                     const wope::f32 bds = wrap_ds(blocker.spline_s - q.spline_s);
@@ -905,6 +930,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         wope::Vec2 pos{};
         wope::Vec2 fwd{};
         bool is_player{false};
+        wope::u8 layer{kTrackLayerGround};
+        wope::f32 spline_s{0.0F};
     };
 
     std::array<CarState, kCarCount> snapshot{};
@@ -918,15 +945,29 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& tf = registry.get<wope::components::TransformComponent>(e);
         const auto& phys = registry.get<CarPhysicsComponent>(e);
         const auto& id = registry.get<CarIdentityComponent>(e);
+        const wope::Vec2 snap_pos{tf.position.x, tf.position.y};
         snapshot[snapshot_count++] = CarState{
             .entity = e,
-            .pos = {tf.position.x, tf.position.y},
+            .pos = snap_pos,
             .fwd = wope::angle_to_vec2(phys.heading),
             .is_player = id.is_player,
+            .layer = phys.layer,
+            .spline_s = track_->sample_at(snap_pos, phys.layer).spline_s,
         };
     }
 
     SortedCarList entities{};
+
+    auto maybe_transition_layer = [&](wope::Vec2 p, wope::u8& layer) noexcept {
+        if (!track_->has_overpass) {
+            layer = kTrackLayerGround;
+            return;
+        }
+        const TrackQueryResult lq = track_->sample_at(p, layer);
+        if (lq.layer != layer && std::abs(lq.signed_offset) <= track_->corridor_half_width) {
+            layer = lq.layer;
+        }
+    };
 
     for (auto entity : ordered) {
         if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
@@ -967,11 +1008,13 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                                     static_cast<wope::f32>(kTrackHeight) - phys.collision_radius);
             tf.position.x = next_pos.x;
             tf.position.y = next_pos.y;
+            maybe_transition_layer(next_pos, phys.layer);
             continue;
         }
 
         const wope::Vec2 pos{tf.position.x, tf.position.y};
-        const TrackQueryResult q = track_->sample_at(pos);
+        maybe_transition_layer(pos, phys.layer);
+        const TrackQueryResult q = track_->sample_at(pos, phys.layer);
         phys.surface = q.surface;
 
         SurfaceParams surf = get_surface_params(q.surface);
@@ -985,11 +1028,13 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
         wope::Vec2 right{-fwd.y, fwd.x};
 
-        // Slipstream drafting check (scaled by weather air density / visibility).
+        // Slipstream drafting check (same road span only, continuous across ramp seams).
         wope::f32 slipstream = 0.0F;
         for (wope::usize si = 0U; si < snapshot_count; ++si) {
             const auto& other = snapshot[si];
-            if (other.entity == entity) {
+            if (other.entity == entity ||
+                !cars_on_same_road_span(phys.layer, q.spline_s, other.layer, other.spline_s,
+                                        track_->total_length, 96.0F)) {
                 continue;
             }
             const wope::Vec2 delta = other.pos - pos;
@@ -1097,9 +1142,10 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             });
         }
 
-        // Integrate position and enforce exact visible-barrier SDF containment.
+        // Integrate position, transition elevation layer across ramps, and enforce layer barrier SDF.
         wope::Vec2 next_pos = pos + phys.velocity * dt;
-        const BarrierQueryResult bq = track_->sample_barrier(next_pos);
+        maybe_transition_layer(next_pos, phys.layer);
+        const BarrierQueryResult bq = track_->sample_barrier(next_pos, phys.layer);
         if (bq.signed_distance < phys.collision_radius) {
             const wope::Vec2 inward_n = bq.inward_normal;
             const wope::f32 push = phys.collision_radius - bq.signed_distance;
@@ -1131,17 +1177,29 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                                 static_cast<wope::f32>(kTrackWidth) - phys.collision_radius);
         next_pos.y = std::clamp(next_pos.y, phys.collision_radius,
                                 static_cast<wope::f32>(kTrackHeight) - phys.collision_radius);
+        maybe_transition_layer(next_pos, phys.layer);
         tf.position.x = next_pos.x;
         tf.position.y = next_pos.y;
     }
 
-    // Pairwise circle-circle car-to-car collision separation and elastic bounce (canonical order).
+    // Pairwise circle-circle car-to-car collision separation and elastic bounce
+    // (same road span only: isolated at crossings, continuous across bridge ramp seams).
     for (wope::usize i = 0U; i < entities.size(); ++i) {
         for (wope::usize j = i + 1U; j < entities.size(); ++j) {
             auto& tfa = registry.get<wope::components::TransformComponent>(entities.data[i]);
             auto& tfb = registry.get<wope::components::TransformComponent>(entities.data[j]);
             auto& pa = registry.get<CarPhysicsComponent>(entities.data[i]);
             auto& pb = registry.get<CarPhysicsComponent>(entities.data[j]);
+            if (pa.layer != pb.layer) {
+                const wope::f32 sa =
+                    track_->sample_at({tfa.position.x, tfa.position.y}, pa.layer).spline_s;
+                const wope::f32 sb =
+                    track_->sample_at({tfb.position.x, tfb.position.y}, pb.layer).spline_s;
+                if (!cars_on_same_road_span(pa.layer, sa, pb.layer, sb, track_->total_length,
+                                            48.0F)) {
+                    continue;
+                }
+            }
             const auto& ida = registry.get<CarIdentityComponent>(entities.data[i]);
             const auto& idb = registry.get<CarIdentityComponent>(entities.data[j]);
 
@@ -1164,12 +1222,13 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             tfb.position.x += n.x * overlap;
             tfb.position.y += n.y * overlap;
 
-            // Keep both separated cars cleanly inside the visible barrier SDF and map bounds.
+            // Keep both separated cars cleanly inside their active layer's visible barrier SDF.
             for (const auto pair_e : {entities.data[i], entities.data[j]}) {
                 auto& ptf = registry.get<wope::components::TransformComponent>(pair_e);
-                const auto& pph = registry.get<CarPhysicsComponent>(pair_e);
+                auto& pph = registry.get<CarPhysicsComponent>(pair_e);
+                maybe_transition_layer({ptf.position.x, ptf.position.y}, pph.layer);
                 const BarrierQueryResult pbq =
-                    track_->sample_barrier({ptf.position.x, ptf.position.y});
+                    track_->sample_barrier({ptf.position.x, ptf.position.y}, pph.layer);
                 if (pbq.signed_distance < pph.collision_radius) {
                     const wope::f32 ppush = pph.collision_radius - pbq.signed_distance;
                     ptf.position.x += pbq.inward_normal.x * ppush;
@@ -1179,6 +1238,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                                             static_cast<wope::f32>(kTrackWidth) - pph.collision_radius);
                 ptf.position.y = std::clamp(ptf.position.y, pph.collision_radius,
                                             static_cast<wope::f32>(kTrackHeight) - pph.collision_radius);
+                maybe_transition_layer({ptf.position.x, ptf.position.y}, pph.layer);
             }
 
             const wope::Vec2 rel_v = pb.velocity - pa.velocity;
@@ -1210,7 +1270,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
-    // Destructible trackside props (canonical order, deterministic).
+    // Destructible trackside props (canonical order, deterministic, same layer only).
     const entt::entity state_e = find_race_state_entity(registry);
     if (state_e != entt::null) {
         auto& state = registry.get<RaceStateComponent>(state_e);
@@ -1232,6 +1292,9 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                         continue;
                     }
                     const auto& prop = track_->destructibles[pi];
+                    if (prop.layer != phys.layer) {
+                        continue;
+                    }
                     const wope::f32 hit_r = prop.radius + phys.collision_radius;
                     if (wope::distance_sq(cpos, prop.pos) <= hit_r * hit_r) {
                         state.destructibles_broken[pi] = 1U;
@@ -1289,8 +1352,13 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
             continue;
         }
 
+        wope::u8 car_layer = kTrackLayerGround;
+        if (const auto* ph = registry.try_get<CarPhysicsComponent>(entity); ph != nullptr) {
+            car_layer = ph->layer;
+        }
         const wope::f32 prev_s = timing.curr_spline_s;
-        const wope::f32 curr_s = track_->sample_at({tf.position.x, tf.position.y}).spline_s;
+        const wope::f32 curr_s =
+            track_->sample_at({tf.position.x, tf.position.y}, car_layer).spline_s;
         timing.prev_spline_s = prev_s;
         timing.curr_spline_s = curr_s;
 
@@ -1441,6 +1509,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& phys = view.get<CarPhysicsComponent>(entity);
 
         sprite.visible = !(phys.destroyed && phys.explosion_timer < kExplosionDuration * 0.85F);
+        sprite.sort_layer = (phys.layer == kTrackLayerOverpass) ? 20 : 0;
 
         const wope::usize ci = static_cast<wope::usize>(id.car_index % kCarCount);
         if (!phys.destroyed) {
@@ -1486,11 +1555,13 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                             ? wope::Color{222U, 240U, 252U, 255U}
                             : (is_rain ? wope::Color{84U, 108U, 130U, 255U}
                                        : wope::Color{24U, 26U, 30U, 255U});
-                    add_skid(state, rear_l, skid_col, 9999.0F, 2U);
-                    add_skid(state, rear_r, skid_col, 9999.0F, 2U);
+                    add_skid(state, rear_l, skid_col, 9999.0F, 2U, phys.layer);
+                    add_skid(state, rear_r, skid_col, 9999.0F, 2U, phys.layer);
                     if (phys.surface == SurfaceType::Ice) {
-                        add_fx(state, rear_l, {234U, 248U, 255U, 255U}, 0.30F, 2U);
-                        add_fx(state, rear_r, {234U, 248U, 255U, 255U}, 0.30F, 2U);
+                        add_fx(state, rear_l, {234U, 248U, 255U, 255U}, 0.30F, 2U, {0.0F, 0.0F},
+                               phys.layer);
+                        add_fx(state, rear_r, {234U, 248U, 255U, 255U}, 0.30F, 2U, {0.0F, 0.0F},
+                               phys.layer);
                     }
                     last_skid_pos_[ci] = pos;
                     last_skid_valid_[ci] = true;
@@ -1515,8 +1586,8 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                 } else if (theme == TrackTheme::Mountains) {
                     dust_col = {144U, 152U, 162U, 255U};
                 }
-                add_fx(state, rear_l, dust_col, 0.45F, 2U);
-                add_fx(state, rear_r, dust_col, 0.45F, 2U);
+                add_fx(state, rear_l, dust_col, 0.45F, 2U, {0.0F, 0.0F}, phys.layer);
+                add_fx(state, rear_r, dust_col, 0.45F, 2U, {0.0F, 0.0F}, phys.layer);
             }
             if (is_rain && speed_abs > 38.0F &&
                 (phys.surface == SurfaceType::Asphalt || phys.surface == SurfaceType::Kerb ||
@@ -1533,16 +1604,17 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                                                 : wope::Color{154U, 204U, 240U, 255U};
                     const wope::u8 spray_sz = (phys.drifting || speed_abs > 135.0F) ? 2U : 1U;
                     const wope::f32 spray_life = phys.drifting ? 0.34F : 0.24F;
-                    add_fx(state, rear_l - fwd * 2.0F, spray_hi, spray_life, spray_sz, spray_vel);
+                    add_fx(state, rear_l - fwd * 2.0F, spray_hi, spray_life, spray_sz, spray_vel,
+                           phys.layer);
                     add_fx(state, rear_r - fwd * 2.0F, spray_hi, spray_life, spray_sz,
-                           -fwd * back_spd - right * spread);
+                           -fwd * back_spd - right * spread, phys.layer);
                 }
             }
             if (phys.ers_active) {
                 const wope::Color spark =
                     (visual_rng_.next_u32() & 1U) == 0U ? wope::Color{255U, 186U, 42U, 255U}
                                                         : wope::Color{64U, 232U, 255U, 255U};
-                add_fx(state, pos - fwd * 10.5F, spark, 0.22F, 2U);
+                add_fx(state, pos - fwd * 10.5F, spark, 0.22F, 2U, {0.0F, 0.0F}, phys.layer);
             }
 
             // Engine damage smoke when low on health (< 45% HP).
@@ -1574,7 +1646,8 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                             sz = 3U;
                         }
                     }
-                    add_fx(state, spawn, smoke_col, critical ? 0.65F : 0.48F, sz, drift);
+                    add_fx(state, spawn, smoke_col, critical ? 0.65F : 0.48F, sz, drift,
+                           phys.layer);
                 }
             }
         } else {
@@ -1627,7 +1700,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                         sz = 5U;
                         life = 0.68F + visual_rng_.next_unit_f32() * 0.42F;
                     }
-                    add_fx(state, spawn, ecol, life, sz, evel);
+                    add_fx(state, spawn, ecol, life, sz, evel, phys.layer);
                 }
             } else if ((visual_rng_.next_u32() & 1U) == 0U) {
                 const wope::f32 jx = (visual_rng_.next_unit_f32() - 0.5F) * 12.0F;
@@ -1644,7 +1717,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                                                     ? wope::Color{32U, 34U, 40U, 255U}
                                                     : wope::Color{62U, 64U, 70U, 255U});
                 add_fx(state, {pos.x + jx, pos.y + jy - 2.0F}, scol,
-                       ember ? 0.36F : 0.95F, ember ? 2U : 4U, drift);
+                       ember ? 0.36F : 0.95F, ember ? 2U : 4U, drift, phys.layer);
             }
         }
 
@@ -1659,7 +1732,7 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
-    // Ambient crossing sky birds & ground birds startled into flight by nearby cars.
+    // Ambient crossing sky birds & ground birds startled into flight by nearby Layer 0 cars.
     const WeatherParams vis_wp = get_weather_params(state.weather);
     if (vis_wp.perched_bird_count + vis_wp.sky_bird_count == 0U) {
         if (!state.birds.empty()) {
@@ -1672,6 +1745,10 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
     std::array<wope::Vec2, kCarCount> car_positions{};
     wope::usize car_pos_count = 0U;
     for (auto entity : view) {
+        const auto& phys = view.get<CarPhysicsComponent>(entity);
+        if (phys.layer != kTrackLayerGround) {
+            continue;
+        }
         const auto& tf = view.get<wope::components::TransformComponent>(entity);
         if (car_pos_count < kCarCount) {
             car_positions[car_pos_count++] = {tf.position.x, tf.position.y};
@@ -2093,156 +2170,10 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
     // Permanent tire marks culled strictly to the visible world canvas.
     constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
                                      static_cast<wope::f32>(kWorldCanvasHeight)};
-    state.skids.render(renderer_, frame.world_origin, kCanvasSize, kS);
+    state.skids.render_layer(kTrackLayerGround, renderer_, frame.world_origin, kCanvasSize, kS);
 
-    // Destructible trackside props (intact sprites or scattered broken rubble) beneath cars.
-    const bool is_ice_track = track_->palette.is_ice_track;
-    const TrackTheme prop_theme = track_->palette.theme;
-    for (wope::usize pi = 0U; pi < track_->destructibles.size(); ++pi) {
-        const auto& prop = track_->destructibles[pi];
-        const bool broken = (pi < state.destructibles_broken.size() &&
-                             state.destructibles_broken[pi] != 0U);
-        const wope::Vec2 cp = to_canvas(prop.pos);
-        if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 16.0F * kS)) {
-            continue;
-        }
-        if (broken) {
-            if (prop.kind == 0U) {
-                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
-                                           {255U, 128U, 24U, 255U});
-                renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, 2.0F * kS, kS},
-                                           {242U, 244U, 246U, 255U});
-                renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS}, {28U, 28U, 32U, 255U});
-            } else if (prop.kind == 1U) {
-                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
-                                           {224U, 46U, 38U, 255U});
-                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
-                                           {242U, 244U, 246U, 255U});
-            } else if (prop.kind == 2U) {
-                renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
-                                           {132U, 90U, 48U, 255U});
-                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, 2.0F * kS},
-                                           {168U, 118U, 64U, 255U});
-                renderer_.draw_rect_filled({cp.x - kS, cp.y + 3.0F * kS, kS, kS},
-                                           {92U, 60U, 32U, 255U});
-            } else if (is_ice_track) {
-                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
-                                           {244U, 250U, 255U, 255U});
-                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
-                                           {142U, 202U, 240U, 255U});
-                renderer_.draw_rect_filled({cp.x, cp.y - 2.0F * kS, kS, kS},
-                                           {210U, 232U, 248U, 255U});
-                renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y - kS, kS, kS},
-                                           {244U, 250U, 255U, 255U});
-            } else if (prop_theme == TrackTheme::Volcano) {
-                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
-                                           {62U, 46U, 46U, 255U});
-                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 2.0F * kS, kS},
-                                           {252U, 128U, 28U, 255U});
-            } else if (prop_theme == TrackTheme::Galaxy) {
-                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
-                                           {216U, 92U, 255U, 255U});
-                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 2.0F * kS, kS},
-                                           {68U, 232U, 255U, 255U});
-            } else {
-                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, kS, kS},
-                                           {246U, 224U, 68U, 255U});
-                renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - 2.0F * kS, kS, kS},
-                                           {236U, 98U, 146U, 255U});
-                renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS},
-                                           {84U, 148U, 64U, 255U});
-                renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y + kS, kS, kS},
-                                           {248U, 248U, 250U, 255U});
-            }
-            continue;
-        }
-        if (prop.kind == 0U) {
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 5.0F * kS, 4.0F * kS},
-                                       {30U, 30U, 34U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 3.0F * kS, 4.0F * kS},
-                                       {255U, 122U, 22U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, kS},
-                                       {246U, 248U, 250U, 255U});
-            renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {255U, 138U, 28U, 255U});
-        } else if (prop.kind == 1U) {
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 5.0F * kS, 6.0F * kS},
-                                       {24U, 26U, 30U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS, 3.0F * kS, 5.0F * kS},
-                                       {226U, 42U, 34U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
-                                       {246U, 248U, 250U, 255U});
-        } else if (prop.kind == 2U) {
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 9.0F * kS, 8.0F * kS},
-                                       {36U, 26U, 18U, 255U});
-            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 7.0F * kS, 6.0F * kS},
-                                       {168U, 118U, 64U, 255U});
-            renderer_.draw_line({cp.x - 3.0F * kS, cp.y - 2.0F * kS},
-                                {cp.x + 3.0F * kS, cp.y + 3.0F * kS}, {112U, 74U, 36U, 255U});
-            renderer_.draw_line({cp.x - 3.0F * kS, cp.y + 3.0F * kS},
-                                {cp.x + 3.0F * kS, cp.y - 2.0F * kS}, {112U, 74U, 36U, 255U});
-        } else if (is_ice_track) {
-            // Frosted snowdrift / ice crystal cluster on Arctic circuit.
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
-                                       {210U, 232U, 248U, 255U});
-            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 4.0F * kS},
-                                       {244U, 250U, 255U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 2.0F * kS, 3.0F * kS},
-                                       {142U, 202U, 240U, 255U});
-            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - kS, kS, kS},
-                                       {142U, 202U, 240U, 255U});
-        } else if (prop_theme == TrackTheme::Volcano) {
-            // Glowing magma-cracked cinder rock.
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
-                                       {46U, 36U, 38U, 255U});
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
-                                       {252U, 118U, 28U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, kS},
-                                       {255U, 224U, 72U, 255U});
-        } else if (prop_theme == TrackTheme::Galaxy) {
-            // Hovering neon cosmic plasma crystal.
-            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 6.0F * kS, 5.0F * kS},
-                                       {126U, 52U, 212U, 255U});
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 4.0F * kS, 6.0F * kS},
-                                       {216U, 96U, 255U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
-                                       {98U, 238U, 255U, 255U});
-        } else if (prop_theme == TrackTheme::Clouds) {
-            // Golden star-cloud tuft.
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
-                                       {216U, 228U, 248U, 255U});
-            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 4.0F * kS},
-                                       {254U, 254U, 255U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
-                                       {252U, 212U, 64U, 255U});
-        } else if (prop_theme == TrackTheme::Beach || prop_theme == TrackTheme::Islands) {
-            // Starfish & seashells cluster.
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
-                                       {222U, 194U, 132U, 255U});
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 3.0F * kS, kS},
-                                       {246U, 98U, 72U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, kS, 3.0F * kS},
-                                       {246U, 98U, 72U, 255U});
-            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
-                                       {250U, 246U, 236U, 255U});
-        } else if (prop_theme == TrackTheme::Desert) {
-            // Desert scrub & mini prickly pear cactus.
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
-                                       {188U, 146U, 88U, 255U});
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 4.0F * kS, 5.0F * kS},
-                                       {64U, 152U, 72U, 255U});
-            renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {248U, 186U, 52U, 255U});
-        } else {
-            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
-                                       {52U, 128U, 48U, 255U});
-            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, kS, kS},
-                                       {246U, 224U, 68U, 255U});
-            renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, kS, kS},
-                                       {236U, 98U, 146U, 255U});
-            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y + kS, kS, kS},
-                                       {248U, 248U, 250U, 255U});
-            renderer_.draw_rect_filled({cp.x - kS, cp.y + kS, kS, kS}, {246U, 224U, 68U, 255U});
-        }
-    }
+    // Destructible trackside props (Layer 0) beneath Layer 0 cars.
+    draw_destructibles_for_layer(state, frame, kTrackLayerGround);
 
     // Perched ground birds on grass/runoff beneath cars.
     for (const auto& bird : state.birds) {
@@ -2384,11 +2315,11 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
         draw_spectators_for_side(false);
     }
 
-    // Wide charred scorch craters for destroyed cars (beneath active cars & fireballs).
+    // Wide charred scorch craters for destroyed Layer 0 cars.
     auto crater_view = registry.view<wope::components::TransformComponent, CarPhysicsComponent>();
     for (auto entity : crater_view) {
         const auto& phys = crater_view.get<CarPhysicsComponent>(entity);
-        if (!phys.destroyed) {
+        if (!phys.destroyed || phys.layer != kTrackLayerGround) {
             continue;
         }
         const auto& tf = crater_view.get<wope::components::TransformComponent>(entity);
@@ -2403,6 +2334,391 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
                                    {28U, 26U, 28U, 255U});
         renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y + 3.0F * kS, 4.0F * kS, 2.0F * kS},
                                    {32U, 28U, 28U, 255U});
+        const bool ember_blink = (static_cast<wope::i32>(state.visual_clock * 10.0F) & 1) == 0;
+        renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, kS, kS},
+                                   ember_blink ? wope::Color{255U, 146U, 28U, 255U}
+                                               : wope::Color{216U, 56U, 22U, 255U});
+        renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y + kS, kS, kS},
+                                   ember_blink ? wope::Color{216U, 56U, 22U, 255U}
+                                               : wope::Color{255U, 186U, 44U, 255U});
+    }
+}
+
+void TrackOverlayRenderSystem::draw_destructibles_for_layer(
+    const RaceStateComponent& state, const wope::components::WorldCanvasFrame& frame,
+    wope::u8 target_layer) {
+    if (track_ == nullptr) {
+        return;
+    }
+    constexpr wope::f32 kS = kWorldArtScaleF;
+    constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
+                                     static_cast<wope::f32>(kWorldCanvasHeight)};
+    auto to_canvas = [&](wope::Vec2 world_pos) noexcept -> wope::Vec2 {
+        return wope::components::snap_to_canvas_grid(world_pos * kS, frame.world_origin);
+    };
+
+    const bool is_ice_track = track_->palette.is_ice_track;
+    const TrackTheme prop_theme = track_->palette.theme;
+    for (wope::usize pi = 0U; pi < track_->destructibles.size(); ++pi) {
+        const auto& prop = track_->destructibles[pi];
+        if (prop.layer != target_layer) {
+            continue;
+        }
+        const bool broken =
+            (pi < state.destructibles_broken.size() && state.destructibles_broken[pi] != 0U);
+        const wope::Vec2 cp = to_canvas(prop.pos);
+        if (!wope::components::is_visible_on_canvas(cp, {0.0F, 0.0F}, kCanvasSize, 16.0F * kS)) {
+            continue;
+        }
+        if (broken) {
+            if (prop.kind == 0U) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
+                                           {255U, 128U, 24U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, 2.0F * kS, kS},
+                                           {242U, 244U, 246U, 255U});
+                renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS},
+                                           {28U, 28U, 32U, 255U});
+            } else if (prop.kind == 1U) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
+                                           {224U, 46U, 38U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
+                                           {242U, 244U, 246U, 255U});
+            } else if (prop.kind == 2U) {
+                renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
+                                           {132U, 90U, 48U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, 2.0F * kS},
+                                           {168U, 118U, 64U, 255U});
+                renderer_.draw_rect_filled({cp.x - kS, cp.y + 3.0F * kS, kS, kS},
+                                           {92U, 60U, 32U, 255U});
+            } else if (is_ice_track) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                           {244U, 250U, 255U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
+                                           {142U, 202U, 240U, 255U});
+                renderer_.draw_rect_filled({cp.x, cp.y - 2.0F * kS, kS, kS},
+                                           {210U, 232U, 248U, 255U});
+                renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y - kS, kS, kS},
+                                           {244U, 250U, 255U, 255U});
+            } else if (prop_theme == TrackTheme::Volcano) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                           {62U, 46U, 46U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 2.0F * kS, kS},
+                                           {252U, 128U, 28U, 255U});
+            } else if (prop_theme == TrackTheme::Galaxy) {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                           {216U, 92U, 255U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 2.0F * kS, kS},
+                                           {68U, 232U, 255U, 255U});
+            } else {
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, kS, kS},
+                                           {246U, 224U, 68U, 255U});
+                renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - 2.0F * kS, kS, kS},
+                                           {236U, 98U, 146U, 255U});
+                renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS},
+                                           {84U, 148U, 64U, 255U});
+                renderer_.draw_rect_filled({cp.x + 3.0F * kS, cp.y + kS, kS, kS},
+                                           {248U, 248U, 250U, 255U});
+            }
+            continue;
+        }
+        if (prop.kind == 0U) {
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 5.0F * kS, 4.0F * kS},
+                                       {30U, 30U, 34U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 3.0F * kS, 4.0F * kS},
+                                       {255U, 122U, 22U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, kS},
+                                       {246U, 248U, 250U, 255U});
+            renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {255U, 138U, 28U, 255U});
+        } else if (prop.kind == 1U) {
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 5.0F * kS, 6.0F * kS},
+                                       {24U, 26U, 30U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS, 3.0F * kS, 5.0F * kS},
+                                       {226U, 42U, 34U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
+                                       {246U, 248U, 250U, 255U});
+        } else if (prop.kind == 2U) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 9.0F * kS, 8.0F * kS},
+                                       {36U, 26U, 18U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 7.0F * kS, 6.0F * kS},
+                                       {168U, 118U, 64U, 255U});
+            renderer_.draw_line({cp.x - 3.0F * kS, cp.y - 2.0F * kS},
+                                {cp.x + 3.0F * kS, cp.y + 3.0F * kS}, {112U, 74U, 36U, 255U});
+            renderer_.draw_line({cp.x - 3.0F * kS, cp.y + 3.0F * kS},
+                                {cp.x + 3.0F * kS, cp.y - 2.0F * kS}, {112U, 74U, 36U, 255U});
+        } else if (is_ice_track) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {210U, 232U, 248U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 4.0F * kS},
+                                       {244U, 250U, 255U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 2.0F * kS, 3.0F * kS},
+                                       {142U, 202U, 240U, 255U});
+            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y - kS, kS, kS},
+                                       {142U, 202U, 240U, 255U});
+        } else if (prop_theme == TrackTheme::Volcano) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
+                                       {46U, 36U, 38U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
+                                       {252U, 118U, 28U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, kS},
+                                       {255U, 224U, 72U, 255U});
+        } else if (prop_theme == TrackTheme::Galaxy) {
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 6.0F * kS, 5.0F * kS},
+                                       {126U, 52U, 212U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 4.0F * kS, 6.0F * kS},
+                                       {216U, 96U, 255U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                       {98U, 238U, 255U, 255U});
+        } else if (prop_theme == TrackTheme::Clouds) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {216U, 228U, 248U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 4.0F * kS},
+                                       {254U, 254U, 255U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                       {252U, 212U, 64U, 255U});
+        } else if (prop_theme == TrackTheme::Beach || prop_theme == TrackTheme::Islands) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {222U, 194U, 132U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 3.0F * kS, kS},
+                                       {246U, 98U, 72U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, kS, 3.0F * kS},
+                                       {246U, 98U, 72U, 255U});
+            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
+                                       {250U, 246U, 236U, 255U});
+        } else if (prop_theme == TrackTheme::Desert) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
+                                       {188U, 146U, 88U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 4.0F * kS, 5.0F * kS},
+                                       {64U, 152U, 72U, 255U});
+            renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {248U, 186U, 52U, 255U});
+        } else {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 6.0F * kS},
+                                       {52U, 128U, 48U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, kS, kS},
+                                       {246U, 224U, 68U, 255U});
+            renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, kS, kS},
+                                       {236U, 98U, 146U, 255U});
+            renderer_.draw_rect_filled({cp.x + 2.0F * kS, cp.y + kS, kS, kS},
+                                       {248U, 248U, 250U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y + kS, kS, kS}, {246U, 224U, 68U, 255U});
+        }
+    }
+}
+
+void TrackOverlayRenderSystem::draw_car_explosions_for_layer(
+    entt::registry& registry, const wope::components::WorldCanvasFrame& frame,
+    wope::u8 target_layer) {
+    constexpr wope::f32 kS = kWorldArtScaleF;
+    auto to_canvas = [&](wope::Vec2 world_pos) noexcept -> wope::Vec2 {
+        return wope::components::snap_to_canvas_grid(world_pos * kS, frame.world_origin);
+    };
+
+    auto car_view = registry.view<wope::components::TransformComponent, CarPhysicsComponent>();
+    for (auto entity : car_view) {
+        const auto& phys = car_view.get<CarPhysicsComponent>(entity);
+        if (!phys.destroyed || phys.explosion_timer <= 0.0F || phys.layer != target_layer) {
+            continue;
+        }
+        const auto& tf = car_view.get<wope::components::TransformComponent>(entity);
+        const wope::Vec2 cp = to_canvas({tf.position.x, tf.position.y});
+        const wope::f32 t =
+            1.0F - std::clamp(phys.explosion_timer / kExplosionDuration, 0.0F, 1.0F);
+        const wope::f32 ease_out = 1.0F - (1.0F - t) * (1.0F - t);
+
+        // 1) Twin expanding shockwave rings.
+        if (t < 0.62F) {
+            const wope::f32 st = t / 0.62F;
+            const wope::i32 shock_r = static_cast<wope::i32>((6.0F + st * 50.0F) * kS);
+            const wope::Color shock_col = st < 0.35F ? wope::Color{255U, 250U, 210U, 255U}
+                                                     : wope::Color{255U, 168U, 56U, 255U};
+            renderer_.draw_circle_outline(cp, shock_r, shock_col);
+            renderer_.draw_circle_outline(cp, shock_r + 1, shock_col);
+        }
+        if (t > 0.08F && t < 0.78F) {
+            const wope::f32 st2 = (t - 0.08F) / 0.70F;
+            const wope::i32 shock_r2 = static_cast<wope::i32>((5.0F + st2 * 38.0F) * kS);
+            renderer_.draw_circle_outline(cp, shock_r2, {226U, 58U, 24U, 255U});
+        }
+
+        // 2) Sharp radial blast speed-lines during initial detonation.
+        if (t < 0.24F) {
+            const wope::f32 rt = t / 0.24F;
+            const wope::f32 r_in = (8.0F + rt * 18.0F) * kS;
+            const wope::f32 r_out = r_in + (12.0F + (1.0F - rt) * 14.0F) * kS;
+            const wope::Color ray_col = rt < 0.5F ? wope::Color{255U, 252U, 216U, 255U}
+                                                  : wope::Color{255U, 196U, 64U, 255U};
+            wope::fx::draw_radial_burst(renderer_, cp, r_in, r_out, 12U, 0.17F, ray_col);
+        }
+
+        // 3) Massive multi-lobe billowing fireball.
+        if (t < 0.80F) {
+            const wope::f32 ft = t / 0.80F;
+            const wope::f32 swell =
+                ft < 0.35F ? (0.45F + (ft / 0.35F) * 0.55F)
+                           : std::max(0.0F, 1.0F - ((ft - 0.35F) / 0.65F) * 0.72F);
+            const wope::i32 main_r = std::max(2, static_cast<wope::i32>(26.0F * swell * kS));
+            const wope::f32 lobe_spread = (7.0F + ease_out * 14.0F) * kS;
+            const wope::fx::FireballColors colors{
+                .smoke_rim = {46U, 42U, 44U, 255U},
+                .outer = {212U, 38U, 20U, 255U},
+                .mid = {255U, 122U, 22U, 255U},
+                .inner = {255U, 224U, 64U, 255U},
+                .core = {255U, 252U, 214U, 255U},
+            };
+            wope::fx::draw_multi_lobe_fireball(renderer_, cp, main_r, lobe_spread, t * 1.4F, ft,
+                                               colors);
+        }
+
+        // 4) Staggered secondary popping fuel-tank blasts around the wreck.
+        struct SubBlast {
+            wope::f32 start_t;
+            wope::f32 end_t;
+            wope::Vec2 offset;
+            wope::f32 max_r;
+        };
+        const std::array<SubBlast, 3> subs = {{
+            {0.22F, 0.52F, {-14.0F, -9.0F}, 13.0F},
+            {0.40F, 0.72F, {15.0F, -7.0F}, 14.0F},
+            {0.58F, 0.90F, {-4.0F, 12.0F}, 11.0F},
+        }};
+        for (const auto& sb : subs) {
+            if (t < sb.start_t || t > sb.end_t) {
+                continue;
+            }
+            const wope::f32 st = (t - sb.start_t) / (sb.end_t - sb.start_t);
+            const wope::f32 env = std::sin(st * kPi);
+            const wope::Vec2 sc = cp + sb.offset * kS;
+            const wope::i32 sr = std::max(2, static_cast<wope::i32>(sb.max_r * env * kS));
+            renderer_.draw_circle_filled(sc, sr, {226U, 46U, 20U, 255U});
+            renderer_.draw_circle_filled(sc, std::max(1, sr - 4), {255U, 138U, 24U, 255U});
+            if (st < 0.55F) {
+                renderer_.draw_circle_filled(sc, std::max(1, sr - 8), {255U, 246U, 152U, 255U});
+            }
+            renderer_.draw_circle_outline(sc, static_cast<wope::i32>(sr + (3.0F + st * 8.0F) * kS),
+                                          {255U, 206U, 72U, 255U});
+        }
+    }
+}
+
+void TrackOverlayRenderSystem::render_underpass_fx(
+    entt::registry& registry, const wope::components::WorldCanvasFrame& frame) {
+    if (track_ == nullptr || state_entity_ == entt::null || !registry.valid(state_entity_)) {
+        return;
+    }
+    constexpr wope::f32 kS = kWorldArtScaleF;
+    constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
+                                     static_cast<wope::f32>(kWorldCanvasHeight)};
+    const auto& state = registry.get<RaceStateComponent>(state_entity_);
+    // Layer 0 transient dust, sparks, rain spray, smoke, and explosions (occluded under overpass decks).
+    state.fx_particles.render_layer(kTrackLayerGround, renderer_, frame.world_origin, kCanvasSize,
+                                    kS);
+    draw_car_explosions_for_layer(registry, frame, kTrackLayerGround);
+}
+
+void TrackOverlayRenderSystem::render_overpass_deck(
+    entt::registry& registry, const wope::components::WorldCanvasFrame& frame) {
+    if (track_ == nullptr || !track_->has_overpass || state_entity_ == entt::null ||
+        !registry.valid(state_entity_)) {
+        return;
+    }
+
+    constexpr wope::f32 kS = kWorldArtScaleF;
+    constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
+                                     static_cast<wope::f32>(kWorldCanvasHeight)};
+    auto to_canvas = [&](wope::Vec2 world_pos) noexcept -> wope::Vec2 {
+        return wope::components::snap_to_canvas_grid(world_pos * kS, frame.world_origin);
+    };
+
+    const auto& state = registry.get<RaceStateComponent>(state_entity_);
+    const bool is_sunny = (state.weather == WeatherType::Sunshine);
+    const bool is_rain = (state.weather == WeatherType::Rain);
+
+    // Animated rain splashes or sunlit heat shimmer on top of the elevated overpass deck.
+    if (is_rain || is_sunny) {
+        constexpr wope::i32 kTile = 16;
+        constexpr wope::f32 kTilePx = static_cast<wope::f32>(kTile) * kS;
+        const wope::i32 min_tx = std::max(
+            0, static_cast<wope::i32>(std::floor((frame.world_origin.x - kTilePx) / kTilePx)));
+        const wope::i32 max_tx = std::min(
+            static_cast<wope::i32>(kTrackWidth / 16U) - 1,
+            static_cast<wope::i32>(
+                std::ceil((frame.world_origin.x + frame.canvas_src.w + kTilePx) / kTilePx)));
+        const wope::i32 min_ty = std::max(
+            0, static_cast<wope::i32>(std::floor((frame.world_origin.y - kTilePx) / kTilePx)));
+        const wope::i32 max_ty = std::min(
+            static_cast<wope::i32>(kTrackHeight / 16U) - 1,
+            static_cast<wope::i32>(
+                std::ceil((frame.world_origin.y + frame.canvas_src.h + kTilePx) / kTilePx)));
+
+        for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
+            for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
+                const wope::f32 wx = static_cast<wope::f32>(tx * kTile) + 8.0F;
+                const wope::f32 wy = static_cast<wope::f32>(ty * kTile) + 8.0F;
+                const TrackQueryResult q = track_->sample_at({wx, wy}, kTrackLayerOverpass);
+                if (q.layer != kTrackLayerOverpass || q.elevation < 0.48F ||
+                    (q.surface != SurfaceType::Asphalt && q.surface != SurfaceType::Ice)) {
+                    continue;
+                }
+                const wope::u32 h =
+                    wope::hash_2d(static_cast<wope::u32>(tx) + 17U, static_cast<wope::u32>(ty) + 31U);
+                if (is_rain && (h & 3U) == 0U) {
+                    const wope::f32 phase =
+                        std::fmod(state.visual_clock * 3.4F + static_cast<wope::f32>(h & 31U) * 0.21F,
+                                  1.0F);
+                    if (phase < 0.42F) {
+                        const wope::f32 ox = static_cast<wope::f32>((h >> 5U) % 12U) + 2.0F;
+                        const wope::f32 oy = static_cast<wope::f32>((h >> 9U) % 12U) + 2.0F;
+                        const wope::Vec2 cp = to_canvas(
+                            {static_cast<wope::f32>(tx * kTile) + ox,
+                             static_cast<wope::f32>(ty * kTile) + oy});
+                        const wope::Color splash_col =
+                            phase < 0.18F ? wope::Color{202U, 234U, 255U, 255U}
+                                          : wope::Color{126U, 174U, 214U, 255U};
+                        if (phase < 0.14F) {
+                            renderer_.draw_point(cp, splash_col);
+                        } else if (phase < 0.28F) {
+                            renderer_.draw_circle_outline(cp, 2, splash_col);
+                        } else {
+                            renderer_.draw_circle_outline(cp, 3, splash_col);
+                        }
+                    }
+                } else if (is_sunny && (h & 15U) == 0U) {
+                    const wope::f32 shimmer = std::sin(
+                        state.visual_clock * 3.2F + static_cast<wope::f32>(tx * 5 + ty * 3) * 0.45F);
+                    if (shimmer > 0.80F) {
+                        const wope::f32 ox = static_cast<wope::f32>((h >> 4U) % 10U) + 2.0F;
+                        const wope::f32 oy = static_cast<wope::f32>((h >> 8U) % 10U) + 2.0F;
+                        const wope::Vec2 cp = to_canvas(
+                            {static_cast<wope::f32>(tx * kTile) + ox,
+                             static_cast<wope::f32>(ty * kTile) + oy});
+                        renderer_.draw_rect_filled({cp.x, cp.y, 3.0F, 1.0F},
+                                                   {250U, 232U, 152U, 255U});
+                    }
+                }
+            }
+        }
+    }
+
+    // Permanent tire marks deposited on top of the overpass bridge deck.
+    state.skids.render_layer(kTrackLayerOverpass, renderer_, frame.world_origin, kCanvasSize, kS);
+
+    // Layer 1 overpass destructible props.
+    draw_destructibles_for_layer(state, frame, kTrackLayerOverpass);
+
+    // Charred scorch craters for destroyed Layer 1 cars on the overpass.
+    auto crater_view = registry.view<wope::components::TransformComponent, CarPhysicsComponent>();
+    for (auto entity : crater_view) {
+        const auto& phys = crater_view.get<CarPhysicsComponent>(entity);
+        if (!phys.destroyed || phys.layer != kTrackLayerOverpass) {
+            continue;
+        }
+        const auto& tf = crater_view.get<wope::components::TransformComponent>(entity);
+        const wope::Vec2 cp = to_canvas({tf.position.x, tf.position.y});
+        renderer_.draw_circle_filled(cp, 15 * static_cast<wope::i32>(kWorldArtScale),
+                                     {38U, 34U, 32U, 255U});
+        renderer_.draw_circle_filled(cp, 10 * static_cast<wope::i32>(kWorldArtScale),
+                                     {20U, 18U, 18U, 255U});
+        renderer_.draw_rect_filled({cp.x - 7.0F * kS, cp.y - 3.0F * kS, 14.0F * kS, 6.0F * kS},
+                                   {54U, 48U, 46U, 255U});
         const bool ember_blink = (static_cast<wope::i32>(state.visual_clock * 10.0F) & 1) == 0;
         renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, kS, kS},
                                    ember_blink ? wope::Color{255U, 146U, 28U, 255U}
@@ -2429,8 +2745,9 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         return wope::components::snap_to_canvas_grid(world_pos * kS, frame.world_origin);
     };
 
-    // Transient dust, sparks, smoke, and explosion debris (viewport-culled).
-    state.fx_particles.render(renderer_, frame.world_origin, kCanvasSize, kS);
+    // Layer 1 overpass transient dust, sparks, smoke, and explosion debris (viewport-culled).
+    state.fx_particles.render_layer(kTrackLayerOverpass, renderer_, frame.world_origin, kCanvasSize,
+                                    kS);
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
     if (!track_->samples.empty()) {
@@ -2462,7 +2779,10 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
                                    {22U, 24U, 30U, 255U});
     }
 
-    // Crisp player indicator chevron, remote P# tag, and expanding explosion fireballs.
+    // Expanding explosion fireballs for Layer 1 overpass cars (Layer 0 draws in render_underpass_fx).
+    draw_car_explosions_for_layer(registry, frame, kTrackLayerOverpass);
+
+    // Crisp player indicator chevron, remote P# tag, and debug labels (always visible above bridges).
     const auto& roster = get_driver_roster();
     auto car_view = registry.view<wope::components::TransformComponent, CarIdentityComponent,
                                   CarPhysicsComponent>();
@@ -2471,94 +2791,6 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
         const auto& id = car_view.get<CarIdentityComponent>(entity);
         const auto& phys = car_view.get<CarPhysicsComponent>(entity);
         const wope::Vec2 cp = to_canvas({tf.position.x, tf.position.y});
-
-        if (phys.destroyed) {
-            if (phys.explosion_timer > 0.0F) {
-                const wope::f32 t =
-                    1.0F - std::clamp(phys.explosion_timer / kExplosionDuration, 0.0F, 1.0F);
-                const wope::f32 ease_out = 1.0F - (1.0F - t) * (1.0F - t);
-
-                // 1) Twin expanding shockwave rings.
-                if (t < 0.62F) {
-                    const wope::f32 st = t / 0.62F;
-                    const wope::i32 shock_r = static_cast<wope::i32>((6.0F + st * 50.0F) * kS);
-                    const wope::Color shock_col =
-                        st < 0.35F ? wope::Color{255U, 250U, 210U, 255U}
-                                   : wope::Color{255U, 168U, 56U, 255U};
-                    renderer_.draw_circle_outline(cp, shock_r, shock_col);
-                    renderer_.draw_circle_outline(cp, shock_r + 1, shock_col);
-                }
-                if (t > 0.08F && t < 0.78F) {
-                    const wope::f32 st2 = (t - 0.08F) / 0.70F;
-                    const wope::i32 shock_r2 = static_cast<wope::i32>((5.0F + st2 * 38.0F) * kS);
-                    renderer_.draw_circle_outline(cp, shock_r2, {226U, 58U, 24U, 255U});
-                }
-
-                // 2) Sharp radial blast speed-lines during initial detonation.
-                if (t < 0.24F) {
-                    const wope::f32 rt = t / 0.24F;
-                    const wope::f32 r_in = (8.0F + rt * 18.0F) * kS;
-                    const wope::f32 r_out = r_in + (12.0F + (1.0F - rt) * 14.0F) * kS;
-                    const wope::Color ray_col =
-                        rt < 0.5F ? wope::Color{255U, 252U, 216U, 255U}
-                                  : wope::Color{255U, 196U, 64U, 255U};
-                    wope::fx::draw_radial_burst(renderer_, cp, r_in, r_out, 12U, 0.17F, ray_col);
-                }
-
-                // 3) Massive multi-lobe billowing fireball.
-                if (t < 0.80F) {
-                    const wope::f32 ft = t / 0.80F;
-                    const wope::f32 swell =
-                        ft < 0.35F ? (0.45F + (ft / 0.35F) * 0.55F)
-                                   : std::max(0.0F, 1.0F - ((ft - 0.35F) / 0.65F) * 0.72F);
-                    const wope::i32 main_r =
-                        std::max(2, static_cast<wope::i32>(26.0F * swell * kS));
-                    const wope::f32 lobe_spread = (7.0F + ease_out * 14.0F) * kS;
-                    const wope::fx::FireballColors colors{
-                        .smoke_rim = {46U, 42U, 44U, 255U},
-                        .outer = {212U, 38U, 20U, 255U},
-                        .mid = {255U, 122U, 22U, 255U},
-                        .inner = {255U, 224U, 64U, 255U},
-                        .core = {255U, 252U, 214U, 255U},
-                    };
-                    wope::fx::draw_multi_lobe_fireball(renderer_, cp, main_r, lobe_spread,
-                                                       t * 1.4F, ft, colors);
-                }
-
-                // 4) Staggered secondary popping fuel-tank blasts around the wreck.
-                struct SubBlast {
-                    wope::f32 start_t;
-                    wope::f32 end_t;
-                    wope::Vec2 offset;
-                    wope::f32 max_r;
-                };
-                const std::array<SubBlast, 3> subs = {{
-                    {0.22F, 0.52F, {-14.0F, -9.0F}, 13.0F},
-                    {0.40F, 0.72F, {15.0F, -7.0F}, 14.0F},
-                    {0.58F, 0.90F, {-4.0F, 12.0F}, 11.0F},
-                }};
-                for (const auto& sb : subs) {
-                    if (t < sb.start_t || t > sb.end_t) {
-                        continue;
-                    }
-                    const wope::f32 st = (t - sb.start_t) / (sb.end_t - sb.start_t);
-                    const wope::f32 env = std::sin(st * kPi);
-                    const wope::Vec2 sc = cp + sb.offset * kS;
-                    const wope::i32 sr =
-                        std::max(2, static_cast<wope::i32>(sb.max_r * env * kS));
-                    renderer_.draw_circle_filled(sc, sr, {226U, 46U, 20U, 255U});
-                    renderer_.draw_circle_filled(sc, std::max(1, sr - 4),
-                                                 {255U, 138U, 24U, 255U});
-                    if (st < 0.55F) {
-                        renderer_.draw_circle_filled(sc, std::max(1, sr - 8),
-                                                     {255U, 246U, 152U, 255U});
-                    }
-                    renderer_.draw_circle_outline(
-                        sc, static_cast<wope::i32>(sr + (3.0F + st * 8.0F) * kS),
-                        {255U, 206U, 72U, 255U});
-                }
-            }
-        }
 
         if (id.is_player) {
             const wope::Color marker =
@@ -2677,9 +2909,15 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
     if (state.show_debug) {
         const wope::usize n = track_->samples.size();
         for (wope::usize i = 0U; i < n; i += 2U) {
-            const wope::Vec2 a = to_canvas(track_->samples[i].pos);
-            const wope::Vec2 b = to_canvas(track_->samples[(i + 2U) % n].pos);
-            renderer_.draw_line(a, b, {255U, 255U, 255U, 255U});
+            const auto& sa = track_->samples[i];
+            const auto& sb = track_->samples[(i + 2U) % n];
+            const wope::Vec2 a = to_canvas(sa.pos);
+            const wope::Vec2 b = to_canvas(sb.pos);
+            const wope::Color col =
+                (sa.layer == kTrackLayerOverpass || sb.layer == kTrackLayerOverpass)
+                    ? wope::Color{255U, 212U, 56U, 255U}
+                    : wope::Color{255U, 255U, 255U, 255U};
+            renderer_.draw_line(a, b, col);
         }
     }
 }

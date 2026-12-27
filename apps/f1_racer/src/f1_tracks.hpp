@@ -43,9 +43,12 @@ struct SplineSample {
     wope::f32 curvature{0.0F};
     wope::f32 half_width{32.0F};
     bool is_bridge{false};
+    wope::u8 layer{kTrackLayerGround};
+    wope::f32 elevation{0.0F};
 };
 
 inline constexpr wope::u8 kTrackCellBridge = 1U << 0U;
+inline constexpr wope::u8 kTrackCellOverpass = 1U << 1U;
 
 struct TrackCell {
     wope::u16 nearest_sample{0U};
@@ -58,6 +61,7 @@ struct GridSlot {
     wope::Vec2 pos{0.0F, 0.0F};
     wope::f32 heading{0.0F};
     wope::f32 spline_s{0.0F};
+    wope::u8 layer{kTrackLayerGround};
 };
 
 inline constexpr wope::u8 kPropGrandstand = 0U;
@@ -81,6 +85,7 @@ struct DestructiblePropDef {
     wope::f32 heading{0.0F};
     wope::f32 radius{5.0F};
     wope::u8 kind{0U};  // 0 = TrafficCone, 1 = FoamBollard, 2 = WoodenCrate, 3 = ThemeCluster
+    wope::u8 layer{kTrackLayerGround};
 };
 
 struct GoalSpectator {
@@ -109,6 +114,8 @@ struct TrackQueryResult {
     wope::Vec2 normal{0.0F, 1.0F};
     wope::f32 corridor_half_width{48.0F};
     bool on_bridge{false};
+    wope::u8 layer{kTrackLayerGround};
+    wope::f32 elevation{0.0F};
 };
 
 using BarrierQueryResult = wope::SdfSample2D;
@@ -125,6 +132,7 @@ struct TrackData {
     wope::f32 gravel_margin{10.0F};
     wope::f32 corridor_half_width{48.0F};
     wope::f32 total_length{0.0F};
+    bool has_overpass{false};
     std::vector<SplineSample> samples{};
     std::array<GridSlot, kCarCount> grid_slots{};
     std::vector<IslandZone> land_zones{};
@@ -134,10 +142,14 @@ struct TrackData {
     std::vector<GoalSpectator> goal_spectators{};
     std::vector<GoalFenceSegment> goal_fences{};
     std::vector<TrackCell> grid{};
+    std::vector<TrackCell> overpass_grid{};
     wope::SignedDistanceField2D barrier_sdf{};
+    wope::SignedDistanceField2D overpass_barrier_sdf{};
 
-    [[nodiscard]] TrackQueryResult sample_at(wope::Vec2 world_pos) const noexcept;
-    [[nodiscard]] BarrierQueryResult sample_barrier(wope::Vec2 world_pos) const noexcept;
+    [[nodiscard]] TrackQueryResult sample_at(
+        wope::Vec2 world_pos, wope::u8 layer = kTrackLayerGround) const noexcept;
+    [[nodiscard]] BarrierQueryResult sample_barrier(
+        wope::Vec2 world_pos, wope::u8 layer = kTrackLayerGround) const noexcept;
     [[nodiscard]] SplineSample sample_at_distance(wope::f32 s) const noexcept;
     [[nodiscard]] wope::f32 land_signed_distance(wope::Vec2 world_pos) const noexcept;
     [[nodiscard]] wope::f32 feature_signed_distance(wope::Vec2 world_pos) const noexcept;

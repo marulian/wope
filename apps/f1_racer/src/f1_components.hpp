@@ -50,6 +50,7 @@ struct CarPhysicsComponent {
     wope::f32 health{100.0F};
     bool destroyed{false};
     wope::f32 explosion_timer{0.0F};
+    wope::u8 layer{0U};
 };
 
 struct AIControllerComponent {
@@ -128,8 +129,9 @@ struct RaceStateComponent {
     bool results_logged{false};
     std::array<wope::u32, kCarCount> standings{{0U, 1U, 2U, 3U, 4U, 5U}};
     std::vector<LapLogEntry> lap_log{};
-    wope::fx::ParticleBuffer skids{kMaxSkids};
-    wope::fx::ParticleBuffer fx_particles{kMaxFxParticles};
+    wope::fx::LayeredParticleBuffer<kTrackLayerCount> skids{
+        std::array<wope::usize, kTrackLayerCount>{kMaxSkids, kMaxSkids / 2U}};
+    wope::fx::LayeredParticleBuffer<kTrackLayerCount> fx_particles{kMaxFxParticles};
     std::vector<wope::u8> destructibles_broken{};
     std::vector<AmbientBird> birds{};
     wope::DeterministicRng rng{0xF1C4002026ULL};

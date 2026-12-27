@@ -16,6 +16,7 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
     const auto& src = spline.samples();
     track.samples.clear();
     track.samples.reserve(src.size());
+    track.has_overpass = spline.has_multiple_layers();
     for (const auto& s : src) {
         track.samples.push_back(SplineSample{
             .pos = s.pos,
@@ -25,13 +26,18 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
             .curvature = s.curvature,
             .half_width = track.road_half_width,
             .is_bridge = false,
+            .layer = s.layer,
+            .elevation = s.elevation,
         });
     }
     track.total_length = spline.total_length();
 }
 
-void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_pts) {
-    wope::ClosedSpline2D spline = wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples);
+[[nodiscard]] wope::ClosedSpline2D build_spline_samples(
+    TrackData& track, const std::vector<wope::Vec2>& ctrl_pts,
+    const std::vector<wope::u8>& ctrl_layers = {}) {
+    wope::ClosedSpline2D spline =
+        wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples, ctrl_layers, 4U);
     const auto& initial = spline.samples();
     const wope::usize n = initial.size();
     const wope::f32 total_len = spline.total_length();
@@ -49,10 +55,27 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
             const wope::f32 ac = std::abs(s.curvature);
             max_curv = std::max(max_curv, ac);
             curv_sum += ac;
+            if (s.layer != kTrackLayerGround) {
+                valid_out = false;
+                return std::numeric_limits<wope::f32>::max();
+            }
             if (track.palette.theme == TrackTheme::Islands && !track.land_zones.empty() &&
                 track.land_signed_distance(s.pos) > -4.0F) {
                 valid_out = false;
                 return std::numeric_limits<wope::f32>::max();
+            }
+        }
+        // Also ensure the start/finish line does not sit underneath an overpass.
+        for (wope::usize j = 0U; j < n; ++j) {
+            if (initial[j].layer == kTrackLayerOverpass) {
+                for (wope::usize step = 0U; step <= grid_lookback; step += 2U) {
+                    const wope::usize k = (idx + n - step) % n;
+                    if (wope::distance(initial[k].pos, initial[j].pos) <
+                        track.corridor_half_width * 2.0F + 8.0F) {
+                        valid_out = false;
+                        return std::numeric_limits<wope::f32>::max();
+                    }
+                }
             }
         }
         if (max_curv > max_allowed_curv) {
@@ -115,6 +138,7 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
             smp.is_bridge = (track.land_signed_distance(smp.pos) > -2.0F);
         }
     }
+    return spline;
 }
 
 void build_grid_slots(TrackData& track) noexcept {
@@ -128,19 +152,22 @@ void build_grid_slots(TrackData& track) noexcept {
             .pos = smp.pos + smp.normal * lat,
             .heading = std::atan2(smp.tangent.y, smp.tangent.x),
             .spline_s = smp.arc_s,
+            .layer = smp.layer,
         };
     }
 }
 
-void bake_track_grid(TrackData& track) {
+void bake_single_layer_grid(const TrackData& track, const std::vector<bool>& include_segment,
+                            std::vector<TrackCell>& out_grid,
+                            wope::SignedDistanceField2D& out_sdf) {
     const wope::usize total_cells =
         static_cast<wope::usize>(kGridWidth) * static_cast<wope::usize>(kGridHeight);
-    track.grid.assign(total_cells, TrackCell{
-                                       .nearest_sample = 0U,
-                                       .signed_offset_q = 0,
-                                       .surface = SurfaceType::Grass,
-                                       .flags = 0U,
-                                   });
+    out_grid.assign(total_cells, TrackCell{
+                                     .nearest_sample = 0U,
+                                     .signed_offset_q = 0,
+                                     .surface = SurfaceType::Grass,
+                                     .flags = 0U,
+                                 });
     std::vector<wope::f32> best_dist_sq(total_cells, std::numeric_limits<wope::f32>::max());
     std::vector<wope::f32> best_signed(total_cells, 1000.0F);
 
@@ -149,6 +176,9 @@ void bake_track_grid(TrackData& track) {
     const wope::usize n = track.samples.size();
 
     for (wope::usize i = 0U; i < n; ++i) {
+        if (i < include_segment.size() && !include_segment[i]) {
+            continue;
+        }
         const auto& a = track.samples[i];
         const auto& b = track.samples[(i + 1U) % n];
         const wope::Vec2 ab = b.pos - a.pos;
@@ -184,14 +214,15 @@ void bake_track_grid(TrackData& track) {
                     const wope::Vec2 interp_norm = wope::normalized(wope::lerp(a.normal, b.normal, t));
                     const wope::f32 sign = wope::dot(diff, interp_norm) >= 0.0F ? 1.0F : -1.0F;
                     best_signed[idx] = sign * std::sqrt(d_sq);
-                    track.grid[idx].nearest_sample = static_cast<wope::u16>(i);
+                    out_grid[idx].nearest_sample =
+                        static_cast<wope::u16>(t >= 0.5F ? ((i + 1U) % n) : i);
                 }
             }
         }
     }
 
     for (wope::usize idx = 0U; idx < total_cells; ++idx) {
-        TrackCell& cell = track.grid[idx];
+        TrackCell& cell = out_grid[idx];
         const wope::f32 signed_off = best_signed[idx];
         const wope::f32 abs_off = std::abs(signed_off);
         const wope::f32 clamped_q =
@@ -203,15 +234,19 @@ void bake_track_grid(TrackData& track) {
         const wope::f32 abs_curv = std::abs(smp.curvature);
         const bool outside_turn = (signed_off * smp.curvature) < 0.0F;
         if (smp.is_bridge) {
-            cell.flags = kTrackCellBridge;
+            cell.flags = static_cast<wope::u8>(cell.flags | kTrackCellBridge);
+        }
+        if (smp.layer == kTrackLayerOverpass) {
+            cell.flags = static_cast<wope::u8>(cell.flags | kTrackCellOverpass);
         }
 
+        const bool is_deck = smp.is_bridge || (smp.layer == kTrackLayerOverpass);
         if (abs_off <= track.road_half_width) {
             cell.surface = track.palette.is_ice_track ? SurfaceType::Ice : SurfaceType::Asphalt;
         } else if (abs_off <= track.road_half_width + track.kerb_width && abs_curv > 0.0045F) {
             cell.surface = SurfaceType::Kerb;
         } else if (abs_off < track.corridor_half_width) {
-            if (!smp.is_bridge && abs_curv > 0.0050F &&
+            if (!is_deck && abs_curv > 0.0050F &&
                 (outside_turn || abs_off <= track.road_half_width + track.gravel_margin)) {
                 cell.surface = SurfaceType::Gravel;
             } else {
@@ -230,8 +265,28 @@ void bake_track_grid(TrackData& track) {
     for (wope::usize idx = 0U; idx < total_cells; ++idx) {
         inside_mask[idx] = (std::abs(best_signed[idx]) < track.corridor_half_width) ? 1U : 0U;
     }
-    track.barrier_sdf =
+    out_sdf =
         wope::SignedDistanceField2D::build_from_mask(kGridWidth, kGridHeight, cell_f, inside_mask);
+}
+
+void bake_track_grid(TrackData& track, const wope::ClosedSpline2D& spline) {
+    const wope::usize n = track.samples.size();
+    if (!track.has_overpass) {
+        std::vector<bool> include_all(n, true);
+        bake_single_layer_grid(track, include_all, track.grid, track.barrier_sdf);
+        track.overpass_grid.clear();
+        track.overpass_barrier_sdf = {};
+        return;
+    }
+
+    constexpr wope::usize kRampOverlapSamples = 5U;
+    const wope::f32 crossing_clear = track.corridor_half_width * 2.0F + 12.0F;
+    const std::vector<bool> ground_mask =
+        spline.build_layer_segment_mask(kTrackLayerGround, kRampOverlapSamples, crossing_clear);
+    const std::vector<bool> overpass_mask =
+        spline.build_layer_segment_mask(kTrackLayerOverpass, kRampOverlapSamples, crossing_clear);
+    bake_single_layer_grid(track, ground_mask, track.grid, track.barrier_sdf);
+    bake_single_layer_grid(track, overpass_mask, track.overpass_grid, track.overpass_barrier_sdf);
 }
 
 void build_track_props(TrackData& track) {
@@ -304,7 +359,7 @@ void build_track_props(TrackData& track) {
     for (wope::u32 idx = 0U; idx < 3U; ++idx) {
         const wope::f32 dist = track.total_length * (0.30F + 0.24F * static_cast<wope::f32>(idx));
         const SplineSample smp = track.sample_at_distance(dist);
-        if (smp.is_bridge) {
+        if (smp.is_bridge || smp.layer != kTrackLayerGround) {
             continue;
         }
         const wope::f32 side = (idx % 2U == 0U) ? 1.0F : -1.0F;
@@ -322,6 +377,8 @@ void build_track_props(TrackData& track) {
     // Bridge entrance/exit tower pylons on Bridge Islands.
     if (theme == TrackTheme::Islands && !track.samples.empty()) {
         const wope::usize n = track.samples.size();
+        const wope::f32 other_layer_clear_sq =
+            (track.corridor_half_width + 10.0F) * (track.corridor_half_width + 10.0F);
         for (wope::usize i = 0U; i < n; ++i) {
             const auto& a = track.samples[i];
             const auto& b = track.samples[(i + 1U) % n];
@@ -330,8 +387,21 @@ void build_track_props(TrackData& track) {
                 const wope::f32 off = track.corridor_half_width + 11.0F;
                 for (wope::f32 side : {-1.0F, 1.0F}) {
                     const wope::Vec2 pp = mid + a.normal * (side * off);
-                    if (pp.x > 14.0F && pp.x < static_cast<wope::f32>(kTrackWidth) - 14.0F &&
-                        pp.y > 14.0F && pp.y < static_cast<wope::f32>(kTrackHeight) - 14.0F) {
+                    if (pp.x <= 14.0F || pp.x >= static_cast<wope::f32>(kTrackWidth) - 14.0F ||
+                        pp.y <= 14.0F || pp.y >= static_cast<wope::f32>(kTrackHeight) - 14.0F) {
+                        continue;
+                    }
+                    bool hits_other_layer = false;
+                    if (track.has_overpass) {
+                        for (const auto& os : track.samples) {
+                            if (os.layer != a.layer &&
+                                wope::distance_sq(pp, os.pos) < other_layer_clear_sq) {
+                                hits_other_layer = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hits_other_layer) {
                         track.props.push_back(TrackProp{
                             .pos = pp,
                             .size = {14.0F, 14.0F},
@@ -432,10 +502,12 @@ void build_track_props(TrackData& track) {
             }
         }
     } else if (theme == TrackTheme::Islands) {
-        // Central lagoon scenic islet lighthouse + tiki huts on the 4 islands!
-        if (is_clear({505.0F, 390.0F}, 16.0F, true)) {
+        // Lagoon scenic islet lighthouse + tiki huts on the 4 islands!
+        const wope::Vec2 lighthouse_pos =
+            !track.feature_zones.empty() ? track.feature_zones.front().center : wope::Vec2{505.0F, 390.0F};
+        if (is_clear(lighthouse_pos, 14.0F, true)) {
             track.props.push_back(TrackProp{
-                .pos = {505.0F, 390.0F},
+                .pos = lighthouse_pos,
                 .size = {20.0F, 20.0F},
                 .kind = kPropScenic,
                 .variant = 0U,
@@ -619,6 +691,8 @@ void build_destructible_props(TrackData& track) {
 
     wope::DeterministicRng rng{0xD357B001ULL + static_cast<wope::u64>(track.id) * 911ULL};
     const wope::u32 num_spots = 26U;
+    const wope::f32 cover_clear_sq =
+        (track.corridor_half_width + 10.0F) * (track.corridor_half_width + 10.0F);
     for (wope::u32 i = 0U; i < num_spots; ++i) {
         // Skip the start/finish straight grid area so spawning cars never hit props immediately.
         const wope::f32 frac =
@@ -632,8 +706,24 @@ void build_destructible_props(TrackData& track) {
         const wope::f32 off = std::min(edge_band, max_safe) * side;
         const wope::Vec2 pos = smp.pos + smp.normal * off;
 
+        // Avoid placing ground props hidden directly underneath an elevated overpass deck.
+        if (track.has_overpass && smp.layer == kTrackLayerGround) {
+            bool covered = false;
+            for (const auto& os : track.samples) {
+                if (os.layer == kTrackLayerOverpass &&
+                    wope::distance_sq(pos, os.pos) < cover_clear_sq) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) {
+                continue;
+            }
+        }
+
         wope::u8 kind = static_cast<wope::u8>(i % 4U);
-        if (edge_band < track.road_half_width + 4.5F || smp.is_bridge) {
+        if (edge_band < track.road_half_width + 4.5F || smp.is_bridge ||
+            smp.layer == kTrackLayerOverpass) {
             // Keep tight kerb edge and bridge shoulders to light cones and foam bollards.
             kind = (i % 2U == 0U) ? 0U : 1U;
         }
@@ -647,6 +737,7 @@ void build_destructible_props(TrackData& track) {
             .heading = std::atan2(smp.tangent.y, smp.tangent.x),
             .radius = radius,
             .kind = kind,
+            .layer = smp.layer,
         });
     }
 }
@@ -767,8 +858,11 @@ wope::f32 TrackData::feature_signed_distance(wope::Vec2 world_pos) const noexcep
     return wope::evaluate_organic_zones_sdf(feature_zones, world_pos);
 }
 
-TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
-    if (grid.empty() || samples.empty()) {
+TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos, wope::u8 layer) const noexcept {
+    const bool use_overpass =
+        (layer == kTrackLayerOverpass && has_overpass && !overpass_grid.empty());
+    const auto& active_grid = use_overpass ? overpass_grid : grid;
+    if (active_grid.empty() || samples.empty()) {
         return TrackQueryResult{};
     }
 
@@ -781,7 +875,7 @@ TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
     const wope::usize idx =
         static_cast<wope::usize>(gy) * static_cast<wope::usize>(kGridWidth) +
         static_cast<wope::usize>(gx);
-    const TrackCell& cell = grid[idx];
+    const TrackCell& cell = active_grid[idx];
     const SplineSample& smp = samples[std::min<wope::usize>(cell.nearest_sample, samples.size() - 1U)];
 
     // Refine spline arc distance along the local tangent for smooth sub-pixel timing.
@@ -805,12 +899,17 @@ TrackQueryResult TrackData::sample_at(wope::Vec2 world_pos) const noexcept {
         .normal = smp.normal,
         .corridor_half_width = corridor_half_width,
         .on_bridge = (cell.flags & kTrackCellBridge) != 0U,
+        .layer = smp.layer,
+        .elevation = smp.elevation,
     };
 }
 
-BarrierQueryResult TrackData::sample_barrier(wope::Vec2 world_pos) const noexcept {
-    if (barrier_sdf.empty()) {
-        const TrackQueryResult q = sample_at(world_pos);
+BarrierQueryResult TrackData::sample_barrier(wope::Vec2 world_pos, wope::u8 layer) const noexcept {
+    const bool use_overpass =
+        (layer == kTrackLayerOverpass && has_overpass && !overpass_barrier_sdf.empty());
+    const auto& active_sdf = use_overpass ? overpass_barrier_sdf : barrier_sdf;
+    if (active_sdf.empty()) {
+        const TrackQueryResult q = sample_at(world_pos, layer);
         const wope::f32 sign = q.signed_offset >= 0.0F ? 1.0F : -1.0F;
         return BarrierQueryResult{
             .signed_distance = q.corridor_half_width - std::abs(q.signed_offset),
@@ -818,9 +917,9 @@ BarrierQueryResult TrackData::sample_barrier(wope::Vec2 world_pos) const noexcep
         };
     }
 
-    BarrierQueryResult res = barrier_sdf.sample(world_pos);
+    BarrierQueryResult res = active_sdf.sample(world_pos);
     if (wope::length_sq(res.inward_normal) <= 1.0e-6F) {
-        const TrackQueryResult q = sample_at(world_pos);
+        const TrackQueryResult q = sample_at(world_pos, layer);
         const wope::f32 sign = q.signed_offset >= 0.0F ? 1.0F : -1.0F;
         res.inward_normal = q.normal * (-sign);
     }
@@ -869,6 +968,8 @@ SplineSample TrackData::sample_at_distance(wope::f32 s) const noexcept {
         .curvature = a.curvature + (b.curvature - a.curvature) * t,
         .half_width = a.half_width + (b.half_width - a.half_width) * t,
         .is_bridge = (t < 0.5F) ? a.is_bridge : b.is_bridge,
+        .layer = (t < 0.5F) ? a.layer : b.layer,
+        .elevation = a.elevation + (b.elevation - a.elevation) * t,
     };
 }
 
@@ -877,6 +978,7 @@ TrackData build_track(CircuitId id) {
     track.id = id;
     track.cup = cup_of_circuit(id);
     std::vector<wope::Vec2> control_points{};
+    std::vector<wope::u8> control_layers{};
 
     switch (id) {
         // =========================================================================
@@ -965,7 +1067,7 @@ TrackData build_track(CircuitId id) {
         case CircuitId::Suzuka:
             track.name = "SUZUKA DEEP FOREST";
             track.short_name = "SUZUKA";
-            track.subtitle = "WOODLAND ESSES AND PINE CANOPY";
+            track.subtitle = "FIGURE-8 OVERPASS AND WOODLAND ESSES";
             track.road_half_width = 32.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 9.0F;
@@ -991,15 +1093,25 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Forest,
             };
-            // Quiet woodland stream pond inside the forest clearing.
+            // Quiet woodland ponds nestled inside each lobe of the figure-8 forest clearing.
             track.feature_zones = {
-                {{520.0F, 355.0F}, 72.0F, 44.0F, 1.3F},
+                {{270.0F, 415.0F}, 58.0F, 42.0F, 1.3F},
+                {{755.0F, 395.0F}, 60.0F, 44.0F, 2.7F},
             };
+            // Classic Suzuka figure-8: NW->SE forest underpass (Layer 0) crossed by NE->SW overpass (Layer 1).
             control_points = {
-                {280.0F, 130.0F}, {510.0F, 130.0F}, {770.0F, 130.0F}, {895.0F, 195.0F},
-                {825.0F, 295.0F}, {890.0F, 395.0F}, {795.0F, 495.0F}, {865.0F, 610.0F},
-                {700.0F, 660.0F}, {555.0F, 565.0F}, {440.0F, 655.0F}, {225.0F, 650.0F},
-                {130.0F, 540.0F}, {145.0F, 385.0F}, {285.0F, 325.0F}, {155.0F, 235.0F},
+                {205.0F, 132.0F}, {315.0F, 132.0F}, {405.0F, 146.0F}, {445.0F, 255.0F},
+                {520.0F, 385.0F}, {595.0F, 515.0F}, {680.0F, 646.0F}, {835.0F, 632.0F},
+                {895.0F, 485.0F}, {890.0F, 280.0F}, {805.0F, 145.0F}, {670.0F, 175.0F},
+                {610.0F, 290.0F}, {520.0F, 385.0F}, {425.0F, 485.0F}, {335.0F, 632.0F},
+                {175.0F, 622.0F}, {128.0F, 470.0F}, {132.0F, 260.0F},
+            };
+            control_layers = {
+                0U, 0U, 0U, 0U,
+                0U, 0U, 0U, 0U,
+                0U, 0U, 0U, 0U,
+                1U, 1U, 1U, 0U,
+                0U, 0U, 0U,
             };
             break;
 
@@ -1170,7 +1282,7 @@ TrackData build_track(CircuitId id) {
         case CircuitId::Islands:
             track.name = "ARCHIPELAGO ISLANDS";
             track.short_name = "ISLANDS";
-            track.subtitle = "FOUR TROPICAL ISLANDS LINKED BY BRIDGES";
+            track.subtitle = "FOUR ISLANDS AND OVER/UNDER BRIDGES";
             track.road_half_width = 33.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 9.0F;
@@ -1196,22 +1308,32 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Islands,
             };
-            // Four asymmetric diagonal islands separated by long open-ocean bridge crossings.
+            // Four tropical islands linked by perimeter ocean bridges and an X-crossing lagoon overpass.
             track.land_zones = {
-                {{310.0F, 148.0F}, 205.0F, 82.0F, 0.3F},   // NW Start Island
-                {{825.0F, 245.0F}, 135.0F, 128.0F, 1.7F},  // NE Cliff Atoll
-                {{725.0F, 595.0F}, 178.0F, 92.0F, 3.1F},   // SE Coral Reef
-                {{205.0F, 535.0F}, 145.0F, 138.0F, 4.6F},  // SW Cove Island
+                {{270.0F, 155.0F}, 182.0F, 82.0F, 0.3F},   // NW Start Island
+                {{805.0F, 185.0F}, 136.0F, 102.0F, 1.7F},  // NE Cliff Atoll
+                {{795.0F, 595.0F}, 152.0F, 92.0F, 3.1F},   // SE Coral Reef
+                {{225.0F, 585.0F}, 150.0F, 98.0F, 4.6F},   // SW Cove Island
             };
-            // Central coral islet in the open heart of the lagoon for the lighthouse.
+            // Northern lagoon coral islet for the coastal lighthouse.
             track.feature_zones = {
-                {{505.0F, 390.0F}, 48.0F, 36.0F, 2.5F},
+                {{545.0F, 145.0F}, 42.0F, 32.0F, 2.5F},
             };
             control_points = {
-                {185.0F, 136.0F}, {345.0F, 136.0F}, {485.0F, 136.0F}, {680.0F, 145.0F},
-                {860.0F, 175.0F}, {895.0F, 285.0F}, {780.0F, 345.0F}, {845.0F, 495.0F},
-                {825.0F, 635.0F}, {660.0F, 645.0F}, {515.0F, 565.0F}, {345.0F, 645.0F},
-                {155.0F, 610.0F}, {132.0F, 470.0F}, {245.0F, 405.0F}, {140.0F, 255.0F},
+                {175.0F, 136.0F}, {300.0F, 136.0F}, {400.0F, 148.0F}, {448.0F, 265.0F},
+                {512.0F, 385.0F}, {582.0F, 505.0F}, {710.0F, 635.0F}, {860.0F, 615.0F},
+                {892.0F, 495.0F}, {888.0F, 370.0F}, {885.0F, 225.0F}, {795.0F, 142.0F},
+                {685.0F, 185.0F}, {605.0F, 295.0F}, {512.0F, 385.0F}, {415.0F, 480.0F},
+                {310.0F, 630.0F}, {160.0F, 615.0F}, {132.0F, 490.0F}, {134.0F, 355.0F},
+                {138.0F, 225.0F},
+            };
+            control_layers = {
+                0U, 0U, 0U, 0U,
+                0U, 0U, 0U, 0U,
+                0U, 0U, 0U, 0U,
+                0U, 1U, 1U, 1U,
+                0U, 0U, 0U, 0U,
+                0U,
             };
             break;
 
@@ -1304,7 +1426,7 @@ TrackData build_track(CircuitId id) {
         case CircuitId::Clouds:
             track.name = "SKYWAY CLOUDS";
             track.short_name = "SKYWAY";
-            track.subtitle = "FLOATING SKY TRACK ABOVE SUNLIT CLOUDS";
+            track.subtitle = "SKY-BRIDGE OVERPASS ABOVE SUNLIT CLOUDS";
             track.road_half_width = 33.0F;
             track.kerb_width = 4.0F;
             track.gravel_margin = 9.0F;
@@ -1330,12 +1452,20 @@ TrackData build_track(CircuitId id) {
                 .is_ice_track = false,
                 .theme = TrackTheme::Clouds,
             };
-            // Giant Omega / rainbow cloud arch framing a deep central sky-canyon.
+            // Sweeping 90-degree sky-bridge overpass soaring above a perpendicular lower cloudway.
             control_points = {
-                {325.0F, 126.0F}, {512.0F, 126.0F}, {700.0F, 126.0F}, {855.0F, 200.0F},
-                {896.0F, 385.0F}, {875.0F, 585.0F}, {740.0F, 662.0F}, {625.0F, 570.0F},
-                {640.0F, 415.0F}, {512.0F, 325.0F}, {384.0F, 415.0F}, {398.0F, 570.0F},
-                {285.0F, 662.0F}, {148.0F, 585.0F}, {128.0F, 385.0F}, {170.0F, 200.0F},
+                {230.0F, 128.0F}, {440.0F, 128.0F}, {660.0F, 128.0F}, {835.0F, 165.0F},
+                {896.0F, 295.0F}, {840.0F, 425.0F}, {675.0F, 440.0F}, {512.0F, 440.0F},
+                {350.0F, 440.0F}, {195.0F, 455.0F}, {132.0F, 560.0F}, {235.0F, 656.0F},
+                {425.0F, 652.0F}, {512.0F, 565.0F}, {512.0F, 440.0F}, {512.0F, 305.0F},
+                {375.0F, 272.0F}, {190.0F, 285.0F}, {132.0F, 200.0F},
+            };
+            control_layers = {
+                0U, 0U, 0U, 0U,
+                0U, 0U, 1U, 1U,
+                1U, 0U, 0U, 0U,
+                0U, 0U, 0U, 0U,
+                0U, 0U, 0U,
             };
             break;
 
@@ -1383,9 +1513,10 @@ TrackData build_track(CircuitId id) {
             return build_track(CircuitId::Monza);
     }
 
-    build_spline_samples(track, control_points);
+    const wope::ClosedSpline2D spline =
+        build_spline_samples(track, control_points, control_layers);
     build_grid_slots(track);
-    bake_track_grid(track);
+    bake_track_grid(track, spline);
     build_track_props(track);
     build_destructible_props(track);
     build_goal_spectators(track);
