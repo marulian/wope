@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 
+#include "wope/renderer/renderer.hpp"
+
 namespace wope {
 
 namespace {
@@ -106,6 +108,18 @@ void Mesh3D::append_triangle(const Vertex3D& v0, const Vertex3D& v1, const Verte
     indices.push_back(base + 0U);
     indices.push_back(base + 1U);
     indices.push_back(base + 2U);
+}
+
+void Mesh3D::append_plane_xz(Vec3 center, Vec2 half_extents, Color color, Vec2 uv_scale) {
+    const f32 x0 = center.x - half_extents.x;
+    const f32 x1 = center.x + half_extents.x;
+    const f32 z0 = center.z - half_extents.y;
+    const f32 z1 = center.z + half_extents.y;
+    const Vec3 up{0.0F, 1.0F, 0.0F};
+    append_quad({{x0, center.y, z1}, up, {0.0F, uv_scale.y}, color},
+                {{x1, center.y, z1}, up, {uv_scale.x, uv_scale.y}, color},
+                {{x1, center.y, z0}, up, {uv_scale.x, 0.0F}, color},
+                {{x0, center.y, z0}, up, {0.0F, 0.0F}, color});
 }
 
 void Mesh3D::append_box(Vec3 center, Vec3 half_extents, Color color, u8 face_mask, Vec2 uv_scale) {
@@ -599,11 +613,11 @@ void Rasterizer3D::rasterize_clipped_triangle(const ClipVertex& v0, const ClipVe
     const f32 f1 = p1->fog_factor;
     const f32 f2 = p2->fog_factor;
 
-    const bool has_tex = (params.texture != nullptr && params.texture->valid());
-    const u32 tex_w = has_tex ? params.texture->width : 0U;
-    const u32 tex_h = has_tex ? params.texture->height : 0U;
-    const u8* tex_px = has_tex ? params.texture->rgba_pixels : nullptr;
-    const bool tex_repeat = has_tex ? params.texture->repeat : false;
+    const bool has_tex = params.texture.valid();
+    const u32 tex_w = has_tex ? params.texture.width : 0U;
+    const u32 tex_h = has_tex ? params.texture.height : 0U;
+    const u8* tex_px = has_tex ? params.texture.rgba_pixels : nullptr;
+    const bool tex_repeat = has_tex ? params.texture.repeat : false;
     const f32 ftex_w = static_cast<f32>(tex_w);
     const f32 ftex_h = static_cast<f32>(tex_h);
 
@@ -801,6 +815,169 @@ void Rasterizer3D::draw_aabb_wireframe(Vec3 min_pt, Vec3 max_pt, Color color) {
     draw_line_3d(c100, c101, color);
     draw_line_3d(c110, c111, color);
     draw_line_3d(c010, c011, color);
+}
+
+void Rasterizer3D::ensure_contact_shadow_mesh() {
+    if (!contact_shadow_mesh_.empty()) {
+        return;
+    }
+    contact_shadow_mesh_.append_plane_xz({0.0F, 0.0F, 0.0F}, {0.5F, 0.5F},
+                                         Color{255U, 255U, 255U, 255U});
+}
+
+void Rasterizer3D::draw_contact_shadow(Vec3 world_pos, f32 size_x, f32 size_z, Color color,
+                                       u8 dither_level, f32 y_offset) {
+    if (size_x <= 0.0F || size_z <= 0.0F || !std::isfinite(size_x) || !std::isfinite(size_z) ||
+        !std::isfinite(world_pos.x) || !std::isfinite(world_pos.y) ||
+        !std::isfinite(world_pos.z)) {
+        return;
+    }
+    ensure_contact_shadow_mesh();
+    const Mat4 model = mat4_translation({world_pos.x, world_pos.y + y_offset, world_pos.z}) *
+                       mat4_scale({size_x, 1.0F, size_z});
+    draw_mesh(contact_shadow_mesh_, DrawParams3D{
+                                        .model = model,
+                                        .tint = color,
+                                        .depth_bias = -0.0004F,
+                                        .unlit = true,
+                                        .dither_stipple = true,
+                                        .dither_level = dither_level,
+                                        .write_depth = false,
+                                    });
+}
+
+void OrbitCameraRig3D::snap_to_target() noexcept {
+    pitch_deg_ = std::clamp(target_preset_.pitch_deg, 5.0F, 88.5F);
+    yaw_deg_ = target_preset_.yaw_deg;
+    distance_ = std::max(0.5F, target_preset_.distance);
+    fov_deg_ = std::clamp(target_preset_.fov_deg, 10.0F, 120.0F);
+    current_focus_ = anchor_focus_;
+}
+
+void OrbitCameraRig3D::add_trauma(f32 amount) noexcept {
+    if (!std::isfinite(amount) || amount <= 0.0F) {
+        return;
+    }
+    trauma_ = std::clamp(trauma_ + amount, 0.0F, 1.0F);
+}
+
+void OrbitCameraRig3D::update(f32 dt, const Vec3* follow_pos) noexcept {
+    if (!std::isfinite(dt) || dt <= 0.0F) {
+        return;
+    }
+    const f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
+    shake_clock_ += safe_dt;
+    if (trauma_ > 0.0F) {
+        const f32 decay = (std::isfinite(trauma_decay_) && trauma_decay_ > 0.0F) ? trauma_decay_
+                                                                                : 1.9F;
+        trauma_ = std::max(0.0F, trauma_ - safe_dt * decay);
+    }
+
+    const f32 speed = (std::isfinite(blend_speed_) && blend_speed_ > 0.0F) ? blend_speed_ : 7.5F;
+    const f32 blend = std::min(1.0F, safe_dt * speed);
+
+    const f32 tgt_pitch = std::clamp(target_preset_.pitch_deg, 5.0F, 88.5F);
+    const f32 tgt_dist = std::max(0.5F, target_preset_.distance);
+    const f32 tgt_fov = std::clamp(target_preset_.fov_deg, 10.0F, 120.0F);
+
+    pitch_deg_ += (tgt_pitch - pitch_deg_) * blend;
+    yaw_deg_ += (target_preset_.yaw_deg - yaw_deg_) * blend;
+    distance_ += (tgt_dist - distance_) * blend;
+    fov_deg_ += (tgt_fov - fov_deg_) * blend;
+
+    Vec3 desired_focus = anchor_focus_;
+    const f32 fw = std::clamp(target_preset_.follow_weight, 0.0F, 1.0F);
+    if (follow_pos != nullptr && fw > 0.0F && std::isfinite(follow_pos->x) &&
+        std::isfinite(follow_pos->y) && std::isfinite(follow_pos->z)) {
+        desired_focus.x = anchor_focus_.x + (follow_pos->x - anchor_focus_.x) * fw;
+        desired_focus.y = anchor_focus_.y + (follow_pos->y - anchor_focus_.y) * fw;
+        desired_focus.z = anchor_focus_.z + (follow_pos->z - anchor_focus_.z) * fw;
+    }
+    current_focus_ = lerp(current_focus_, desired_focus, blend);
+}
+
+Camera3D OrbitCameraRig3D::build_camera() const noexcept {
+    constexpr f32 kDegToRad = kPi / 180.0F;
+    const f32 pitch_rad = std::clamp(pitch_deg_, 5.0F, 88.5F) * kDegToRad;
+    const f32 yaw_rad = yaw_deg_ * kDegToRad;
+    const f32 dist = std::max(0.5F, distance_);
+
+    Vec3 target = current_focus_;
+    if (trauma_ > 0.001F && std::isfinite(shake_amplitude_) && shake_amplitude_ > 0.0F) {
+        const f32 mag = trauma_ * trauma_ * shake_amplitude_;
+        target.x += std::sin(shake_clock_ * 58.0F) * mag;
+        target.z += std::cos(shake_clock_ * 47.0F) * mag;
+    }
+
+    const f32 cam_y = dist * std::sin(pitch_rad);
+    const f32 horiz = dist * std::cos(pitch_rad);
+    const f32 cam_x = horiz * std::sin(yaw_rad);
+    const f32 cam_z = horiz * std::cos(yaw_rad);
+
+    return Camera3D{
+        .eye = {target.x + cam_x, target.y + cam_y, target.z + cam_z},
+        .target = target,
+        .up = {0.0F, 1.0F, 0.0F},
+        .fov_y_rad = std::clamp(fov_deg_, 10.0F, 120.0F) * kDegToRad,
+        .near_z = std::max(0.05F, target_preset_.near_z),
+        .far_z = std::max(target_preset_.near_z + 1.0F, target_preset_.far_z),
+    };
+}
+
+bool Viewport3D::initialize(Renderer& renderer, u32 width, u32 height, ScaleMode scale_mode) {
+    shutdown(renderer);
+    if (width == 0U || height == 0U) {
+        return false;
+    }
+    texture_ = renderer.create_streaming_texture_rgba(width, height, scale_mode,
+                                                      TextureAlphaMode::Opaque);
+    if (!texture_.valid()) {
+        return false;
+    }
+    width_ = width;
+    height_ = height;
+    scale_mode_ = scale_mode;
+    return true;
+}
+
+bool Viewport3D::resize(Renderer& renderer, u32 width, u32 height) {
+    if (width == width_ && height == height_ && texture_.valid()) {
+        return true;
+    }
+    return initialize(renderer, width, height, scale_mode_);
+}
+
+void Viewport3D::shutdown(Renderer& renderer) noexcept {
+    if (texture_.valid()) {
+        renderer.destroy_texture(texture_);
+        texture_ = {};
+    }
+    width_ = 0U;
+    height_ = 0U;
+}
+
+bool Viewport3D::present(Renderer& renderer, const Rasterizer3D& rasterizer, const RectF& dst) {
+    return present(renderer, rasterizer.color_buffer(), dst);
+}
+
+bool Viewport3D::present(Renderer& renderer, const PixelBuffer& buffer, const RectF& dst) {
+    if (buffer.empty()) {
+        return false;
+    }
+    if (!texture_.valid() || buffer.width() != width_ || buffer.height() != height_) {
+        if (!resize(renderer, buffer.width(), buffer.height())) {
+            return false;
+        }
+    }
+    if (!renderer.update_texture_rgba(texture_, buffer.width(), buffer.height(), buffer.data(),
+                                      TextureAlphaMode::Opaque)) {
+        return false;
+    }
+    renderer.draw_texture(
+        texture_,
+        RectF{0.0F, 0.0F, static_cast<f32>(width_), static_cast<f32>(height_)},
+        dst);
+    return true;
 }
 
 }  // namespace wope

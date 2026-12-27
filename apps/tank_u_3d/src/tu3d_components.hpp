@@ -6,6 +6,7 @@
 
 #include "tu3d_types.hpp"
 #include "wope/renderer/render_types.hpp"
+#include "wope/renderer/ui.hpp"
 
 namespace tank_u_3d {
 
@@ -142,9 +143,7 @@ struct TankU3DStateComponent {
     // --- Local presentation/UI state (never serialized) ---
     wope::u32 local_player_index{0U};
     bool suppress_side_effects{false};
-    std::string banner_text{};
-    wope::f32 banner_timer{0.0F};
-    wope::Color banner_color{255U, 228U, 152U, 255U};
+    wope::ui::BannerState banner{};
 };
 
 }  // namespace tank_u_3d

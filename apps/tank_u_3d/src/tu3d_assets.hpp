@@ -42,26 +42,16 @@ struct TerrainMeshSet {
 };
 
 /// Procedural 3D textures and meshes shared across Tank U 3D rendering.
-/// Non-copyable because Texture3DView members reference the sibling PixelBuffer storage.
-struct Assets3D : wope::NonCopyable {
-    // Procedural pixel-art 3D surface textures (owned CPU RGBA buffers + non-owning views).
-    wope::PixelBuffer brick_buf{};
-    wope::PixelBuffer steel_buf{};
-    std::array<wope::PixelBuffer, 3> water_bufs{};
-    wope::PixelBuffer ice_buf{};
-    wope::PixelBuffer ground_buf{};
-    wope::PixelBuffer bank_buf{};
-    wope::PixelBuffer forest_buf{};
-    std::array<wope::PixelBuffer, 2> tread_bufs{};
-
-    wope::Texture3DView brick_tex{};
-    wope::Texture3DView steel_tex{};
-    std::array<wope::Texture3DView, 3> water_tex{};
-    wope::Texture3DView ice_tex{};
-    wope::Texture3DView ground_tex{};
-    wope::Texture3DView bank_tex{};
-    wope::Texture3DView forest_tex{};
-    std::array<wope::Texture3DView, 2> tread_tex{};
+struct Assets3D {
+    // Procedural pixel-art 3D surface textures (self-contained owning wope::Texture3D buffers).
+    wope::Texture3D brick_tex{};
+    wope::Texture3D steel_tex{};
+    std::array<wope::Texture3D, 3> water_tex{};
+    wope::Texture3D ice_tex{};
+    wope::Texture3D ground_tex{};
+    wope::Texture3D bank_tex{};
+    wope::Texture3D forest_tex{};
+    std::array<wope::Texture3D, 2> tread_tex{};
 
     // Multi-part 3D tank meshes:
     // Player tiers 0..3 + Basic, Fast, Power, Armor enemy silhouettes.
@@ -85,8 +75,6 @@ struct Assets3D : wope::NonCopyable {
     wope::Mesh3D explosion_outer{};
     wope::Mesh3D powerup_pedestal{};
     std::array<wope::Mesh3D, static_cast<wope::usize>(PowerUpKind::Count)> powerup_icons{};
-    wope::Mesh3D shadow_quad{};
-    wope::Mesh3D unit_cube{};
 
     void build();
 };

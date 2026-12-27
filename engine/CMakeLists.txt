@@ -15,6 +15,7 @@ add_library(wope_engine STATIC
     src/platform/input.cpp
     src/renderer/bitmap_font.cpp
     src/renderer/effects.cpp
+    src/renderer/effects3d.cpp
     src/renderer/pixel_buffer.cpp
     src/renderer/pixel_canvas_stack.cpp
     src/renderer/renderer.cpp

@@ -88,7 +88,7 @@ int test_stages_and_3d_assets() {
         !assets.tread_tex[0].valid() || !assets.tread_tex[1].valid()) {
         return 12;
     }
-    if (!is_cutout_rgba(assets.forest_buf.bytes(), 16U * 16U * 4U)) {
+    if (!is_cutout_rgba(assets.forest_tex.pixels.bytes(), 16U * 16U * 4U)) {
         return 13;
     }
     if (!is_cutout_rgba(tank_u_3d::build_hud_icons_rgba(),

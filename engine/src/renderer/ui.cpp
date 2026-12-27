@@ -1,9 +1,11 @@
 #include "wope/renderer/ui.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 
+#include "wope/net/online_controller.hpp"
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/renderer.hpp"
 
@@ -114,6 +116,130 @@ void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 roll
     const Vec2 sz = measure_pixel_text(net_buf, 1);
     draw_panel(renderer, {pos.x, pos.y, sz.x + 8.0F, 11.0F}, bg_color, accent);
     draw_pixel_text(renderer, {pos.x + 4.0F, pos.y + 3.0F}, net_buf, accent, 1);
+}
+
+void draw_multiplayer_lobby(Renderer& renderer, const net::OnlineController& online,
+                            const LobbyOverlayConfig& config) {
+    const RectF r = config.panel_rect;
+    if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h) ||
+        r.w < 120.0F || r.h < 96.0F) {
+        return;
+    }
+
+    const f32 cx = std::round(r.x + r.w * 0.5F);
+    const bool tall_panel = (r.h >= 200.0F);
+    const f32 header_h = tall_panel ? 20.0F : 16.0F;
+
+    draw_panel(renderer, r, config.panel_bg, config.panel_border);
+    renderer.draw_rect_filled({r.x + 1.0F, r.y + 1.0F, r.w - 2.0F, header_h}, config.header_bg);
+    const f32 title_y = r.y + 1.0F + std::round((header_h - 5.0F) * 0.5F);
+    draw_centered_text(renderer, cx, title_y, config.title, config.title_color, 1);
+
+    const auto* sess = online.session();
+    const bool is_host = online.is_host();
+    const std::string room_str =
+        sess != nullptr ? net::OnlineController::sanitize_room_code(sess->room_code())
+                        : std::string("----");
+    const char* status_lbl =
+        sess != nullptr ? net::session_state_label(sess->state()) : "IDLE";
+
+    const f32 room_y = r.y + header_h + (tall_panel ? 10.0F : 7.0F);
+    char room_buf[64]{};
+    std::snprintf(room_buf, sizeof(room_buf), "ROOM: %s  [%s]", room_str.c_str(), status_lbl);
+    draw_centered_text(renderer, cx, room_y, room_buf, config.room_color, 1);
+
+    f32 rows_top = room_y + 13.0F;
+    if (!config.subtitle.empty()) {
+        const f32 sub_y = room_y + (tall_panel ? 14.0F : 12.0F);
+        draw_centered_text(renderer, cx, sub_y, config.subtitle, config.subtitle_color, 1);
+        rows_top = sub_y + (tall_panel ? 18.0F : 13.0F);
+    }
+
+    const std::string_view hint1 = is_host ? config.host_hint_line1 : config.guest_hint_line1;
+    const std::string_view hint2 = is_host ? config.host_hint_line2 : config.guest_hint_line2;
+    const bool has_hint2 = !hint2.empty();
+    const f32 footer_h = has_hint2 ? (tall_panel ? 48.0F : 36.0F) : 22.0F;
+    const f32 rows_avail = std::max(16.0F, (r.y + r.h - footer_h) - rows_top);
+
+    const u32 slot_count = std::clamp(config.slot_count, 1U, net::kMaxSupportedPlayers);
+    const f32 pitch =
+        std::max(12.0F, std::min(24.0F, std::floor(rows_avail / static_cast<f32>(slot_count))));
+    const f32 row_h = std::max(11.0F, std::min(18.0F, pitch - (pitch >= 19.0F ? 4.0F : 3.0F)));
+    const f32 pad_x = (r.w >= 240.0F) ? 14.0F : 10.0F;
+    const f32 row_x = r.x + pad_x;
+    const f32 row_w = std::max(80.0F, r.w - pad_x * 2.0F);
+    const f32 text_off_y = std::max(2.0F, std::round((row_h - 5.0F) * 0.5F));
+
+    static constexpr std::array<Color, 8> kDefaultSlotAccents = {{
+        {238U, 174U, 46U, 255U},
+        {88U, 218U, 94U, 255U},
+        {66U, 198U, 252U, 255U},
+        {228U, 88U, 174U, 255U},
+        {252U, 152U, 56U, 255U},
+        {178U, 134U, 252U, 255U},
+        {226U, 58U, 42U, 255U},
+        {212U, 218U, 226U, 255U},
+    }};
+
+    const f32 ready_col_w = measure_pixel_text("READY", 1).x;
+    const f32 host_w = measure_pixel_text("HOST", 1).x;
+    const f32 host_x = std::round(row_x + row_w - 6.0F - ready_col_w - 10.0F - host_w);
+    const u32 local_slot = online.local_slot();
+
+    for (u32 i = 0U; i < slot_count; ++i) {
+        const f32 ry = rows_top + static_cast<f32>(i) * pitch;
+        const bool occupied = sess != nullptr && sess->members()[i].occupied;
+        const bool ready = occupied && sess->members()[i].ready;
+        const bool member_host = occupied && sess->members()[i].is_host;
+        const bool is_you = occupied && (i == local_slot);
+
+        const Color bg =
+            is_you ? config.row_self_bg : (((i & 1U) == 0U) ? config.row_bg : config.row_alt_bg);
+        draw_panel(renderer, {row_x, ry, row_w, row_h}, bg,
+                   is_you ? config.panel_border : config.row_border);
+
+        const Color accent =
+            i < config.slot_accent_colors.size()
+                ? config.slot_accent_colors[i]
+                : kDefaultSlotAccents[static_cast<usize>(i) % kDefaultSlotAccents.size()];
+        renderer.draw_rect_filled({row_x + 3.0F, ry + 3.0F, 3.0F, std::max(4.0F, row_h - 6.0F)},
+                                  accent);
+
+        const std::string_view label =
+            occupied ? (is_you ? std::string_view{"YOU"} : config.occupied_label)
+                     : config.empty_label;
+        char slot_buf[48]{};
+        std::snprintf(slot_buf, sizeof(slot_buf), "P%u %.*s", i + 1U,
+                      static_cast<int>(label.size()), label.data());
+        const Color label_col =
+            occupied ? (is_you ? config.self_text_color : config.text_color)
+                     : config.muted_text_color;
+        draw_pixel_text(renderer, {row_x + 10.0F, ry + text_off_y}, slot_buf, label_col, 1);
+
+        if (member_host) {
+            draw_pixel_text(renderer, {host_x, ry + text_off_y}, "HOST", config.host_badge_color,
+                            1);
+        }
+
+        const char* ready_lbl = occupied ? (ready ? "READY" : "WAIT") : "OPEN";
+        const Color ready_col =
+            occupied ? (ready ? config.ready_color : config.wait_color) : config.muted_text_color;
+        const f32 ready_x =
+            std::round(row_x + row_w - 6.0F - measure_pixel_text(ready_lbl, 1).x);
+        draw_pixel_text(renderer, {ready_x, ry + text_off_y}, ready_lbl, ready_col, 1);
+    }
+
+    if (has_hint2) {
+        const f32 y2 = r.y + r.h - (tall_panel ? 24.0F : 18.0F);
+        const f32 y1 = y2 - (tall_panel ? 16.0F : 13.0F);
+        if (!hint1.empty()) {
+            draw_centered_text(renderer, cx, y1, hint1, config.hint_primary_color, 1);
+        }
+        draw_centered_text(renderer, cx, y2, hint2, config.hint_secondary_color, 1);
+    } else if (!hint1.empty()) {
+        const f32 y1 = r.y + r.h - 14.0F;
+        draw_centered_text(renderer, cx, y1, hint1, config.hint_secondary_color, 1);
+    }
 }
 
 void draw_border_flash(Renderer& renderer, const RectF& rect, f32 thickness, Color color) {

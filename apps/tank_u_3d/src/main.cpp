@@ -42,9 +42,8 @@ protected:
     void on_init() override {
         renderer3d_.initialize(tank_u_3d::kViewportWidth, tank_u_3d::kViewportHeight);
 
-        viewport_tex_ = renderer().create_streaming_texture_rgba(
-            tank_u_3d::kViewportWidth, tank_u_3d::kViewportHeight, wope::ScaleMode::PixelArt,
-            wope::TextureAlphaMode::Opaque);
+        (void)viewport3d_.initialize(renderer(), tank_u_3d::kViewportWidth,
+                                     tank_u_3d::kViewportHeight, wope::ScaleMode::PixelArt);
         screen_canvas_ = renderer().create_render_target(
             tank_u_3d::kScreenWidth, tank_u_3d::kScreenHeight, wope::ScaleMode::PixelArt);
 
@@ -118,9 +117,7 @@ protected:
     void on_fixed_update(wope::f32 fixed_dt) override {
         auto& reg = scene_.world().registry();
         auto& state = reg.get<tank_u_3d::TankU3DStateComponent>(state_entity_);
-        if (state.banner_timer > 0.0F) {
-            state.banner_timer = std::max(0.0F, state.banner_timer - fixed_dt);
-        }
+        state.banner.update(fixed_dt);
 
         if (online_.is_in_game() && state.is_multiplayer) {
             const wope::PlayerInputFrame local_frame =
@@ -319,9 +316,6 @@ protected:
 
         // Pass 1: Software-rasterize the 3D perspective battlefield into color_buffer.
         renderer3d_.render(reg, state);
-        const auto& fb = renderer3d_.color_buffer();
-        (void)renderer().update_texture_rgba(viewport_tex_, fb.width(), fb.height(), fb.data(),
-                                             wope::TextureAlphaMode::Opaque);
 
         // Pass 2: Composite 480x360 crisp pixel-art frame (3D viewport + armored HUD + overlays).
         renderer().set_render_target(screen_canvas_);
@@ -335,10 +329,8 @@ protected:
              static_cast<wope::f32>(tank_u_3d::kViewportHeight) + 2.0F},
             tank_u_3d::kColFrameBorder);
 
-        renderer().draw_texture(
-            viewport_tex_,
-            wope::RectF{0.0F, 0.0F, static_cast<wope::f32>(tank_u_3d::kViewportWidth),
-                        static_cast<wope::f32>(tank_u_3d::kViewportHeight)},
+        (void)viewport3d_.present(
+            renderer(), renderer3d_.rasterizer(),
             wope::RectF{static_cast<wope::f32>(tank_u_3d::kViewportX),
                         static_cast<wope::f32>(tank_u_3d::kViewportY),
                         static_cast<wope::f32>(tank_u_3d::kViewportWidth),
@@ -366,11 +358,10 @@ protected:
         online_.shutdown();
         audio_.shutdown();
         scene_.on_unload();
+        viewport3d_.shutdown(renderer());
         renderer().destroy_texture(hud_icons_tex_);
-        renderer().destroy_texture(viewport_tex_);
         renderer().destroy_texture(screen_canvas_);
         hud_icons_tex_ = {};
-        viewport_tex_ = {};
         screen_canvas_ = {};
     }
 
@@ -540,12 +531,10 @@ private:
             state_entity_);
     }
 
-    void set_banner(std::string text, wope::f32 duration, wope::Color color) {
+    void set_banner(std::string_view text, wope::f32 duration, wope::Color color) {
         auto& reg = scene_.world().registry();
         auto& state = reg.get<tank_u_3d::TankU3DStateComponent>(state_entity_);
-        state.banner_text = std::move(text);
-        state.banner_timer = duration;
-        state.banner_color = color;
+        state.banner.show(text, duration, color);
     }
 
     void render_hud(const entt::registry& reg, const tank_u_3d::TankU3DStateComponent& state) {
@@ -728,109 +717,53 @@ private:
         }
 
         // Transient status banner at top of 3D viewport.
-        if (state.banner_timer > 0.0F && !state.banner_text.empty()) {
-            const wope::Vec2 sz = wope::measure_pixel_text(state.banner_text, 1);
-            const wope::f32 w = sz.x + 14.0F;
-            const wope::f32 x = std::round(200.0F - w * 0.5F);
-            wope::ui::draw_panel(renderer(), {x, 22.0F, w, 15.0F}, tank_u_3d::kColBlack,
-                                 state.banner_color);
-            wope::ui::draw_centered_text(renderer(), 200.0F, 26.0F, state.banner_text,
-                                         state.banner_color, 1);
-        }
+        wope::ui::draw_banner(renderer(), state.banner, 200.0F, 22.0F, 368.0F,
+                              tank_u_3d::kColBlack);
     }
 
     void render_multiplayer_lobby(const tank_u_3d::TankU3DStateComponent& state) {
-        wope::ui::draw_panel(renderer(), {64.0F, 56.0F, 272.0F, 220.0F}, tank_u_3d::kColBlack,
-                             tank_u_3d::kColCyan);
-        renderer().draw_rect_filled({65.0F, 57.0F, 270.0F, 20.0F}, tank_u_3d::kColRedDark);
-        wope::ui::draw_centered_text(renderer(), 200.0F, 64.0F, "TANK U 3D - ONLINE CO-OP LOBBY",
-                                     tank_u_3d::kColWhite, 1);
-
-        const auto* sess = online_.session();
-        const bool is_host = online_.is_host();
-        const std::string room_str =
-            sess != nullptr ? wope::net::OnlineController::sanitize_room_code(sess->room_code())
-                            : std::string("----");
-
-        const char* status_lbl = "IDLE";
-        if (sess != nullptr) {
-            switch (sess->state()) {
-                case wope::net::SessionState::Hosting:
-                    status_lbl = "HOSTING";
-                    break;
-                case wope::net::SessionState::Joining:
-                    status_lbl = "JOINING...";
-                    break;
-                case wope::net::SessionState::Lobby:
-                    status_lbl = "LOBBY";
-                    break;
-                case wope::net::SessionState::InGame:
-                    status_lbl = "STARTING";
-                    break;
-                case wope::net::SessionState::Disconnected:
-                    status_lbl = "DISCONNECTED";
-                    break;
-                case wope::net::SessionState::Idle:
-                    break;
-            }
-        }
-
-        char room_buf[64]{};
-        std::snprintf(room_buf, sizeof(room_buf), "ROOM: %s  [%s]", room_str.c_str(), status_lbl);
-        wope::ui::draw_centered_text(renderer(), 200.0F, 86.0F, room_buf, tank_u_3d::kColGold, 1);
-
         char stage_buf[64]{};
         std::snprintf(stage_buf, sizeof(stage_buf), "STAGE %u: %s", state.stage_index + 1U,
                       tu_sim_.stage_name());
-        wope::ui::draw_centered_text(renderer(), 200.0F, 100.0F, stage_buf, tank_u_3d::kColCyan,
-                                     1);
-
-        const wope::u32 local_slot = online_.local_slot();
-        for (wope::u32 i = 0U; i < tank_u_3d::kMaxPlayers; ++i) {
-            const wope::f32 ry = 118.0F + static_cast<wope::f32>(i) * 24.0F;
-            const bool occupied = sess != nullptr && sess->members()[i].occupied;
-            const bool ready = occupied && sess->members()[i].ready;
-            const bool member_host = occupied && sess->members()[i].is_host;
-            const bool is_you = occupied && (i == local_slot);
-
-            const wope::Color row_bg =
-                is_you ? wope::Color{18U, 38U, 54U, 255U} : wope::Color{18U, 20U, 26U, 255U};
-            wope::ui::draw_panel(renderer(), {82.0F, ry, 236.0F, 18.0F}, row_bg,
-                                 is_you ? tank_u_3d::kColCyan : tank_u_3d::kColSilverDark);
-            renderer().draw_rect_filled({86.0F, ry + 3.0F, 4.0F, 12.0F},
-                                        tank_u_3d::player_accent_color(i));
-
-            char slot_buf[40]{};
-            std::snprintf(slot_buf, sizeof(slot_buf), "P%u %s", i + 1U,
-                          occupied ? (is_you ? "YOU" : "PLAYER") : "OPEN SLOT");
-            wope::draw_pixel_text(renderer(), {96.0F, ry + 6.0F}, slot_buf,
-                                  occupied ? (is_you ? tank_u_3d::kColCyan : tank_u_3d::kColWhite)
-                                           : tank_u_3d::kColSilverDark,
-                                  1);
-
-            if (member_host) {
-                wope::draw_pixel_text(renderer(), {212.0F, ry + 6.0F}, "HOST",
-                                      tank_u_3d::kColGold, 1);
-            }
-
-            const char* ready_lbl = occupied ? (ready ? "READY" : "WAIT") : "OPEN";
-            const wope::Color ready_col =
-                occupied ? (ready ? tank_u_3d::kColGreen : tank_u_3d::kColGold)
-                         : tank_u_3d::kColSilverDark;
-            wope::draw_pixel_text(renderer(), {274.0F, ry + 6.0F}, ready_lbl, ready_col, 1);
-        }
-
-        if (is_host) {
-            wope::ui::draw_centered_text(renderer(), 200.0F, 228.0F, "1-3: STAGE   SPACE: READY",
-                                         tank_u_3d::kColGoldLight, 1);
-            wope::ui::draw_centered_text(renderer(), 200.0F, 246.0F, "ENTER: START   ESC: LEAVE",
-                                         tank_u_3d::kColGold, 1);
-        } else {
-            wope::ui::draw_centered_text(renderer(), 200.0F, 228.0F, "SPACE: TOGGLE READY",
-                                         tank_u_3d::kColGoldLight, 1);
-            wope::ui::draw_centered_text(renderer(), 200.0F, 246.0F, "ESC: LEAVE ROOM",
-                                         tank_u_3d::kColGold, 1);
-        }
+        const std::array<wope::Color, tank_u_3d::kMaxPlayers> accents = {{
+            tank_u_3d::player_accent_color(0U),
+            tank_u_3d::player_accent_color(1U),
+            tank_u_3d::player_accent_color(2U),
+            tank_u_3d::player_accent_color(3U),
+        }};
+        wope::ui::draw_multiplayer_lobby(
+            renderer(), online_,
+            wope::ui::LobbyOverlayConfig{
+                .panel_rect = {64.0F, 56.0F, 272.0F, 220.0F},
+                .title = "TANK U 3D - ONLINE CO-OP LOBBY",
+                .subtitle = stage_buf,
+                .slot_count = tank_u_3d::kMaxPlayers,
+                .slot_accent_colors = accents,
+                .occupied_label = "PLAYER",
+                .empty_label = "OPEN SLOT",
+                .host_hint_line1 = "1-3: STAGE   SPACE: READY",
+                .host_hint_line2 = "ENTER: START   ESC: LEAVE",
+                .guest_hint_line1 = "SPACE: TOGGLE READY",
+                .guest_hint_line2 = "ESC: LEAVE ROOM",
+                .panel_bg = tank_u_3d::kColBlack,
+                .panel_border = tank_u_3d::kColCyan,
+                .header_bg = tank_u_3d::kColRedDark,
+                .title_color = tank_u_3d::kColWhite,
+                .room_color = tank_u_3d::kColGold,
+                .subtitle_color = tank_u_3d::kColCyan,
+                .row_bg = {18U, 20U, 26U, 255U},
+                .row_alt_bg = {18U, 20U, 26U, 255U},
+                .row_self_bg = {18U, 38U, 54U, 255U},
+                .row_border = tank_u_3d::kColSilverDark,
+                .text_color = tank_u_3d::kColWhite,
+                .self_text_color = tank_u_3d::kColCyan,
+                .muted_text_color = tank_u_3d::kColSilverDark,
+                .host_badge_color = tank_u_3d::kColGold,
+                .ready_color = tank_u_3d::kColGreen,
+                .wait_color = tank_u_3d::kColGold,
+                .hint_primary_color = tank_u_3d::kColGoldLight,
+                .hint_secondary_color = tank_u_3d::kColGold,
+            });
     }
 
     void render_mp_summary_rows(const tank_u_3d::TankU3DStateComponent& state, wope::f32 start_y) {
@@ -945,7 +878,7 @@ private:
     tank_u_3d::TankU3DRenderer renderer3d_{};
     wope::AudioDevice audio_{};
 
-    wope::TextureHandle viewport_tex_{};
+    wope::Viewport3D viewport3d_{};
     wope::TextureHandle screen_canvas_{};
     wope::TextureHandle hud_icons_tex_{};
 

@@ -12,25 +12,41 @@ namespace tank_u_3d {
 namespace {
 
 inline constexpr wope::usize kMaxParticles3D = 220U;
-inline constexpr wope::f32 kDegToRad = wope::kPi / 180.0F;
 
-struct CameraTargetParams {
-    wope::f32 pitch_deg;
-    wope::f32 dist;
-    wope::f32 fov_deg;
-    wope::f32 follow_weight;
-};
-
-[[nodiscard]] constexpr CameraTargetParams preset_params(CameraPreset preset) noexcept {
+[[nodiscard]] constexpr wope::OrbitCameraPreset3D preset_params(CameraPreset preset) noexcept {
     switch (preset) {
         case CameraPreset::Tactical3D:
-            return {.pitch_deg = 61.0F, .dist = 40.5F, .fov_deg = 40.0F, .follow_weight = 0.08F};
+            return {.pitch_deg = 61.0F,
+                    .yaw_deg = 0.0F,
+                    .distance = 40.5F,
+                    .fov_deg = 40.0F,
+                    .follow_weight = 0.08F,
+                    .near_z = 2.0F,
+                    .far_z = 140.0F};
         case CameraPreset::ClassicHigh:
-            return {.pitch_deg = 74.0F, .dist = 46.5F, .fov_deg = 34.0F, .follow_weight = 0.0F};
+            return {.pitch_deg = 74.0F,
+                    .yaw_deg = 0.0F,
+                    .distance = 46.5F,
+                    .fov_deg = 34.0F,
+                    .follow_weight = 0.0F,
+                    .near_z = 2.0F,
+                    .far_z = 140.0F};
         case CameraPreset::ActionTilt:
-            return {.pitch_deg = 48.0F, .dist = 35.0F, .fov_deg = 44.0F, .follow_weight = 0.26F};
+            return {.pitch_deg = 48.0F,
+                    .yaw_deg = 0.0F,
+                    .distance = 35.0F,
+                    .fov_deg = 44.0F,
+                    .follow_weight = 0.26F,
+                    .near_z = 2.0F,
+                    .far_z = 140.0F};
         default:
-            return {.pitch_deg = 61.0F, .dist = 40.5F, .fov_deg = 40.0F, .follow_weight = 0.08F};
+            return {.pitch_deg = 61.0F,
+                    .yaw_deg = 0.0F,
+                    .distance = 40.5F,
+                    .fov_deg = 40.0F,
+                    .follow_weight = 0.08F,
+                    .near_z = 2.0F,
+                    .far_z = 140.0F};
     }
 }
 
@@ -58,105 +74,86 @@ void TankU3DRenderer::initialize(wope::u32 viewport_width, wope::u32 viewport_he
     assets_.build();
     terrain_built_ = false;
     cached_map_revision_ = 0U;
+    particles_.set_capacity(kMaxParticles3D);
     particles_.clear();
-    particles_.reserve(kMaxParticles3D);
     tank_world_positions_.clear();
     tank_world_positions_.reserve(16U);
-    const auto p = preset_params(camera_preset_);
-    camera_pitch_deg_ = p.pitch_deg;
-    camera_dist_ = p.dist;
-    camera_fov_deg_ = p.fov_deg;
-    camera_focus_ = wope::Vec3{13.0F, 0.0F, 13.7F};
+
+    camera_rig_.set_anchor_focus({13.0F, 0.0F, 13.7F});
+    camera_rig_.set_target_preset(preset_params(camera_preset_));
+    camera_rig_.set_blend_speed(7.5F);
+    camera_rig_.set_shake_params(0.65F, 1.9F);
+    camera_rig_.snap_to_target();
 }
 
 void TankU3DRenderer::set_camera_preset(CameraPreset preset) noexcept {
     camera_preset_ = preset;
+    camera_rig_.set_target_preset(preset_params(camera_preset_));
 }
 
 void TankU3DRenderer::cycle_camera_preset() noexcept {
     const wope::u8 next =
         static_cast<wope::u8>((static_cast<wope::u8>(camera_preset_) + 1U) %
                               static_cast<wope::u8>(CameraPreset::Count));
-    camera_preset_ = static_cast<CameraPreset>(next);
+    set_camera_preset(static_cast<CameraPreset>(next));
 }
 
 void TankU3DRenderer::clear_fx() noexcept {
     particles_.clear();
-    particle_overwrite_idx_ = 0U;
-    shake_trauma_ = 0.0F;
-}
-
-wope::f32 TankU3DRenderer::next_fx_rand() noexcept {
-    fx_rng_ = fx_rng_ * 1664525U + 1013904223U;
-    return static_cast<wope::f32>((fx_rng_ >> 8U) & 0xFFFFU) / 65535.0F;
-}
-
-void TankU3DRenderer::spawn_debris_burst(wope::Vec3 origin, wope::Color c0, wope::Color c1,
-                                         wope::u32 count, wope::f32 speed, wope::f32 size,
-                                         bool unlit) {
-    for (wope::u32 i = 0U; i < count; ++i) {
-        const wope::f32 angle = next_fx_rand() * wope::kTwoPi;
-        const wope::f32 hspeed = speed * (0.35F + 0.65F * next_fx_rand());
-        const wope::f32 vy = speed * (0.65F + 0.75F * next_fx_rand());
-        const Particle3D item{
-            .pos = origin + wope::Vec3{(next_fx_rand() - 0.5F) * 0.45F, next_fx_rand() * 0.35F,
-                                       (next_fx_rand() - 0.5F) * 0.45F},
-            .vel = {std::cos(angle) * hspeed, vy, std::sin(angle) * hspeed},
-            .rot = {next_fx_rand() * wope::kTwoPi, next_fx_rand() * wope::kTwoPi, 0.0F},
-            .spin = {(next_fx_rand() - 0.5F) * 12.0F, (next_fx_rand() - 0.5F) * 12.0F,
-                     (next_fx_rand() - 0.5F) * 12.0F},
-            .color = (i % 2U == 0U) ? c0 : c1,
-            .size = size * (0.75F + 0.55F * next_fx_rand()),
-            .life = 0.0F,
-            .max_life = 0.35F + 0.35F * next_fx_rand(),
-            .gravity = unlit ? 4.0F : 16.0F,
-            .unlit = unlit,
-        };
-        if (particles_.size() < kMaxParticles3D) {
-            particles_.push_back(item);
-        } else {
-            particles_[particle_overwrite_idx_ % particles_.size()] = item;
-            particle_overwrite_idx_ = (particle_overwrite_idx_ + 1U) % kMaxParticles3D;
-        }
-    }
+    camera_rig_.clear_trauma();
 }
 
 void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
+    const auto burst = [&](wope::Vec3 origin, wope::Color c0, wope::Color c1, wope::u32 count,
+                           wope::f32 speed, wope::f32 size, bool unlit) {
+        particles_.emit_burst(wope::fx::ParticleBurstParams3D{
+            .origin = origin,
+            .color_a = c0,
+            .color_b = c1,
+            .count = count,
+            .speed = speed,
+            .size = size,
+            .min_life = 0.35F,
+            .max_life = 0.70F,
+            .gravity = unlit ? 4.0F : 16.0F,
+            .unlit = unlit,
+        });
+    };
+
     for (const auto& ev : events) {
         const wope::Vec3 wpos = sim_to_world_pos(ev.sim_pos.x, ev.sim_pos.y, 0.65F);
         switch (ev.kind) {
             case SimEventKind::TankFired:
-                spawn_debris_burst(wpos, kColGoldLight, kColOrange, 4U, 2.8F, 0.16F, true);
+                burst(wpos, kColGoldLight, kColOrange, 4U, 2.8F, 0.16F, true);
                 break;
             case SimEventKind::BrickDestroyed:
-                spawn_debris_burst(wpos, wope::Color{194U, 78U, 38U, 255U},
-                                   wope::Color{138U, 48U, 22U, 255U}, 10U, 4.8F, 0.24F, false);
-                shake_trauma_ = std::min(1.0F, shake_trauma_ + 0.14F);
+                burst(wpos, wope::Color{194U, 78U, 38U, 255U}, wope::Color{138U, 48U, 22U, 255U},
+                      10U, 4.8F, 0.24F, false);
+                camera_rig_.add_trauma(0.14F);
                 break;
             case SimEventKind::SteelHit:
-                spawn_debris_burst(wpos, kColWhite, kColCyan, 6U, 5.2F, 0.14F, true);
+                burst(wpos, kColWhite, kColCyan, 6U, 5.2F, 0.14F, true);
                 break;
             case SimEventKind::SteelDestroyed:
-                spawn_debris_burst(wpos, kColSilver, kColCyan, 12U, 5.8F, 0.24F, false);
-                shake_trauma_ = std::min(1.0F, shake_trauma_ + 0.28F);
+                burst(wpos, kColSilver, kColCyan, 12U, 5.8F, 0.24F, false);
+                camera_rig_.add_trauma(0.28F);
                 break;
             case SimEventKind::TankHit:
-                spawn_debris_burst(wpos, kColOrange, kColWhite, 7U, 4.5F, 0.18F, true);
-                shake_trauma_ = std::min(1.0F, shake_trauma_ + 0.18F);
+                burst(wpos, kColOrange, kColWhite, 7U, 4.5F, 0.18F, true);
+                camera_rig_.add_trauma(0.18F);
                 break;
             case SimEventKind::TankDestroyed:
-                spawn_debris_burst(wpos, kColOrange, kColRed, 14U, 6.2F, 0.28F, true);
-                spawn_debris_burst(wpos + wope::Vec3{0.0F, 0.2F, 0.0F},
-                                   wope::Color{76U, 74U, 80U, 255U},
-                                   wope::Color{44U, 42U, 48U, 255U}, 8U, 3.6F, 0.34F, false);
-                shake_trauma_ = std::min(1.0F, shake_trauma_ + (ev.is_player ? 0.65F : 0.42F));
+                burst(wpos, kColOrange, kColRed, 14U, 6.2F, 0.28F, true);
+                burst(wpos + wope::Vec3{0.0F, 0.2F, 0.0F}, wope::Color{76U, 74U, 80U, 255U},
+                      wope::Color{44U, 42U, 48U, 255U}, 8U, 3.6F, 0.34F, false);
+                camera_rig_.add_trauma(ev.is_player ? 0.65F : 0.42F);
                 break;
             case SimEventKind::EagleDestroyed:
-                spawn_debris_burst(wpos, kColGoldLight, kColRed, 28U, 7.6F, 0.34F, true);
-                shake_trauma_ = 1.0F;
+                burst(wpos, kColGoldLight, kColRed, 28U, 7.6F, 0.34F, true);
+                camera_rig_.add_trauma(1.0F);
                 break;
             case SimEventKind::PowerUpCollected:
-                spawn_debris_burst(wpos, kColGoldLight, kColCyan, 12U, 4.6F, 0.20F, true);
+                burst(wpos, kColGoldLight, kColCyan, 12U, 4.6F, 0.20F, true);
                 break;
             default:
                 break;
@@ -168,48 +165,19 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                              const TankU3DStateComponent& state) {
     const wope::f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
     anim_time_ += safe_dt;
-    if (shake_trauma_ > 0.0F) {
-        shake_trauma_ = std::max(0.0F, shake_trauma_ - safe_dt * 1.9F);
-    }
 
-    // Smooth camera preset transitions & gentle player focus tracking.
-    const auto target_p = preset_params(camera_preset_);
-    const wope::f32 blend = std::min(1.0F, safe_dt * 7.5F);
-    camera_pitch_deg_ += (target_p.pitch_deg - camera_pitch_deg_) * blend;
-    camera_dist_ += (target_p.dist - camera_dist_) * blend;
-    camera_fov_deg_ += (target_p.fov_deg - camera_fov_deg_) * blend;
-
-    wope::Vec3 desired_focus{13.0F, 0.0F, 13.7F};
+    wope::Vec3 follow_world{};
+    const wope::Vec3* follow_ptr = nullptr;
     const entt::entity local_e = state.player_entities[state.local_player_index % kMaxPlayers];
-    if (target_p.follow_weight > 0.0F && local_e != entt::null && registry.valid(local_e) &&
+    if (local_e != entt::null && registry.valid(local_e) &&
         registry.all_of<wope::components::TransformComponent>(local_e)) {
         const auto& tf = registry.get<wope::components::TransformComponent>(local_e);
-        const wope::Vec3 p_world = sim_to_world_pos(tf.position.x + 8.0F, tf.position.y + 8.0F);
-        desired_focus.x = 13.0F + (p_world.x - 13.0F) * target_p.follow_weight;
-        desired_focus.z = 13.7F + (p_world.z - 13.0F) * target_p.follow_weight;
+        follow_world = sim_to_world_pos(tf.position.x + 8.0F, tf.position.y + 8.0F);
+        follow_ptr = &follow_world;
     }
-    camera_focus_ = wope::lerp(camera_focus_, desired_focus, blend);
 
-    // Advance 3D particles with gravity and bouncy ground collisions.
-    for (wope::usize i = 0U; i < particles_.size();) {
-        auto& p = particles_[i];
-        p.life += safe_dt;
-        if (p.life >= p.max_life) {
-            particles_[i] = particles_.back();
-            particles_.pop_back();
-            continue;
-        }
-        p.vel.y -= p.gravity * safe_dt;
-        p.pos += p.vel * safe_dt;
-        p.rot += p.spin * safe_dt;
-        if (p.pos.y < p.size * 0.5F) {
-            p.pos.y = p.size * 0.5F;
-            p.vel.y = -p.vel.y * 0.35F;
-            p.vel.x *= 0.65F;
-            p.vel.z *= 0.65F;
-        }
-        ++i;
-    }
+    camera_rig_.update(safe_dt, follow_ptr);
+    particles_.update(safe_dt);
 }
 
 void TankU3DRenderer::rebuild_terrain_if_needed(const entt::registry& registry,
@@ -227,42 +195,18 @@ void TankU3DRenderer::rebuild_terrain_if_needed(const entt::registry& registry,
     terrain_built_ = true;
 }
 
-wope::Camera3D TankU3DRenderer::compute_camera(const entt::registry&,
-                                               const TankU3DStateComponent&) const noexcept {
-    const wope::f32 pitch_rad = camera_pitch_deg_ * kDegToRad;
-    wope::Vec3 target = camera_focus_;
-
-    if (shake_trauma_ > 0.001F) {
-        const wope::f32 mag = shake_trauma_ * shake_trauma_ * 0.65F;
-        target.x += std::sin(anim_time_ * 58.0F) * mag;
-        target.z += std::cos(anim_time_ * 47.0F) * mag;
-    }
-
-    const wope::f32 cam_y = camera_dist_ * std::sin(pitch_rad);
-    const wope::f32 cam_z_off = camera_dist_ * std::cos(pitch_rad);
-    return wope::Camera3D{
-        .eye = {target.x, cam_y, target.z + cam_z_off},
-        .target = target,
-        .up = {0.0F, 1.0F, 0.0F},
-        .fov_y_rad = camera_fov_deg_ * kDegToRad,
-        .near_z = 2.0F,
-        .far_z = 140.0F,
-    };
-}
-
 void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateComponent& state) {
     rebuild_terrain_if_needed(registry, state);
 
     const StageTheme3D theme = stage_theme(state.stage_index);
-    const wope::Camera3D cam = compute_camera(registry, state);
-    rasterizer_.set_camera(cam);
+    rasterizer_.set_camera(camera_rig_.build_camera());
     rasterizer_.set_light(theme.light);
     rasterizer_.clear_vertical_gradient(theme.sky_top, theme.sky_bottom);
 
     // 1. Battlefield terrain layers.
     if (!terrain_meshes_.floor.empty()) {
         rasterizer_.draw_mesh(terrain_meshes_.floor, wope::DrawParams3D{
-                                                         .texture = &assets_.ground_tex,
+                                                         .texture = assets_.ground_tex.view(),
                                                          .tint = theme.ground_tint,
                                                      });
     }
@@ -273,28 +217,28 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     }
     if (!terrain_meshes_.water_banks.empty()) {
         rasterizer_.draw_mesh(terrain_meshes_.water_banks, wope::DrawParams3D{
-                                                               .texture = &assets_.bank_tex,
+                                                               .texture = assets_.bank_tex.view(),
                                                            });
     }
     if (!terrain_meshes_.water_surface.empty()) {
         const wope::u32 water_frame = static_cast<wope::u32>(anim_time_ * 3.2F) % 3U;
         rasterizer_.draw_mesh(terrain_meshes_.water_surface,
                               wope::DrawParams3D{
-                                  .texture = &assets_.water_tex[water_frame],
+                                  .texture = assets_.water_tex[water_frame].view(),
                                   .specular_strength = 0.28F,
                                   .shininess = 18.0F,
                               });
     }
     if (!terrain_meshes_.ice.empty()) {
         rasterizer_.draw_mesh(terrain_meshes_.ice, wope::DrawParams3D{
-                                                       .texture = &assets_.ice_tex,
+                                                       .texture = assets_.ice_tex.view(),
                                                        .specular_strength = 0.45F,
                                                        .shininess = 24.0F,
                                                    });
     }
     if (!terrain_meshes_.perimeter.empty()) {
         rasterizer_.draw_mesh(terrain_meshes_.perimeter, wope::DrawParams3D{
-                                                             .texture = &assets_.bank_tex,
+                                                             .texture = assets_.bank_tex.view(),
                                                              .tint = theme.border_tint,
                                                              .specular_strength = 0.14F,
                                                              .shininess = 12.0F,
@@ -302,33 +246,18 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     }
     if (!terrain_meshes_.bricks.empty()) {
         rasterizer_.draw_mesh(terrain_meshes_.bricks, wope::DrawParams3D{
-                                                          .texture = &assets_.brick_tex,
+                                                          .texture = assets_.brick_tex.view(),
                                                           .tint = theme.brick_tint,
                                                       });
     }
     if (!terrain_meshes_.steel.empty()) {
         rasterizer_.draw_mesh(terrain_meshes_.steel, wope::DrawParams3D{
-                                                         .texture = &assets_.steel_tex,
+                                                         .texture = assets_.steel_tex.view(),
                                                          .tint = theme.steel_tint,
                                                          .specular_strength = 0.35F,
                                                          .shininess = 20.0F,
                                                      });
     }
-
-    // Helper for grounded Bayer-stippled contact shadows (100% cutout-only!).
-    const auto draw_shadow = [&](wope::Vec3 pos, wope::f32 sx, wope::f32 sz) {
-        const wope::Mat4 m =
-            wope::mat4_translation({pos.x, 0.025F, pos.z}) * wope::mat4_scale({sx, 1.0F, sz});
-        rasterizer_.draw_mesh(assets_.shadow_quad, wope::DrawParams3D{
-                                                       .model = m,
-                                                       .tint = kColBlack,
-                                                       .depth_bias = -0.0004F,
-                                                       .unlit = true,
-                                                       .dither_stipple = true,
-                                                       .dither_level = 8U,
-                                                       .write_depth = false,
-                                                   });
-    };
 
     // 2. Eagle HQ 3D Monument.
     if (state.eagle_entity != entt::null && registry.valid(state.eagle_entity) &&
@@ -336,7 +265,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         const auto& eagle = registry.get<EagleComponent>(state.eagle_entity);
         const auto& etf = registry.get<wope::components::TransformComponent>(state.eagle_entity);
         const wope::Vec3 epos = sim_to_world_pos(etf.position.x + 8.0F, etf.position.y + 8.0F);
-        draw_shadow(epos, 2.05F, 2.05F);
+        rasterizer_.draw_contact_shadow(epos, 2.05F, 2.05F, kColBlack);
         const wope::Mat4 em = wope::mat4_translation(epos);
         rasterizer_.draw_mesh(eagle.destroyed ? assets_.eagle_dead : assets_.eagle_alive,
                               wope::DrawParams3D{
@@ -358,7 +287,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         const wope::Vec3 wpos = sim_to_world_pos(tf.position.x + 8.0F, tf.position.y + 8.0F);
         tank_world_positions_.push_back(wpos);
 
-        draw_shadow(wpos, 1.95F, 1.95F);
+        rasterizer_.draw_contact_shadow(wpos, 1.95F, 1.95F, kColBlack);
 
         const TankMeshParts& mesh = select_tank_mesh(assets_, tank);
         const TankPalette3D pal = tank_palette_for(tank);
@@ -368,11 +297,12 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
             wope::mat4_translation({wpos.x, bob_y, wpos.z}) * wope::mat4_rotation_y(yaw);
 
         // Animated treads.
-        rasterizer_.draw_mesh(mesh.treads, wope::DrawParams3D{
-                                               .model = base_mat,
-                                               .texture = &assets_.tread_tex[tank.anim_frame & 1U],
-                                               .tint = wope::Color{236U, 238U, 244U, 255U},
-                                           });
+        rasterizer_.draw_mesh(mesh.treads,
+                              wope::DrawParams3D{
+                                  .model = base_mat,
+                                  .texture = assets_.tread_tex[tank.anim_frame & 1U].view(),
+                                  .tint = wope::Color{236U, 238U, 244U, 255U},
+                              });
         // Armored hull.
         rasterizer_.draw_mesh(mesh.hull, wope::DrawParams3D{
                                              .model = base_mat,
@@ -389,7 +319,8 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
                                            });
         // Cannon barrel with recoil kickback along local +Z!
         const wope::f32 recoil_t = std::clamp(tank.recoil_timer / 0.14F, 0.0F, 1.0F);
-        const wope::Mat4 barrel_mat = base_mat * wope::mat4_translation({0.0F, 0.0F, recoil_t * 0.24F});
+        const wope::Mat4 barrel_mat =
+            base_mat * wope::mat4_translation({0.0F, 0.0F, recoil_t * 0.24F});
         rasterizer_.draw_mesh(mesh.barrel, wope::DrawParams3D{
                                                .model = barrel_mat,
                                                .tint = pal.highlight,
@@ -413,8 +344,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         if (debug_wireframes_) {
             const wope::Vec3 bmin = sim_to_world_pos(tf.position.x + 1.0F, tf.position.y + 1.0F, 0.0F);
             const wope::Vec3 bmax = sim_to_world_pos(tf.position.x + 15.0F, tf.position.y + 15.0F, 1.05F);
-            rasterizer_.draw_aabb_wireframe(bmin, bmax,
-                                            tank.is_player ? kColGreen : kColRed);
+            rasterizer_.draw_aabb_wireframe(bmin, bmax, tank.is_player ? kColGreen : kColRed);
         }
     }
 
@@ -427,7 +357,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         }
         const auto& tf = bullet_view.get<const wope::components::TransformComponent>(entity);
         const wope::Vec3 wpos = sim_to_world_pos(tf.position.x + 2.0F, tf.position.y + 2.0F, 0.72F);
-        draw_shadow(wpos, 0.36F, 0.36F);
+        rasterizer_.draw_contact_shadow({wpos.x, 0.0F, wpos.z}, 0.36F, 0.36F, kColBlack);
         const wope::Mat4 bm =
             wope::mat4_translation(wpos) * wope::mat4_rotation_y(direction_to_yaw(b.dir));
         rasterizer_.draw_mesh(b.steel_piercing ? assets_.bullet_piercing : assets_.bullet_shell,
@@ -466,12 +396,13 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         }
         const auto& tf = pu_view.get<const wope::components::TransformComponent>(entity);
         const wope::Vec3 wpos = sim_to_world_pos(tf.position.x + 8.0F, tf.position.y + 8.0F, 0.0F);
-        draw_shadow(wpos, 1.40F, 1.40F);
+        rasterizer_.draw_contact_shadow(wpos, 1.40F, 1.40F, kColBlack);
 
         rasterizer_.draw_mesh(assets_.powerup_pedestal,
                               wope::DrawParams3D{.model = wope::mat4_translation(wpos)});
 
-        const wope::f32 bob = 0.78F + 0.16F * std::sin(anim_time_ * 5.0F + static_cast<wope::f32>(pu.sim_id));
+        const wope::f32 bob =
+            0.78F + 0.16F * std::sin(anim_time_ * 5.0F + static_cast<wope::f32>(pu.sim_id));
         const wope::Mat4 icon_m = wope::mat4_translation({wpos.x, bob, wpos.z}) *
                                   wope::mat4_rotation_y(anim_time_ * 2.6F);
         const wope::usize kind_idx =
@@ -512,9 +443,9 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
                                                        });
         if (t < 0.75F) {
             const wope::f32 cs = s * 0.82F;
-            const wope::Mat4 core_m = wope::mat4_translation(wpos + wope::Vec3{0.0F, 0.34F * s, 0.0F}) *
-                                      wope::mat4_rotation_y(-t * 6.5F) *
-                                      wope::mat4_scale({cs, cs, cs});
+            const wope::Mat4 core_m =
+                wope::mat4_translation(wpos + wope::Vec3{0.0F, 0.34F * s, 0.0F}) *
+                wope::mat4_rotation_y(-t * 6.5F) * wope::mat4_scale({cs, cs, cs});
             rasterizer_.draw_mesh(assets_.explosion_core, wope::DrawParams3D{
                                                               .model = core_m,
                                                               .tint = kColWhite,
@@ -524,19 +455,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     }
 
     // 8. 3D Presentation Particles (tumbling brick debris, sparks, smoke cubes).
-    for (const auto& p : particles_) {
-        const wope::f32 life_t = std::clamp(p.life / std::max(0.01F, p.max_life), 0.0F, 1.0F);
-        const wope::f32 sc = p.size * (1.0F - 0.55F * life_t);
-        const wope::Mat4 pm = wope::mat4_translation(p.pos) * wope::mat4_rotation_y(p.rot.y) *
-                              wope::mat4_rotation_x(p.rot.x) * wope::mat4_scale({sc, sc, sc});
-        rasterizer_.draw_mesh(assets_.unit_cube, wope::DrawParams3D{
-                                                     .model = pm,
-                                                     .tint = p.color,
-                                                     .unlit = p.unlit,
-                                                     .dither_stipple = (life_t > 0.72F),
-                                                     .dither_level = 8U,
-                                                 });
-    }
+    particles_.render(rasterizer_);
 
     // 9. 3D Forest Trees (trunks + elevated canopies; dither peek-through when a tank is underneath).
     auto forest_view =
@@ -544,7 +463,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     for (auto entity : forest_view) {
         const auto& tf = forest_view.get<const wope::components::TransformComponent>(entity);
         const wope::Vec3 wpos = sim_to_world_pos(tf.position.x + 4.0F, tf.position.y + 4.0F, 0.0F);
-        draw_shadow(wpos, 0.96F, 0.96F);
+        rasterizer_.draw_contact_shadow(wpos, 0.96F, 0.96F, kColBlack);
 
         const wope::Mat4 tm = wope::mat4_translation(wpos);
         rasterizer_.draw_mesh(assets_.tree_trunk, wope::DrawParams3D{.model = tm});
@@ -558,7 +477,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         }
         rasterizer_.draw_mesh(assets_.tree_canopy, wope::DrawParams3D{
                                                        .model = tm,
-                                                       .texture = &assets_.forest_tex,
+                                                       .texture = assets_.forest_tex.view(),
                                                        .dither_stipple = tank_underneath,
                                                        .dither_level = 10U,
                                                    });
@@ -580,8 +499,8 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
                                                        .unlit = true,
                                                        .double_sided = true,
                                                        .dither_stipple = true,
-                                                       .dither_level = 6U,
-                                                       .dither_phase = static_cast<wope::u8>(ring.frame),
+                                                       .dither_level = 7U,
+                                                       .dither_phase = static_cast<wope::u8>(ring.frame * 2U),
                                                        .write_depth = false,
                                                    });
     }

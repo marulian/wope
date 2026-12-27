@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "tu3d_components.hpp"
+#include "wope/renderer/tilemap_mesh3d.hpp"
 
 namespace tank_u_3d {
 
@@ -484,38 +485,21 @@ constexpr wope::Color kTransparent{0U, 0U, 0U, 0U};
     return m;
 }
 
-[[nodiscard]] TileType tile_at_safe(const wope::components::TilemapComponent& map, wope::i32 tx,
-                                    wope::i32 ty) noexcept {
-    if (!map.in_bounds(tx, ty)) {
-        return TileType::Empty;
-    }
-    return static_cast<TileType>(map.tile_at(tx, ty));
-}
-
 }  // namespace
 
 void Assets3D::build() {
-    brick_buf = make_brick_texture();
-    steel_buf = make_steel_texture();
+    brick_tex = wope::Texture3D{make_brick_texture(), true};
+    steel_tex = wope::Texture3D{make_steel_texture(), true};
     for (wope::u32 f = 0U; f < 3U; ++f) {
-        water_bufs[f] = make_water_texture(f);
-        water_tex[f] = wope::Texture3DView::from_pixel_buffer(water_bufs[f], true);
+        water_tex[f] = wope::Texture3D{make_water_texture(f), true};
     }
-    ice_buf = make_ice_texture();
-    ground_buf = make_ground_texture();
-    bank_buf = make_bank_texture();
-    forest_buf = make_forest_texture();
+    ice_tex = wope::Texture3D{make_ice_texture(), true};
+    ground_tex = wope::Texture3D{make_ground_texture(), true};
+    bank_tex = wope::Texture3D{make_bank_texture(), true};
+    forest_tex = wope::Texture3D{make_forest_texture(), false};
     for (wope::u32 f = 0U; f < 2U; ++f) {
-        tread_bufs[f] = make_tread_texture(f);
-        tread_tex[f] = wope::Texture3DView::from_pixel_buffer(tread_bufs[f], true);
+        tread_tex[f] = wope::Texture3D{make_tread_texture(f), true};
     }
-
-    brick_tex = wope::Texture3DView::from_pixel_buffer(brick_buf, true);
-    steel_tex = wope::Texture3DView::from_pixel_buffer(steel_buf, true);
-    ice_tex = wope::Texture3DView::from_pixel_buffer(ice_buf, true);
-    ground_tex = wope::Texture3DView::from_pixel_buffer(ground_buf, true);
-    bank_tex = wope::Texture3DView::from_pixel_buffer(bank_buf, true);
-    forest_tex = wope::Texture3DView::from_pixel_buffer(forest_buf, false);
 
     for (wope::u32 tier = 0U; tier < 4U; ++tier) {
         player_tanks[tier] = build_tank_mesh(TankKind::Player, tier);
@@ -571,16 +555,6 @@ void Assets3D::build() {
     for (wope::u32 i = 0U; i < static_cast<wope::u32>(PowerUpKind::Count); ++i) {
         powerup_icons[i] = build_powerup_icon_mesh(static_cast<PowerUpKind>(i));
     }
-
-    shadow_quad.clear();
-    shadow_quad.append_quad({{-0.5F, 0.0F, 0.5F}, {0.0F, 1.0F, 0.0F}, {0.0F, 1.0F}, kColBlack},
-                            {{0.5F, 0.0F, 0.5F}, {0.0F, 1.0F, 0.0F}, {1.0F, 1.0F}, kColBlack},
-                            {{0.5F, 0.0F, -0.5F}, {0.0F, 1.0F, 0.0F}, {1.0F, 0.0F}, kColBlack},
-                            {{-0.5F, 0.0F, -0.5F}, {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F}, kColBlack});
-
-    unit_cube.clear();
-    unit_cube.append_box({0.0F, 0.0F, 0.0F}, {0.5F, 0.5F, 0.5F},
-                         wope::Color{255U, 255U, 255U, 255U});
 }
 
 TankPalette3D tank_palette_for(const TankComponent& tank) noexcept {
@@ -629,91 +603,46 @@ TerrainMeshSet build_terrain_meshes(const wope::components::TilemapComponent& ma
     const wope::Color floor_a{242U, 244U, 248U, 255U};
     const wope::Color floor_b{226U, 230U, 236U, 255U};
 
+    const auto is_water = [](wope::u16 t) noexcept {
+        return static_cast<TileType>(t) == TileType::Water;
+    };
+    const auto is_solid_wall = [](wope::u16 t) noexcept {
+        const TileType tt = static_cast<TileType>(t);
+        return tt == TileType::Brick || tt == TileType::Steel;
+    };
+    const auto is_steel = [](wope::u16 t) noexcept {
+        return static_cast<TileType>(t) == TileType::Steel;
+    };
+
     // 1. Arena floor tiles (skipping recessed Water tiles so canals drop cleanly below y=0).
     for (wope::i32 ty = 0; ty < static_cast<wope::i32>(kGridSize); ++ty) {
         for (wope::i32 tx = 0; tx < static_cast<wope::i32>(kGridSize); ++tx) {
-            const TileType tt = tile_at_safe(map, tx, ty);
-            const wope::f32 x0 = static_cast<wope::f32>(tx);
-            const wope::f32 z0 = static_cast<wope::f32>(ty);
-            const wope::f32 cx = x0 + 0.5F;
-            const wope::f32 cz = z0 + 0.5F;
+            const TileType tt = static_cast<TileType>(wope::tilemap3d::tile_at_safe(map, tx, ty));
+            const wope::f32 cx = static_cast<wope::f32>(tx) + 0.5F;
+            const wope::f32 cz = static_cast<wope::f32>(ty) + 0.5F;
 
             if (tt == TileType::Water) {
-                // Recessed water plane at y = -0.34.
-                const wope::Vec3 up{0.0F, 1.0F, 0.0F};
-                out.water_surface.append_quad(
-                    {{x0, -0.34F, z0 + 1.0F}, up, {0.0F, 1.0F}, white},
-                    {{x0 + 1.0F, -0.34F, z0 + 1.0F}, up, {1.0F, 1.0F}, white},
-                    {{x0 + 1.0F, -0.34F, z0}, up, {1.0F, 0.0F}, white},
-                    {{x0, -0.34F, z0}, up, {0.0F, 0.0F}, white});
-
-                // Recessed vertical stone canal banks along edges touching non-water cells.
-                const wope::f32 bank_y0 = -0.38F;
-                const wope::f32 bank_y1 = 0.0F;
-                if (tile_at_safe(map, tx, ty - 1) != TileType::Water) {
-                    const wope::Vec3 n{0.0F, 0.0F, 1.0F};
-                    out.water_banks.append_quad(
-                        {{x0, bank_y0, z0}, n, {0.0F, 1.0F}, white},
-                        {{x0 + 1.0F, bank_y0, z0}, n, {1.0F, 1.0F}, white},
-                        {{x0 + 1.0F, bank_y1, z0}, n, {1.0F, 0.0F}, white},
-                        {{x0, bank_y1, z0}, n, {0.0F, 0.0F}, white});
-                }
-                if (tile_at_safe(map, tx, ty + 1) != TileType::Water) {
-                    const wope::Vec3 n{0.0F, 0.0F, -1.0F};
-                    out.water_banks.append_quad(
-                        {{x0 + 1.0F, bank_y0, z0 + 1.0F}, n, {0.0F, 1.0F}, white},
-                        {{x0, bank_y0, z0 + 1.0F}, n, {1.0F, 1.0F}, white},
-                        {{x0, bank_y1, z0 + 1.0F}, n, {1.0F, 0.0F}, white},
-                        {{x0 + 1.0F, bank_y1, z0 + 1.0F}, n, {0.0F, 0.0F}, white});
-                }
-                if (tile_at_safe(map, tx - 1, ty) != TileType::Water) {
-                    const wope::Vec3 n{1.0F, 0.0F, 0.0F};
-                    out.water_banks.append_quad(
-                        {{x0, bank_y0, z0 + 1.0F}, n, {0.0F, 1.0F}, white},
-                        {{x0, bank_y0, z0}, n, {1.0F, 1.0F}, white},
-                        {{x0, bank_y1, z0}, n, {1.0F, 0.0F}, white},
-                        {{x0, bank_y1, z0 + 1.0F}, n, {0.0F, 0.0F}, white});
-                }
-                if (tile_at_safe(map, tx + 1, ty) != TileType::Water) {
-                    const wope::Vec3 n{-1.0F, 0.0F, 0.0F};
-                    out.water_banks.append_quad(
-                        {{x0 + 1.0F, bank_y0, z0}, n, {0.0F, 1.0F}, white},
-                        {{x0 + 1.0F, bank_y0, z0 + 1.0F}, n, {1.0F, 1.0F}, white},
-                        {{x0 + 1.0F, bank_y1, z0 + 1.0F}, n, {1.0F, 0.0F}, white},
-                        {{x0 + 1.0F, bank_y1, z0}, n, {0.0F, 0.0F}, white});
-                }
+                wope::tilemap3d::append_recessed_tile_surface(out.water_surface, tx, ty, -0.34F,
+                                                              white);
+                wope::tilemap3d::append_recessed_tile_banks(out.water_banks, map, tx, ty, -0.38F,
+                                                            0.0F, is_water, white);
                 continue;
             }
 
             // Subtle 2x2 macro-tile checkerboard variation on the battlefield floor.
             const wope::Color tile_col = (((tx / 2) + (ty / 2)) % 2 == 0) ? floor_a : floor_b;
-            const wope::Vec3 up{0.0F, 1.0F, 0.0F};
-            out.floor.append_quad({{x0, 0.0F, z0 + 1.0F}, up, {0.0F, 1.0F}, tile_col},
-                                  {{x0 + 1.0F, 0.0F, z0 + 1.0F}, up, {1.0F, 1.0F}, tile_col},
-                                  {{x0 + 1.0F, 0.0F, z0}, up, {1.0F, 0.0F}, tile_col},
-                                  {{x0, 0.0F, z0}, up, {0.0F, 0.0F}, tile_col});
+            out.floor.append_plane_xz({cx, 0.0F, cz}, {0.5F, 0.5F}, tile_col);
 
             if (tt == TileType::Ice) {
                 out.ice.append_box({cx, 0.03F, cz}, {0.5F, 0.03F, 0.5F}, white,
                                    wope::box_face::kTopAndSides);
             } else if (tt == TileType::Brick) {
-                wope::u8 mask = wope::box_face::kPosY;
-                const auto solid_wall = [&](wope::i32 nx, wope::i32 ny) -> bool {
-                    const TileType nt = tile_at_safe(map, nx, ny);
-                    return nt == TileType::Brick || nt == TileType::Steel;
-                };
-                if (!solid_wall(tx, ty + 1)) mask |= wope::box_face::kPosZ;
-                if (!solid_wall(tx, ty - 1)) mask |= wope::box_face::kNegZ;
-                if (!solid_wall(tx + 1, ty)) mask |= wope::box_face::kPosX;
-                if (!solid_wall(tx - 1, ty)) mask |= wope::box_face::kNegX;
-
+                const wope::u8 mask =
+                    wope::tilemap3d::compute_wall_face_mask(map, tx, ty, is_solid_wall);
                 out.bricks.append_box({cx, 0.52F, cz}, {0.5F, 0.52F, 0.5F}, white, mask);
             } else if (tt == TileType::Steel) {
-                wope::u8 mask = wope::box_face::kPosY;
-                if (tile_at_safe(map, tx, ty + 1) != TileType::Steel) mask |= wope::box_face::kPosZ;
-                if (tile_at_safe(map, tx, ty - 1) != TileType::Steel) mask |= wope::box_face::kNegZ;
-                if (tile_at_safe(map, tx + 1, ty) != TileType::Steel) mask |= wope::box_face::kPosX;
-                if (tile_at_safe(map, tx - 1, ty) != TileType::Steel) mask |= wope::box_face::kNegX;
+                const wope::u8 mask =
+                    wope::tilemap3d::compute_wall_face_mask(map, tx, ty, is_steel);
 
                 // Steel bastion base + slightly inset beveled armor cap.
                 out.steel.append_box({cx, 0.55F, cz}, {0.5F, 0.55F, 0.5F}, white, mask);
