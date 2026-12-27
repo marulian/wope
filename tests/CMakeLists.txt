@@ -47,6 +47,31 @@ if(WOPE_BUILD_F1_RACER)
     add_test(NAME wope_f1_racer_test COMMAND wope_f1_racer_test)
 endif()
 
+if(WOPE_BUILD_F1_RACER_3D)
+    add_executable(wope_f1_racer_3d_test
+        f1_racer_3d_test.cpp
+    )
+
+    target_link_libraries(wope_f1_racer_3d_test
+        PRIVATE
+            wope_f1_racer_3d_core
+            wope::engine
+            wope_project_options
+    )
+
+    if(WIN32)
+        add_custom_command(TARGET wope_f1_racer_3d_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_f1_racer_3d_test>>,copy_if_different,true>
+                $<TARGET_RUNTIME_DLLS:wope_f1_racer_3d_test>
+                $<TARGET_FILE_DIR:wope_f1_racer_3d_test>
+            COMMAND_EXPAND_LISTS
+            COMMENT "Copying runtime DLLs for wope_f1_racer_3d_test if present"
+        )
+    endif()
+
+    add_test(NAME wope_f1_racer_3d_test COMMAND wope_f1_racer_3d_test)
+endif()
+
 if(WOPE_BUILD_TANK_U)
     add_executable(wope_tank_u_test
         tank_u_test.cpp
