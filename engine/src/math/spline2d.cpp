@@ -95,16 +95,16 @@ ClosedSpline2D ClosedSpline2D::from_catmull_rom(std::span<const Vec2> control_po
                 break;
             }
         }
+        const usize n = result.samples_.size();
         if (result.has_multiple_layers_) {
-            const usize n = result.samples_.size();
-            const u32 ramp = std::max<u32>(1U, ramp_samples);
+            const usize ramp = std::min<usize>(std::max<u32>(1U, ramp_samples), n);
             for (usize i = 0U; i < n; ++i) {
                 if (result.samples_[i].layer == 0U) {
                     result.samples_[i].elevation = 0.0F;
                     continue;
                 }
-                u32 dist_to_transition = ramp;
-                for (u32 step = 1U; step < ramp; ++step) {
+                usize dist_to_transition = ramp;
+                for (usize step = 1U; step < ramp; ++step) {
                     const usize prev = (i + n - step) % n;
                     const usize next = (i + step) % n;
                     if (result.samples_[prev].layer != result.samples_[i].layer ||
@@ -115,6 +115,10 @@ ClosedSpline2D ClosedSpline2D::from_catmull_rom(std::span<const Vec2> control_po
                 }
                 result.samples_[i].elevation = std::clamp(
                     static_cast<f32>(dist_to_transition) / static_cast<f32>(ramp), 0.0F, 1.0F);
+            }
+        } else if (first_layer > 0U) {
+            for (auto& smp : result.samples_) {
+                smp.elevation = 1.0F;
             }
         }
     }
@@ -176,10 +180,16 @@ SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
     if (samples_.empty() || total_length_ <= 0.0F) {
         return SplineSample2D{};
     }
+    if (!std::isfinite(arc_s)) {
+        return samples_.front();
+    }
 
     f32 wrapped = std::fmod(arc_s, total_length_);
     if (wrapped < 0.0F) {
         wrapped += total_length_;
+    }
+    if (wrapped >= total_length_ || wrapped == 0.0F) {
+        wrapped = 0.0F;
     }
 
     const usize n = samples_.size();
@@ -217,7 +227,8 @@ SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
 
 std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
                                                            usize ramp_overlap_samples,
-                                                           f32 crossing_clearance) const {
+                                                           f32 crossing_clearance,
+                                                           usize min_crossing_sample_gap) const {
     const usize n = samples_.size();
     if (n == 0U) {
         return {};
@@ -235,10 +246,14 @@ std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
     }
 
     std::vector<bool> mask = native;
-    if (ramp_overlap_samples == 0U) {
+    const usize max_overlap = std::min(ramp_overlap_samples, n);
+    if (max_overlap == 0U) {
         return mask;
     }
 
+    const usize gap = (min_crossing_sample_gap > 0U)
+                          ? min_crossing_sample_gap
+                          : std::min(n / 4U, std::max<usize>(max_overlap * 2U + 2U, n / 14U));
     const f32 clear_sq = (crossing_clearance > 0.0F) ? (crossing_clearance * crossing_clearance)
                                                      : 0.0F;
     auto is_safe_ramp_ext = [&](usize seg_idx) -> bool {
@@ -252,7 +267,7 @@ std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
             }
             const usize diff = (seg_idx > k) ? (seg_idx - k) : (k - seg_idx);
             const usize wrap_d = std::min(diff, n - diff);
-            if (wrap_d <= 18U) {
+            if (wrap_d <= gap) {
                 continue;
             }
             if (distance_sq(mid, samples_[k].pos) < clear_sq) {
@@ -268,7 +283,7 @@ std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
             continue;
         }
         if (samples_[i].layer == target_layer) {
-            for (usize step = 1U; step <= ramp_overlap_samples; ++step) {
+            for (usize step = 1U; step <= max_overlap; ++step) {
                 const usize ext = (i + step) % n;
                 if (!is_safe_ramp_ext(ext)) {
                     break;
@@ -276,7 +291,7 @@ std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
                 mask[ext] = true;
             }
         } else if (samples_[next].layer == target_layer) {
-            for (usize step = 1U; step <= ramp_overlap_samples; ++step) {
+            for (usize step = 1U; step <= max_overlap; ++step) {
                 const usize ext = (i + n - step) % n;
                 if (!is_safe_ramp_ext(ext)) {
                     break;

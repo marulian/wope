@@ -44,9 +44,11 @@ public:
     /// Builds a per-segment inclusion mask for `target_layer`, extending up to
     /// `ramp_overlap_samples` segments across each layer transition seam while stopping before
     /// approaching non-adjacent native segments within `crossing_clearance`.
+    /// When `min_crossing_sample_gap == 0`, the non-adjacent sample gap scales automatically
+    /// with the spline's sample count and `ramp_overlap_samples`.
     [[nodiscard]] std::vector<bool> build_layer_segment_mask(
         u8 target_layer, usize ramp_overlap_samples = 5U,
-        f32 crossing_clearance = 0.0F) const;
+        f32 crossing_clearance = 0.0F, usize min_crossing_sample_gap = 0U) const;
 
 private:
     void recompute_derivatives() noexcept;
