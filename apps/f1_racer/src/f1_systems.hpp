@@ -109,6 +109,13 @@ public:
     void update(entt::registry& registry, wope::f32 dt) override;
 
 private:
+    void draw_destructibles_for_layer(const RaceStateComponent& state,
+                                      const wope::components::WorldCanvasFrame& frame,
+                                      wope::u8 target_layer);
+    void draw_car_explosions_for_layer(entt::registry& registry,
+                                       const wope::components::WorldCanvasFrame& frame,
+                                       wope::u8 target_layer);
+
     wope::Renderer& renderer_;
     wope::Vec2 viewport_size_{320.0F, 220.0F};
     const TrackData* track_{nullptr};

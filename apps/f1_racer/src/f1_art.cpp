@@ -1387,6 +1387,7 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
                 }
             }
 
+            bool in_overpass_shadow = false;
             if (has_overpass) {
                 // Cast a tapered SE drop shadow from the elevated Layer 1 overpass onto Layer 0.
                 const wope::f32 probe_wx = wx - 5.5F;
@@ -1429,18 +1430,7 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
                                 if (on_other_span && ov.layer == kTrackLayerOverpass &&
                                     ov.elevation >= 0.48F &&
                                     ov_abs <= track.corridor_half_width + 10.5F) {
-                                    const wope::u32 sr = (theme == TrackTheme::Clouds) ? 62U : 54U;
-                                    const wope::u32 sg = (theme == TrackTheme::Clouds) ? 66U : 56U;
-                                    const wope::u32 sb = (theme == TrackTheme::Clouds) ? 78U : 64U;
-                                    col = {
-                                        static_cast<wope::u8>(
-                                            (static_cast<wope::u32>(col.r) * sr) / 100U),
-                                        static_cast<wope::u8>(
-                                            (static_cast<wope::u32>(col.g) * sg) / 100U),
-                                        static_cast<wope::u8>(
-                                            (static_cast<wope::u32>(col.b) * sb) / 100U),
-                                        255U,
-                                    };
+                                    in_overpass_shadow = true;
                                 }
                             }
                         }
@@ -1449,7 +1439,18 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
             }
 
             col = tint_pixel_for_weather(col, weather, sample.surface, pal.is_ice_track, x, y, h,
-                                         !is_limit_line, theme);
+                                         !is_limit_line && !in_overpass_shadow, theme);
+            if (in_overpass_shadow) {
+                const wope::u32 sr = (theme == TrackTheme::Clouds) ? 62U : 54U;
+                const wope::u32 sg = (theme == TrackTheme::Clouds) ? 66U : 56U;
+                const wope::u32 sb = (theme == TrackTheme::Clouds) ? 78U : 64U;
+                col = {
+                    static_cast<wope::u8>((static_cast<wope::u32>(col.r) * sr) / 100U),
+                    static_cast<wope::u8>((static_cast<wope::u32>(col.g) * sg) / 100U),
+                    static_cast<wope::u8>((static_cast<wope::u32>(col.b) * sb) / 100U),
+                    255U,
+                };
+            }
             buf.set_pixel(static_cast<wope::i32>(x), static_cast<wope::i32>(y), col);
         }
     }
