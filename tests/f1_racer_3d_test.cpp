@@ -379,17 +379,67 @@ void test_3d_fx_and_rollback_determinism() {
           wope::net::compute_simulation_hash(fixtures[1]->sim));
 }
 
+void test_pause_freeze_lightning_and_ai_takeover() {
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monaco, f1_racer::WeatherType::Rain, f1_racer::RacePhase::Racing,
+              true, 2U, 0U, 0x55667788ULL);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Rain, true);
+    ren.set_camera_preset(f1_racer_3d::CameraViewPreset3D::DynamicChase, true);
+    ren.set_zoom(f1_racer::kMinCameraZoom);
+
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, fix.cars[0]);
+    const wope::f32 clock_before_pause = ren.visual_clock();
+    CHECK(clock_before_pause > 0.0F);
+
+    // Pause freezes visual clock while still allowing safe 3D rendering with out-of-range lightning values.
+    st.phase = f1_racer::RacePhase::Paused;
+    ren.set_lightning_flash(5.0F);
+    ren.update(0.5F, fix.reg, fix.track, st, fix.cars[0]);
+    CHECK(std::abs(ren.visual_clock() - clock_before_pause) < 1.0e-6F);
+    ren.render(fix.reg, fix.track, st, fix.cars[0]);
+    CHECK(ren.rasterizer().stats().triangles_rasterized > 300U);
+
+    ren.set_lightning_flash(-2.0F);
+    ren.render(fix.reg, fix.track, st, fix.cars[0]);
+    const auto& cbuf = ren.rasterizer().color_buffer();
+    CHECK(cbuf.bytes()[3U] == 255U);
+
+    // Resume and simulate peer 1 disconnect -> AI autopilot takes over and drives forward cleanly.
+    st.phase = f1_racer::RacePhase::Racing;
+    const wope::Vec3 p1_start =
+        fix.reg.get<wope::components::TransformComponent>(fix.cars[1]).position;
+    std::array<wope::PlayerInputFrame, 2> frames{};
+    frames[0].buttons = f1_racer::kInputBtnGas;
+    frames[1].buttons = 0U;  // Disconnected peer sends empty input; AI autopilot drives it.
+    for (wope::u32 tick = 0U; tick < 90U; ++tick) {
+        wope::net::TickContext ctx{};
+        ctx.tick = tick;
+        ctx.disconnected_mask = (1U << 1U);
+        fix.sim.advance_tick_with_context(ctx, frames);
+    }
+    const wope::Vec3 p1_end =
+        fix.reg.get<wope::components::TransformComponent>(fix.cars[1]).position;
+    const wope::f32 moved_dist =
+        wope::distance(wope::Vec2{p1_start.x, p1_start.y}, wope::Vec2{p1_end.x, p1_end.y});
+    CHECK(moved_dist > 25.0F);
+}
+
 }  // namespace
 
 int main() {
     test_asset_library_and_all_12_circuits();
     test_3d_rendering_perspective_and_cameras();
     test_3d_fx_and_rollback_determinism();
+    test_pause_freeze_lightning_and_ai_takeover();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("wope_f1_racer_3d_test PASSED (all 12 3D circuits, perspective, FX & rollback verified)\n");
+    std::printf(
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, perspective, FX, pause, AI takeover & rollback verified)\n");
     return EXIT_SUCCESS;
 }
