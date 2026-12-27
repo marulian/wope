@@ -23,25 +23,37 @@ namespace {
 }  // namespace
 
 ClosedSpline2D ClosedSpline2D::from_catmull_rom(std::span<const Vec2> control_points,
-                                                u32 sample_count) {
+                                                u32 sample_count,
+                                                std::span<const u8> control_layers,
+                                                u32 ramp_samples) {
     ClosedSpline2D result{};
     const usize m = control_points.size();
     if (m < 3U || sample_count < 3U) {
         return result;
     }
 
+    const bool has_layer_input = (control_layers.size() == m);
     constexpr usize kDensePerSeg = 64U;
     std::vector<Vec2> dense{};
     dense.reserve(m * kDensePerSeg);
+    std::vector<f32> dense_layer{};
+    if (has_layer_input) {
+        dense_layer.reserve(m * kDensePerSeg);
+    }
 
     for (usize i = 0U; i < m; ++i) {
         const Vec2& p0 = control_points[(i + m - 1U) % m];
         const Vec2& p1 = control_points[i];
         const Vec2& p2 = control_points[(i + 1U) % m];
         const Vec2& p3 = control_points[(i + 2U) % m];
+        const f32 l1 = has_layer_input ? static_cast<f32>(control_layers[i]) : 0.0F;
+        const f32 l2 = has_layer_input ? static_cast<f32>(control_layers[(i + 1U) % m]) : 0.0F;
         for (usize step = 0U; step < kDensePerSeg; ++step) {
             const f32 t = static_cast<f32>(step) / static_cast<f32>(kDensePerSeg);
             dense.push_back(eval_catmull_rom(p0, p1, p2, p3, t));
+            if (has_layer_input) {
+                dense_layer.push_back(l1 + (l2 - l1) * t);
+            }
         }
     }
 
@@ -65,7 +77,46 @@ ClosedSpline2D ClosedSpline2D::from_catmull_rom(std::span<const Vec2> control_po
         const f32 seg_end = cum_len[cursor + 1U];
         const f32 seg_span = std::max(0.0001F, seg_end - seg_start);
         const f32 local_t = std::clamp((target_s - seg_start) / seg_span, 0.0F, 1.0F);
-        result.samples_[i].pos = lerp(dense[cursor], dense[(cursor + 1U) % dense.size()], local_t);
+        const usize next_cursor = (cursor + 1U) % dense.size();
+        result.samples_[i].pos = lerp(dense[cursor], dense[next_cursor], local_t);
+        if (has_layer_input) {
+            const f32 lf =
+                dense_layer[cursor] + (dense_layer[next_cursor] - dense_layer[cursor]) * local_t;
+            const long rounded = std::lround(std::max(0.0F, lf));
+            result.samples_[i].layer = static_cast<u8>(std::clamp<long>(rounded, 0L, 255L));
+        }
+    }
+
+    if (has_layer_input && !result.samples_.empty()) {
+        const u8 first_layer = result.samples_.front().layer;
+        for (const auto& smp : result.samples_) {
+            if (smp.layer != first_layer) {
+                result.has_multiple_layers_ = true;
+                break;
+            }
+        }
+        if (result.has_multiple_layers_) {
+            const usize n = result.samples_.size();
+            const u32 ramp = std::max<u32>(1U, ramp_samples);
+            for (usize i = 0U; i < n; ++i) {
+                if (result.samples_[i].layer == 0U) {
+                    result.samples_[i].elevation = 0.0F;
+                    continue;
+                }
+                u32 dist_to_transition = ramp;
+                for (u32 step = 1U; step < ramp; ++step) {
+                    const usize prev = (i + n - step) % n;
+                    const usize next = (i + step) % n;
+                    if (result.samples_[prev].layer != result.samples_[i].layer ||
+                        result.samples_[next].layer != result.samples_[i].layer) {
+                        dist_to_transition = step;
+                        break;
+                    }
+                }
+                result.samples_[i].elevation = std::clamp(
+                    static_cast<f32>(dist_to_transition) / static_cast<f32>(ramp), 0.0F, 1.0F);
+            }
+        }
     }
 
     result.recompute_derivatives();
@@ -132,12 +183,19 @@ SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
     }
 
     const usize n = samples_.size();
-    usize idx = 0U;
-    while (idx + 1U < n && samples_[idx + 1U].arc_s <= wrapped) {
-        ++idx;
+    usize lo = 0U;
+    usize hi = n - 1U;
+    while (lo < hi) {
+        const usize mid = (lo + hi + 1U) / 2U;
+        if (samples_[mid].arc_s <= wrapped) {
+            lo = mid;
+        } else {
+            hi = mid - 1U;
+        }
     }
-    const usize next_idx = (idx + 1U) % n;
-    const SplineSample2D& a = samples_[idx];
+
+    const usize next_idx = (lo + 1U) % n;
+    const SplineSample2D& a = samples_[lo];
     const SplineSample2D& b = samples_[next_idx];
     const f32 seg_end = (next_idx == 0U) ? total_length_ : b.arc_s;
     const f32 span = std::max(0.0001F, seg_end - a.arc_s);
@@ -152,7 +210,82 @@ SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
     out.normal = Vec2{-out.tangent.y, out.tangent.x};
     out.arc_s = wrapped;
     out.curvature = a.curvature + (b.curvature - a.curvature) * t;
+    out.layer = (t < 0.5F) ? a.layer : b.layer;
+    out.elevation = a.elevation + (b.elevation - a.elevation) * t;
     return out;
+}
+
+std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
+                                                           usize ramp_overlap_samples,
+                                                           f32 crossing_clearance) const {
+    const usize n = samples_.size();
+    if (n == 0U) {
+        return {};
+    }
+    if (!has_multiple_layers_) {
+        return std::vector<bool>(n, samples_.front().layer == target_layer);
+    }
+
+    std::vector<bool> native(n, false);
+    for (usize i = 0U; i < n; ++i) {
+        const usize next = (i + 1U) % n;
+        if (samples_[i].layer == target_layer || samples_[next].layer == target_layer) {
+            native[i] = true;
+        }
+    }
+
+    std::vector<bool> mask = native;
+    if (ramp_overlap_samples == 0U) {
+        return mask;
+    }
+
+    const f32 clear_sq = (crossing_clearance > 0.0F) ? (crossing_clearance * crossing_clearance)
+                                                     : 0.0F;
+    auto is_safe_ramp_ext = [&](usize seg_idx) -> bool {
+        if (clear_sq <= 0.0F) {
+            return true;
+        }
+        const Vec2 mid = lerp(samples_[seg_idx].pos, samples_[(seg_idx + 1U) % n].pos, 0.5F);
+        for (usize k = 0U; k < n; ++k) {
+            if (!native[k]) {
+                continue;
+            }
+            const usize diff = (seg_idx > k) ? (seg_idx - k) : (k - seg_idx);
+            const usize wrap_d = std::min(diff, n - diff);
+            if (wrap_d <= 18U) {
+                continue;
+            }
+            if (distance_sq(mid, samples_[k].pos) < clear_sq) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    for (usize i = 0U; i < n; ++i) {
+        const usize next = (i + 1U) % n;
+        if (samples_[i].layer == samples_[next].layer) {
+            continue;
+        }
+        if (samples_[i].layer == target_layer) {
+            for (usize step = 1U; step <= ramp_overlap_samples; ++step) {
+                const usize ext = (i + step) % n;
+                if (!is_safe_ramp_ext(ext)) {
+                    break;
+                }
+                mask[ext] = true;
+            }
+        } else if (samples_[next].layer == target_layer) {
+            for (usize step = 1U; step <= ramp_overlap_samples; ++step) {
+                const usize ext = (i + n - step) % n;
+                if (!is_safe_ramp_ext(ext)) {
+                    break;
+                }
+                mask[ext] = true;
+            }
+        }
+    }
+    return mask;
 }
 
 }  // namespace wope

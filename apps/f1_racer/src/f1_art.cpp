@@ -805,15 +805,6 @@ struct RefinedTrackSample {
     bool is_bridge{false};
 };
 
-[[nodiscard]] inline wope::f32 wrapped_arc_distance(wope::f32 a, wope::f32 b,
-                                                    wope::f32 total_len) noexcept {
-    if (total_len <= 0.0F) {
-        return std::abs(a - b);
-    }
-    const wope::f32 d = std::abs(a - b);
-    return std::min(d, std::max(0.0F, total_len - d));
-}
-
 [[nodiscard]] inline RefinedTrackSample refine_track_surface(const TrackData& track,
                                                              const TrackCell& coarse_cell,
                                                              wope::Vec2 world_pos) noexcept {
@@ -1425,8 +1416,8 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
                                 const wope::f32 ov_abs = std::abs(ov.signed_off);
                                 const bool on_other_span =
                                     (abs_off > track.corridor_half_width + 7.5F) ||
-                                    (wrapped_arc_distance(sample.arc_s, ov.arc_s,
-                                                          track.total_length) > 65.0F);
+                                    (wope::wrapped_distance(sample.arc_s, ov.arc_s,
+                                                            track.total_length) > 65.0F);
                                 if (on_other_span && ov.layer == kTrackLayerOverpass &&
                                     ov.elevation >= 0.48F &&
                                     ov_abs <= track.corridor_half_width + 10.5F) {

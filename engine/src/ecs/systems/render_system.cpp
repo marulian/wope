@@ -52,6 +52,10 @@ void RenderSystem::add_overlay_after_layer(i32 max_background_layer,
                      });
 }
 
+void RenderSystem::clear_overlays() noexcept {
+    overlays_.clear();
+}
+
 void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
     const auto cam = components::resolve_primary_camera(registry);
     const f32 ppu = pixels_per_unit_;
