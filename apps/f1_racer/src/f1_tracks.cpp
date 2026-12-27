@@ -12,89 +12,12 @@ namespace f1_racer {
 
 namespace {
 
-[[nodiscard]] wope::Vec2 eval_catmull_rom_local(const wope::Vec2& p0, const wope::Vec2& p1,
-                                                const wope::Vec2& p2, const wope::Vec2& p3,
-                                                wope::f32 t) noexcept {
-    const wope::f32 t2 = t * t;
-    const wope::f32 t3 = t2 * t;
-    const wope::f32 x = 0.5F * ((2.0F * p1.x) + (-p0.x + p2.x) * t +
-                                (2.0F * p0.x - 5.0F * p1.x + 4.0F * p2.x - p3.x) * t2 +
-                                (-p0.x + 3.0F * p1.x - 3.0F * p2.x + p3.x) * t3);
-    const wope::f32 y = 0.5F * ((2.0F * p1.y) + (-p0.y + p2.y) * t +
-                                (2.0F * p0.y - 5.0F * p1.y + 4.0F * p2.y - p3.y) * t2 +
-                                (-p0.y + 3.0F * p1.y - 3.0F * p2.y + p3.y) * t3);
-    return wope::Vec2{x, y};
-}
-
-[[nodiscard]] std::vector<wope::u8> sample_control_layers(
-    const std::vector<wope::Vec2>& ctrl_pts, const std::vector<wope::u8>& ctrl_layers,
-    wope::u32 sample_count) {
-    std::vector<wope::u8> result(sample_count, kTrackLayerGround);
-    const wope::usize m = ctrl_pts.size();
-    if (m < 3U || ctrl_layers.size() != m || sample_count < 3U) {
-        return result;
-    }
-
-    constexpr wope::usize kDensePerSeg = 64U;
-    std::vector<wope::Vec2> dense{};
-    std::vector<wope::f32> dense_layer{};
-    dense.reserve(m * kDensePerSeg);
-    dense_layer.reserve(m * kDensePerSeg);
-
-    for (wope::usize i = 0U; i < m; ++i) {
-        const wope::Vec2& p0 = ctrl_pts[(i + m - 1U) % m];
-        const wope::Vec2& p1 = ctrl_pts[i];
-        const wope::Vec2& p2 = ctrl_pts[(i + 1U) % m];
-        const wope::Vec2& p3 = ctrl_pts[(i + 2U) % m];
-        const wope::f32 l1 = static_cast<wope::f32>(ctrl_layers[i]);
-        const wope::f32 l2 = static_cast<wope::f32>(ctrl_layers[(i + 1U) % m]);
-        for (wope::usize step = 0U; step < kDensePerSeg; ++step) {
-            const wope::f32 t = static_cast<wope::f32>(step) / static_cast<wope::f32>(kDensePerSeg);
-            dense.push_back(eval_catmull_rom_local(p0, p1, p2, p3, t));
-            dense_layer.push_back(l1 + (l2 - l1) * t);
-        }
-    }
-
-    std::vector<wope::f32> cum_len(dense.size() + 1U, 0.0F);
-    for (wope::usize i = 0U; i < dense.size(); ++i) {
-        const wope::Vec2& a = dense[i];
-        const wope::Vec2& b = dense[(i + 1U) % dense.size()];
-        cum_len[i + 1U] = cum_len[i] + wope::distance(a, b);
-    }
-    const wope::f32 total_len = cum_len.back();
-
-    wope::usize cursor = 0U;
-    for (wope::u32 i = 0U; i < sample_count; ++i) {
-        const wope::f32 target_s =
-            (static_cast<wope::f32>(i) / static_cast<wope::f32>(sample_count)) * total_len;
-        while (cursor + 1U < dense.size() && cum_len[cursor + 1U] < target_s) {
-            ++cursor;
-        }
-        const wope::f32 seg_start = cum_len[cursor];
-        const wope::f32 seg_end = cum_len[cursor + 1U];
-        const wope::f32 seg_span = std::max(0.0001F, seg_end - seg_start);
-        const wope::f32 local_t = std::clamp((target_s - seg_start) / seg_span, 0.0F, 1.0F);
-        const wope::f32 lf =
-            dense_layer[cursor] +
-            (dense_layer[(cursor + 1U) % dense.size()] - dense_layer[cursor]) * local_t;
-        result[i] = (lf >= 0.5F) ? kTrackLayerOverpass : kTrackLayerGround;
-    }
-    return result;
-}
-
-void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline,
-                         const std::vector<wope::u8>& sample_layers) {
+void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
     const auto& src = spline.samples();
     track.samples.clear();
     track.samples.reserve(src.size());
-    track.has_overpass = false;
-    for (wope::usize i = 0U; i < src.size(); ++i) {
-        const auto& s = src[i];
-        const wope::u8 layer =
-            (i < sample_layers.size()) ? sample_layers[i] : kTrackLayerGround;
-        if (layer == kTrackLayerOverpass) {
-            track.has_overpass = true;
-        }
+    track.has_overpass = spline.has_multiple_layers();
+    for (const auto& s : src) {
         track.samples.push_back(SplineSample{
             .pos = s.pos,
             .tangent = s.tangent,
@@ -103,43 +26,18 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline,
             .curvature = s.curvature,
             .half_width = track.road_half_width,
             .is_bridge = false,
-            .layer = layer,
-            .elevation = 0.0F,
+            .layer = s.layer,
+            .elevation = s.elevation,
         });
     }
     track.total_length = spline.total_length();
-
-    // Compute smooth ramp elevation profile [0..1] along overpass spans.
-    if (track.has_overpass && !track.samples.empty()) {
-        constexpr wope::u32 kRampSamples = 4U;
-        const wope::usize n = track.samples.size();
-        for (wope::usize i = 0U; i < n; ++i) {
-            if (track.samples[i].layer != kTrackLayerOverpass) {
-                track.samples[i].elevation = 0.0F;
-                continue;
-            }
-            wope::u32 dist_to_ground = kRampSamples;
-            for (wope::u32 step = 1U; step < kRampSamples; ++step) {
-                const wope::usize prev = (i + n - step) % n;
-                const wope::usize next = (i + step) % n;
-                if (track.samples[prev].layer != kTrackLayerOverpass ||
-                    track.samples[next].layer != kTrackLayerOverpass) {
-                    dist_to_ground = step;
-                    break;
-                }
-            }
-            track.samples[i].elevation = std::clamp(
-                static_cast<wope::f32>(dist_to_ground) / static_cast<wope::f32>(kRampSamples),
-                0.0F, 1.0F);
-        }
-    }
 }
 
-void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_pts,
-                          const std::vector<wope::u8>& ctrl_layers = {}) {
-    wope::ClosedSpline2D spline = wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples);
-    std::vector<wope::u8> sample_layers =
-        sample_control_layers(ctrl_pts, ctrl_layers, kSplineSamples);
+[[nodiscard]] wope::ClosedSpline2D build_spline_samples(
+    TrackData& track, const std::vector<wope::Vec2>& ctrl_pts,
+    const std::vector<wope::u8>& ctrl_layers = {}) {
+    wope::ClosedSpline2D spline =
+        wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples, ctrl_layers, 4U);
     const auto& initial = spline.samples();
     const wope::usize n = initial.size();
     const wope::f32 total_len = spline.total_length();
@@ -157,7 +55,7 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
             const wope::f32 ac = std::abs(s.curvature);
             max_curv = std::max(max_curv, ac);
             curv_sum += ac;
-            if (k < sample_layers.size() && sample_layers[k] != kTrackLayerGround) {
+            if (s.layer != kTrackLayerGround) {
                 valid_out = false;
                 return std::numeric_limits<wope::f32>::max();
             }
@@ -169,7 +67,7 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
         }
         // Also ensure the start/finish line does not sit underneath an overpass.
         for (wope::usize j = 0U; j < n; ++j) {
-            if (j < sample_layers.size() && sample_layers[j] == kTrackLayerOverpass) {
+            if (initial[j].layer == kTrackLayerOverpass) {
                 for (wope::usize step = 0U; step <= grid_lookback; step += 2U) {
                     const wope::usize k = (idx + n - step) % n;
                     if (wope::distance(initial[k].pos, initial[j].pos) <
@@ -231,18 +129,16 @@ void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_
 
     if (best_idx > 0U) {
         spline.rotate_start_index(best_idx);
-        std::rotate(sample_layers.begin(),
-                    sample_layers.begin() + static_cast<std::ptrdiff_t>(best_idx % n),
-                    sample_layers.end());
     }
 
-    copy_spline_samples(track, spline, sample_layers);
+    copy_spline_samples(track, spline);
 
     if (track.palette.theme == TrackTheme::Islands && !track.land_zones.empty()) {
         for (auto& smp : track.samples) {
             smp.is_bridge = (track.land_signed_distance(smp.pos) > -2.0F);
         }
     }
+    return spline;
 }
 
 void build_grid_slots(TrackData& track) noexcept {
@@ -373,7 +269,7 @@ void bake_single_layer_grid(const TrackData& track, const std::vector<bool>& inc
         wope::SignedDistanceField2D::build_from_mask(kGridWidth, kGridHeight, cell_f, inside_mask);
 }
 
-void bake_track_grid(TrackData& track) {
+void bake_track_grid(TrackData& track, const wope::ClosedSpline2D& spline) {
     const wope::usize n = track.samples.size();
     if (!track.has_overpass) {
         std::vector<bool> include_all(n, true);
@@ -383,70 +279,12 @@ void bake_track_grid(TrackData& track) {
         return;
     }
 
-    // Build per-layer segment masks with smooth ramp overlap buffers across layer transitions
-    // so barriers stay C1-continuous across ramps while never overlapping the opposite layer at crossings.
     constexpr wope::usize kRampOverlapSamples = 5U;
-    const wope::f32 crossing_clear_sq =
-        (track.corridor_half_width * 2.0F + 12.0F) * (track.corridor_half_width * 2.0F + 12.0F);
-
-    auto build_layer_mask = [&](wope::u8 target_layer) -> std::vector<bool> {
-        std::vector<bool> native(n, false);
-        for (wope::usize i = 0U; i < n; ++i) {
-            const wope::usize next = (i + 1U) % n;
-            if (track.samples[i].layer == target_layer ||
-                track.samples[next].layer == target_layer) {
-                native[i] = true;
-            }
-        }
-        std::vector<bool> mask = native;
-        auto is_safe_ramp_ext = [&](wope::usize seg_idx) -> bool {
-            const wope::Vec2 mid =
-                wope::lerp(track.samples[seg_idx].pos, track.samples[(seg_idx + 1U) % n].pos, 0.5F);
-            for (wope::usize k = 0U; k < n; ++k) {
-                if (!native[k]) {
-                    continue;
-                }
-                const wope::usize diff = (seg_idx > k) ? (seg_idx - k) : (k - seg_idx);
-                const wope::usize wrap_d = std::min(diff, n - diff);
-                if (wrap_d <= 18U) {
-                    continue;
-                }
-                if (wope::distance_sq(mid, track.samples[k].pos) < crossing_clear_sq) {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-        for (wope::usize i = 0U; i < n; ++i) {
-            const wope::usize next = (i + 1U) % n;
-            if (track.samples[i].layer == track.samples[next].layer) {
-                continue;
-            }
-            // Extend into the opposite layer up to kRampOverlapSamples segments away from the seam.
-            if (track.samples[i].layer == target_layer) {
-                for (wope::usize step = 1U; step <= kRampOverlapSamples; ++step) {
-                    const wope::usize ext = (i + step) % n;
-                    if (!is_safe_ramp_ext(ext)) {
-                        break;
-                    }
-                    mask[ext] = true;
-                }
-            } else {
-                for (wope::usize step = 1U; step <= kRampOverlapSamples; ++step) {
-                    const wope::usize ext = (i + n - step) % n;
-                    if (!is_safe_ramp_ext(ext)) {
-                        break;
-                    }
-                    mask[ext] = true;
-                }
-            }
-        }
-        return mask;
-    };
-
-    const std::vector<bool> ground_mask = build_layer_mask(kTrackLayerGround);
-    const std::vector<bool> overpass_mask = build_layer_mask(kTrackLayerOverpass);
+    const wope::f32 crossing_clear = track.corridor_half_width * 2.0F + 12.0F;
+    const std::vector<bool> ground_mask =
+        spline.build_layer_segment_mask(kTrackLayerGround, kRampOverlapSamples, crossing_clear);
+    const std::vector<bool> overpass_mask =
+        spline.build_layer_segment_mask(kTrackLayerOverpass, kRampOverlapSamples, crossing_clear);
     bake_single_layer_grid(track, ground_mask, track.grid, track.barrier_sdf);
     bake_single_layer_grid(track, overpass_mask, track.overpass_grid, track.overpass_barrier_sdf);
 }
@@ -1675,9 +1513,10 @@ TrackData build_track(CircuitId id) {
             return build_track(CircuitId::Monza);
     }
 
-    build_spline_samples(track, control_points, control_layers);
+    const wope::ClosedSpline2D spline =
+        build_spline_samples(track, control_points, control_layers);
     build_grid_slots(track);
-    bake_track_grid(track);
+    bake_track_grid(track, spline);
     build_track_props(track);
     build_destructible_props(track);
     build_goal_spectators(track);

@@ -43,9 +43,7 @@ struct SurfaceParams {
     if (total_length <= 0.0F) {
         return false;
     }
-    const wope::f32 d = std::abs(s_a - s_b);
-    const wope::f32 wrapped = std::min(d, std::max(0.0F, total_length - d));
-    return wrapped <= max_seam_s_dist;
+    return wope::wrapped_distance(s_a, s_b, total_length) <= max_seam_s_dist;
 }
 
 [[nodiscard]] constexpr SurfaceParams get_surface_params(SurfaceType surface) noexcept {
@@ -93,14 +91,14 @@ struct SurfaceParams {
 
 void add_skid(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
               wope::u8 size, wope::u8 layer = kTrackLayerGround) {
-    auto& buf = (layer == kTrackLayerOverpass) ? state.overpass_skids : state.skids;
-    buf.emit(wope::fx::Particle{.pos = pos, .color = color, .life = life, .size = size});
+    state.skids.emit(layer,
+                     wope::fx::Particle{.pos = pos, .color = color, .life = life, .size = size});
 }
 
 void add_fx(RaceStateComponent& state, wope::Vec2 pos, wope::Color color, wope::f32 life,
             wope::u8 size, wope::Vec2 vel = {0.0F, 0.0F}, wope::u8 layer = kTrackLayerGround) {
-    auto& buf = (layer == kTrackLayerOverpass) ? state.overpass_fx_particles : state.fx_particles;
-    buf.emit(
+    state.fx_particles.emit(
+        layer,
         wope::fx::Particle{.pos = pos, .vel = vel, .color = color, .life = life, .size = size});
 }
 
@@ -623,13 +621,7 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     auto wrap_ds = [&](wope::f32 ds) noexcept -> wope::f32 {
-        if (ds < -track_->total_length * 0.5F) {
-            return ds + track_->total_length;
-        }
-        if (ds > track_->total_length * 0.5F) {
-            return ds - track_->total_length;
-        }
-        return ds;
+        return wope::wrapped_delta(0.0F, ds, track_->total_length);
     };
 
     const WeatherType weather = resolve_race_weather(registry);
@@ -1506,7 +1498,6 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
 
     // Permanent tire marks remain on the road for the entire race; only transient FX decay.
     state.fx_particles.update(dt, 2.2F);
-    state.overpass_fx_particles.update(dt, 2.2F);
 
     auto view = registry.view<wope::components::TransformComponent,
                               wope::components::SpriteComponent, CarIdentityComponent,
@@ -2179,7 +2170,7 @@ void TrackOverlayRenderSystem::render_ground(entt::registry& registry,
     // Permanent tire marks culled strictly to the visible world canvas.
     constexpr wope::Vec2 kCanvasSize{static_cast<wope::f32>(kWorldCanvasWidth),
                                      static_cast<wope::f32>(kWorldCanvasHeight)};
-    state.skids.render(renderer_, frame.world_origin, kCanvasSize, kS);
+    state.skids.render_layer(kTrackLayerGround, renderer_, frame.world_origin, kCanvasSize, kS);
 
     // Destructible trackside props (Layer 0) beneath Layer 0 cars.
     draw_destructibles_for_layer(state, frame, kTrackLayerGround);
@@ -2618,7 +2609,8 @@ void TrackOverlayRenderSystem::render_underpass_fx(
                                      static_cast<wope::f32>(kWorldCanvasHeight)};
     const auto& state = registry.get<RaceStateComponent>(state_entity_);
     // Layer 0 transient dust, sparks, rain spray, smoke, and explosions (occluded under overpass decks).
-    state.fx_particles.render(renderer_, frame.world_origin, kCanvasSize, kS);
+    state.fx_particles.render_layer(kTrackLayerGround, renderer_, frame.world_origin, kCanvasSize,
+                                    kS);
     draw_car_explosions_for_layer(registry, frame, kTrackLayerGround);
 }
 
@@ -2707,7 +2699,7 @@ void TrackOverlayRenderSystem::render_overpass_deck(
     }
 
     // Permanent tire marks deposited on top of the overpass bridge deck.
-    state.overpass_skids.render(renderer_, frame.world_origin, kCanvasSize, kS);
+    state.skids.render_layer(kTrackLayerOverpass, renderer_, frame.world_origin, kCanvasSize, kS);
 
     // Layer 1 overpass destructible props.
     draw_destructibles_for_layer(state, frame, kTrackLayerOverpass);
@@ -2754,7 +2746,8 @@ void TrackOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused]]
     };
 
     // Layer 1 overpass transient dust, sparks, smoke, and explosion debris (viewport-culled).
-    state.overpass_fx_particles.render(renderer_, frame.world_origin, kCanvasSize, kS);
+    state.fx_particles.render_layer(kTrackLayerOverpass, renderer_, frame.world_origin, kCanvasSize,
+                                    kS);
 
     // Overhead start/finish gantry arch so cars visibly pass beneath it.
     if (!track_->samples.empty()) {

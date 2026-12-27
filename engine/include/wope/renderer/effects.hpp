@@ -5,6 +5,7 @@
  * @brief Reusable cutout-safe pixel particle/decal ring buffer and procedural explosion FX.
  */
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,8 @@ struct Particle {
 /// Insertion is O(1) even when full, overwriting the oldest entry while preserving draw order.
 class ParticleBuffer {
 public:
-    explicit ParticleBuffer(usize max_count = 0U);
+    ParticleBuffer() = default;
+    explicit ParticleBuffer(usize max_count);
 
     void set_capacity(usize max_count);
     void clear() noexcept;
@@ -62,6 +64,80 @@ private:
     usize head_{0U};
     usize count_{0U};
     std::vector<Particle> items_{};
+};
+
+/// Fixed-layer array of independent ring-evicting `ParticleBuffer`s for multi-elevation games
+/// (e.g., ground vs. overpass bridge layers) so bursts on one layer never evict another layer.
+template <usize LayerCount>
+class LayeredParticleBuffer {
+    static_assert(LayerCount > 0U, "LayeredParticleBuffer requires at least one layer");
+
+public:
+    explicit LayeredParticleBuffer(usize capacity_per_layer = 0U) {
+        for (auto& buf : layers_) {
+            buf.set_capacity(capacity_per_layer);
+        }
+    }
+
+    explicit LayeredParticleBuffer(const std::array<usize, LayerCount>& capacities) {
+        for (usize i = 0U; i < LayerCount; ++i) {
+            layers_[i].set_capacity(capacities[i]);
+        }
+    }
+
+    void set_capacity(usize layer_index, usize max_count) {
+        if (layer_index < LayerCount) {
+            layers_[layer_index].set_capacity(max_count);
+        }
+    }
+
+    void clear() noexcept {
+        for (auto& buf : layers_) {
+            buf.clear();
+        }
+    }
+
+    void emit(usize layer_index, const Particle& particle) {
+        if (layer_index < LayerCount) {
+            layers_[layer_index].emit(particle);
+        }
+    }
+
+    void update(f32 dt, f32 drag_rate = 0.0F) {
+        for (auto& buf : layers_) {
+            buf.update(dt, drag_rate);
+        }
+    }
+
+    void render_layer(usize layer_index, Renderer& renderer, const Vec2& world_origin,
+                      const Vec2& canvas_size, f32 pixels_per_unit = 1.0F) const {
+        if (layer_index < LayerCount) {
+            layers_[layer_index].render(renderer, world_origin, canvas_size, pixels_per_unit);
+        }
+    }
+
+    [[nodiscard]] static constexpr usize layer_count() noexcept { return LayerCount; }
+
+    [[nodiscard]] ParticleBuffer& layer(usize layer_index) noexcept {
+        return layers_[layer_index < LayerCount ? layer_index : (LayerCount - 1U)];
+    }
+
+    [[nodiscard]] const ParticleBuffer& layer(usize layer_index) const noexcept {
+        return layers_[layer_index < LayerCount ? layer_index : (LayerCount - 1U)];
+    }
+
+    [[nodiscard]] usize total_size() const noexcept {
+        usize sum = 0U;
+        for (const auto& buf : layers_) {
+            sum += buf.size();
+        }
+        return sum;
+    }
+
+    [[nodiscard]] bool empty() const noexcept { return total_size() == 0U; }
+
+private:
+    std::array<ParticleBuffer, LayerCount> layers_{};
 };
 
 struct FloatingText {

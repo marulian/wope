@@ -3170,5 +3170,208 @@ int main() {
         }
     }
 
+    // 109. Periodic wrap helpers, layered ClosedSpline2D, LayeredParticleBuffer, and RenderSystem overlays.
+    {
+        // Periodic wrapped_delta & wrapped_distance
+        if (std::abs(wope::wrapped_delta(9.5F, 0.5F, 10.0F) - 1.0F) > 1e-4F) {
+            return 109;
+        }
+        if (std::abs(wope::wrapped_delta(0.5F, 9.5F, 10.0F) + 1.0F) > 1e-4F) {
+            return 109;
+        }
+        if (std::abs(wope::wrapped_delta(2.0F, 33.0F, 10.0F) - 1.0F) > 1e-4F) {
+            return 109;
+        }
+        if (std::abs(wope::wrapped_distance(9.5F, 0.5F, 10.0F) - 1.0F) > 1e-4F) {
+            return 109;
+        }
+        if (std::abs(wope::wrapped_distance(0.0F, 5.0F, 10.0F) - 5.0F) > 1e-4F) {
+            return 109;
+        }
+        if (std::abs(wope::wrapped_delta(2.0F, 5.0F, 0.0F) - 3.0F) > 1e-4F ||
+            std::abs(wope::wrapped_distance(5.0F, 2.0F, -4.0F) - 3.0F) > 1e-4F) {
+            return 109;
+        }
+
+        // Single-layer ClosedSpline2D reports has_multiple_layers() == false.
+        const std::array<wope::Vec2, 4U> flat_ctrl = {
+            wope::Vec2{-40.0F, -40.0F},
+            wope::Vec2{40.0F, -40.0F},
+            wope::Vec2{40.0F, 40.0F},
+            wope::Vec2{-40.0F, 40.0F},
+        };
+        const auto flat_spline = wope::ClosedSpline2D::from_catmull_rom(flat_ctrl, 64U);
+        if (flat_spline.has_multiple_layers() || flat_spline.samples().size() != 64U) {
+            return 109;
+        }
+
+        // Layered figure-8 ClosedSpline2D crossing at origin (0, 0).
+        const std::array<wope::Vec2, 8U> fig8_ctrl = {
+            wope::Vec2{0.0F, 0.0F},      // ground pass through center
+            wope::Vec2{50.0F, -50.0F},
+            wope::Vec2{90.0F, 0.0F},
+            wope::Vec2{50.0F, 50.0F},
+            wope::Vec2{0.0F, 0.0F},      // overpass through center
+            wope::Vec2{-50.0F, -50.0F},
+            wope::Vec2{-90.0F, 0.0F},
+            wope::Vec2{-50.0F, 50.0F},
+        };
+        const std::array<wope::u8, 8U> fig8_layers = {0U, 0U, 0U, 0U, 1U, 1U, 0U, 0U};
+        auto layered_spline =
+            wope::ClosedSpline2D::from_catmull_rom(fig8_ctrl, 128U, fig8_layers, 4U);
+        if (!layered_spline.has_multiple_layers() || layered_spline.samples().size() != 128U) {
+            return 109;
+        }
+
+        wope::usize layer0_count = 0U;
+        wope::usize layer1_count = 0U;
+        bool saw_ramp_elev = false;
+        bool saw_full_elev = false;
+        for (const auto& s : layered_spline.samples()) {
+            if (s.layer == 0U) {
+                ++layer0_count;
+                if (s.elevation != 0.0F) {
+                    return 109;
+                }
+            } else if (s.layer == 1U) {
+                ++layer1_count;
+                if (s.elevation > 0.0F && s.elevation < 1.0F) {
+                    saw_ramp_elev = true;
+                }
+                if (std::abs(s.elevation - 1.0F) < 1e-4F) {
+                    saw_full_elev = true;
+                }
+            } else {
+                return 109;
+            }
+        }
+        if (layer0_count == 0U || layer1_count == 0U || !saw_ramp_elev || !saw_full_elev) {
+            return 109;
+        }
+
+        // O(log N) sample_at_distance accuracy & wrap-around consistency.
+        const wope::f32 total_len = layered_spline.total_length();
+        const auto mid_sample = layered_spline.sample_at_distance(total_len * 0.55F);
+        const auto wrapped_pos = layered_spline.sample_at_distance(total_len * 1.55F);
+        const auto wrapped_neg = layered_spline.sample_at_distance(total_len * -0.45F);
+        if (mid_sample.layer != 1U || mid_sample.elevation <= 0.0F ||
+            wope::distance(mid_sample.pos, wrapped_pos.pos) > 1e-3F ||
+            wope::distance(mid_sample.pos, wrapped_neg.pos) > 1e-3F ||
+            std::abs(mid_sample.elevation - wrapped_pos.elevation) > 1e-4F) {
+            return 109;
+        }
+
+        // rotate_start_index preserves layer & elevation metadata.
+        const auto before_rot = layered_spline.samples()[17U];
+        layered_spline.rotate_start_index(17U);
+        const auto& after_rot = layered_spline.samples()[0U];
+        if (after_rot.layer != before_rot.layer ||
+            std::abs(after_rot.elevation - before_rot.elevation) > 1e-5F ||
+            wope::distance(after_rot.pos, before_rot.pos) > 1e-4F) {
+            return 109;
+        }
+
+        // build_layer_segment_mask extends ramp overlap for elevated layer and respects clearance.
+        const auto base_mask = layered_spline.build_layer_segment_mask(1U, 0U, 0.0F);
+        const auto ramp_mask = layered_spline.build_layer_segment_mask(1U, 4U, 0.0F);
+        const auto cleared_mask = layered_spline.build_layer_segment_mask(1U, 8U, 200.0F);
+        wope::usize base_cnt = 0U;
+        wope::usize ramp_cnt = 0U;
+        wope::usize cleared_cnt = 0U;
+        for (wope::usize i = 0U; i < base_mask.size(); ++i) {
+            base_cnt += base_mask[i] != 0U ? 1U : 0U;
+            ramp_cnt += ramp_mask[i] != 0U ? 1U : 0U;
+            cleared_cnt += cleared_mask[i] != 0U ? 1U : 0U;
+        }
+        if (base_mask.size() != layered_spline.samples().size() || ramp_cnt <= base_cnt ||
+            cleared_cnt > ramp_cnt) {
+            return 109;
+        }
+
+        // LayeredParticleBuffer per-layer ring isolation, update, and clear.
+        wope::fx::LayeredParticleBuffer<2U> layered_fx(std::array<wope::usize, 2U>{3U, 2U});
+        if (layered_fx.layer_count() != 2U || !layered_fx.empty() || layered_fx.total_size() != 0U) {
+            return 109;
+        }
+        for (int i = 0; i < 5; ++i) {
+            layered_fx.emit(0U, wope::fx::Particle{
+                                    .pos = {static_cast<wope::f32>(i), 0.0F},
+                                    .life = 0.5F,
+                                });
+        }
+        for (int i = 0; i < 2; ++i) {
+            layered_fx.emit(1U, wope::fx::Particle{
+                                    .pos = {0.0F, static_cast<wope::f32>(i)},
+                                    .life = 1.0F,
+                                });
+        }
+        // Out-of-range layer index must be safely ignored.
+        layered_fx.emit(2U, wope::fx::Particle{.life = 1.0F});
+        if (layered_fx.layer(0U).size() != 3U || layered_fx.layer(1U).size() != 2U ||
+            layered_fx.total_size() != 5U || layered_fx.empty()) {
+            return 109;
+        }
+        // After 0.6s, layer 0 particles expire (life 0.5s), while layer 1 particles survive.
+        layered_fx.update(0.6F);
+        if (layered_fx.layer(0U).size() != 0U || layered_fx.layer(1U).size() != 2U ||
+            layered_fx.total_size() != 2U) {
+            return 109;
+        }
+        layered_fx.clear();
+        if (!layered_fx.empty() || layered_fx.total_size() != 0U) {
+            return 109;
+        }
+
+        // RenderSystem multi-overlay stable ordering & clear_overlays().
+        wope::Renderer dummy_renderer{};
+        wope::systems::RenderSystem render_sys(dummy_renderer, wope::Vec2{320.0F, 180.0F}, 1.0F);
+        entt::registry reg{};
+        const auto add_dummy_sprite = [&](wope::i32 sort_layer) {
+            const auto e = reg.create();
+            reg.emplace<wope::components::TransformComponent>(e);
+            reg.emplace<wope::components::SpriteComponent>(
+                e, wope::components::SpriteComponent{
+                       .texture = wope::TextureHandle{.id = 1U},
+                       .size = {8.0F, 8.0F},
+                       .sort_layer = sort_layer,
+                   });
+        };
+        add_dummy_sprite(-100);
+        add_dummy_sprite(0);
+        add_dummy_sprite(10);
+        add_dummy_sprite(20);
+
+        std::vector<int> fired_order{};
+        render_sys.add_overlay_after_layer(
+            10, [&](entt::registry&, const wope::components::WorldCanvasFrame&) {
+                fired_order.push_back(10);
+            });
+        render_sys.add_overlay_after_layer(
+            -1, [&](entt::registry&, const wope::components::WorldCanvasFrame&) {
+                fired_order.push_back(-1);
+            });
+        render_sys.add_overlay_after_layer(
+            0, [&](entt::registry&, const wope::components::WorldCanvasFrame&) {
+                fired_order.push_back(100);
+            });
+        render_sys.add_overlay_after_layer(
+            0, [&](entt::registry&, const wope::components::WorldCanvasFrame&) {
+                fired_order.push_back(101);
+            });
+
+        render_sys.update(reg, 0.0F);
+        const std::vector<int> expected_order = {-1, 100, 101, 10};
+        if (fired_order != expected_order) {
+            return 109;
+        }
+
+        fired_order.clear();
+        render_sys.clear_overlays();
+        render_sys.update(reg, 0.0F);
+        if (!fired_order.empty()) {
+            return 109;
+        }
+    }
+
     return 0;
 }

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "f1_tracks.hpp"
 #include "f1_types.hpp"
 #include "wope/core/rng.hpp"
 #include "wope/core/types.hpp"
@@ -129,10 +130,9 @@ struct RaceStateComponent {
     bool results_logged{false};
     std::array<wope::u32, kCarCount> standings{{0U, 1U, 2U, 3U, 4U, 5U}};
     std::vector<LapLogEntry> lap_log{};
-    wope::fx::ParticleBuffer skids{kMaxSkids};
-    wope::fx::ParticleBuffer fx_particles{kMaxFxParticles};
-    wope::fx::ParticleBuffer overpass_skids{kMaxSkids / 2U};
-    wope::fx::ParticleBuffer overpass_fx_particles{kMaxFxParticles};
+    wope::fx::LayeredParticleBuffer<kTrackLayerCount> skids{
+        std::array<wope::usize, kTrackLayerCount>{kMaxSkids, kMaxSkids / 2U}};
+    wope::fx::LayeredParticleBuffer<kTrackLayerCount> fx_particles{kMaxFxParticles};
     std::vector<wope::u8> destructibles_broken{};
     std::vector<AmbientBird> birds{};
     wope::DeterministicRng rng{0xF1C4002026ULL};

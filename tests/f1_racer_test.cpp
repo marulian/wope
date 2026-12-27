@@ -1355,10 +1355,11 @@ int test_damage_smoke_and_explosion() {
     // Dramatic explosion burst emits into fx_particles without evicting persistent skid marks.
     auto& st = reg.get<f1_racer::RaceStateComponent>(state_e);
     st.skids.clear();
-    st.skids.emit(wope::fx::Particle{.pos = {10.0F, 10.0F}, .life = 2.0F, .size = 2U});
+    st.skids.emit(f1_racer::kTrackLayerGround,
+                  wope::fx::Particle{.pos = {10.0F, 10.0F}, .life = 2.0F, .size = 2U});
     st.fx_particles.clear();
     visual_sys.update(reg, 1.0F / 60.0F);
-    if (st.fx_particles.size() < 8U || st.skids.size() != 1U) {
+    if (st.fx_particles.total_size() < 8U || st.skids.total_size() != 1U) {
         return 114;
     }
 
@@ -1503,7 +1504,8 @@ int test_world_effects() {
 
     const auto state_e = world.create_entity();
     auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
-    state.skids.emit(wope::fx::Particle{.pos = {20.0F, 20.0F}, .life = 0.01F, .size = 2U});
+    state.skids.emit(f1_racer::kTrackLayerGround,
+                     wope::fx::Particle{.pos = {20.0F, 20.0F}, .life = 0.01F, .size = 2U});
     state.destructibles_broken.assign(track.destructibles.size(), 0U);
 
     world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &track, events);
@@ -1525,7 +1527,7 @@ int test_world_effects() {
     for (int i = 0; i < 60; ++i) {
         visual_sys.update(reg, 1.0F / 12.0F);
     }
-    if (state.skids.size() != 1U || state.birds.size() < 12U) {
+    if (state.skids.total_size() != 1U || state.birds.size() < 12U) {
         return 122;
     }
 
@@ -1561,7 +1563,7 @@ int test_world_effects() {
     world.run_phase(wope::ecs::SystemPhase::Update, 0.25F);
     events.flush();
     if (state.destructibles_broken[0] != 1U || !rec.saw_prop_break ||
-        state.fx_particles.size() < 6U ||
+        state.fx_particles.total_size() < 6U ||
         reg.get<f1_racer::CarPhysicsComponent>(car).health != 100.0F) {
         return 125;
     }
@@ -1797,7 +1799,7 @@ int test_weather_system() {
             vis.update(r, 1.0F / 60.0F);
         }
         const auto& st = r.get<f1_racer::RaceStateComponent>(se);
-        out_fx = st.fx_particles.size();
+        out_fx = st.fx_particles.total_size();
         out_birds = st.birds.size();
     };
     wope::usize sun_fx = 0U, sun_birds = 0U;
@@ -2632,11 +2634,13 @@ int test_overpass_bridge_layers() {
             reg.get<wope::components::SpriteComponent>(co).sort_layer != 20) {
             return 192;
         }
-        if (state.skids.empty() || state.overpass_skids.empty() || state.fx_particles.empty() ||
-            state.overpass_fx_particles.empty()) {
+        const auto& sk_ground = state.skids.layer(f1_racer::kTrackLayerGround);
+        const auto& sk_over = state.skids.layer(f1_racer::kTrackLayerOverpass);
+        const auto& fx_ground = state.fx_particles.layer(f1_racer::kTrackLayerGround);
+        const auto& fx_over = state.fx_particles.layer(f1_racer::kTrackLayerOverpass);
+        if (sk_ground.empty() || sk_over.empty() || fx_ground.empty() || fx_over.empty()) {
             std::fprintf(stderr, "Layer particle routing failed: sk=%zu osk=%zu fx=%zu ofx=%zu\n",
-                         state.skids.size(), state.overpass_skids.size(), state.fx_particles.size(),
-                         state.overpass_fx_particles.size());
+                         sk_ground.size(), sk_over.size(), fx_ground.size(), fx_over.size());
             return 193;
         }
     }

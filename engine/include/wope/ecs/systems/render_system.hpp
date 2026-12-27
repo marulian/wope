@@ -34,6 +34,9 @@ public:
     /// sort_layer <= max_background_layer and before higher layers.
     void add_overlay_after_layer(i32 max_background_layer, LayerOverlayCallback callback);
 
+    /// Removes all registered custom layer overlay passes.
+    void clear_overlays() noexcept;
+
     void update(entt::registry& registry, f32 dt) override;
 
 private:
