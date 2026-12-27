@@ -6,6 +6,7 @@
  *        nearest-neighbor UV texturing, directional hemisphere lighting, and cutout Bayer dithering.
  */
 
+#include <utility>
 #include <vector>
 
 #include "wope/core/types.hpp"
@@ -14,6 +15,8 @@
 #include "wope/renderer/render_types.hpp"
 
 namespace wope {
+
+class Renderer;
 
 struct Vertex3D {
     Vec3 position{0.0F, 0.0F, 0.0F};
@@ -44,6 +47,24 @@ struct Texture3DView {
     }
 };
 
+/// Owning CPU 3D pixel-art surface texture pairing PixelBuffer storage with UV wrap mode.
+/// Safely copyable and movable because Texture3DView is produced on demand via view().
+struct Texture3D {
+    PixelBuffer pixels{};
+    bool repeat{true};
+
+    Texture3D() = default;
+    explicit Texture3D(PixelBuffer buf, bool repeat_uv = true) noexcept
+        : pixels(std::move(buf)), repeat(repeat_uv) {}
+
+    [[nodiscard]] bool valid() const noexcept { return !pixels.empty(); }
+    [[nodiscard]] u32 width() const noexcept { return pixels.width(); }
+    [[nodiscard]] u32 height() const noexcept { return pixels.height(); }
+    [[nodiscard]] Texture3DView view() const noexcept {
+        return Texture3DView::from_pixel_buffer(pixels, repeat);
+    }
+};
+
 /// Face bitmask flags for Mesh3D::append_box.
 namespace box_face {
 inline constexpr u8 kPosY = 1U << 0U;  // Top
@@ -70,6 +91,10 @@ struct Mesh3D {
     void append_quad(const Vertex3D& v0, const Vertex3D& v1, const Vertex3D& v2,
                      const Vertex3D& v3);
     void append_triangle(const Vertex3D& v0, const Vertex3D& v1, const Vertex3D& v2);
+
+    /// Appends an upward-facing (+Y normal) quad on the XZ plane centered at `center`.
+    void append_plane_xz(Vec3 center, Vec2 half_extents, Color color,
+                         Vec2 uv_scale = {1.0F, 1.0F});
 
     /// Appends an axis-aligned box centered at `center` with `half_extents` and crisp per-face normals/UVs.
     void append_box(Vec3 center, Vec3 half_extents, Color color, u8 face_mask = box_face::kAll,
@@ -109,6 +134,59 @@ struct Camera3D {
                                          Vec2& out_screen, f32* out_depth = nullptr) const noexcept;
 };
 
+/// Parameter target for OrbitCameraRig3D (spherical pitch/yaw/distance/FOV + follow weight).
+struct OrbitCameraPreset3D {
+    f32 pitch_deg{60.0F};
+    f32 yaw_deg{0.0F};
+    f32 distance{40.0F};
+    f32 fov_deg{40.0F};
+    f32 follow_weight{0.0F};
+    f32 near_z{2.0F};
+    f32 far_z{140.0F};
+};
+
+/// Smoothly blended 3D top-down / orbit perspective camera controller with target follow & trauma shake.
+class OrbitCameraRig3D {
+public:
+    OrbitCameraRig3D() = default;
+
+    void set_anchor_focus(Vec3 anchor) noexcept { anchor_focus_ = anchor; }
+    void set_target_preset(const OrbitCameraPreset3D& preset) noexcept { target_preset_ = preset; }
+    void set_blend_speed(f32 speed) noexcept { blend_speed_ = speed; }
+    void set_shake_params(f32 amplitude, f32 decay_rate = 1.9F) noexcept {
+        shake_amplitude_ = amplitude;
+        trauma_decay_ = decay_rate;
+    }
+
+    /// Immediately snaps current pitch, yaw, distance, FOV, and focus to target values.
+    void snap_to_target() noexcept;
+
+    void add_trauma(f32 amount) noexcept;
+    void clear_trauma() noexcept { trauma_ = 0.0F; }
+    [[nodiscard]] f32 trauma() const noexcept { return trauma_; }
+
+    /// Advances camera interpolation, target follow, and trauma decay.
+    /// Pass `follow_pos = nullptr` when no dynamic subject should bias focus away from `anchor_focus`.
+    void update(f32 dt, const Vec3* follow_pos = nullptr) noexcept;
+
+    [[nodiscard]] Camera3D build_camera() const noexcept;
+    [[nodiscard]] Vec3 current_focus() const noexcept { return current_focus_; }
+
+private:
+    OrbitCameraPreset3D target_preset_{};
+    f32 pitch_deg_{60.0F};
+    f32 yaw_deg_{0.0F};
+    f32 distance_{40.0F};
+    f32 fov_deg_{40.0F};
+    Vec3 anchor_focus_{0.0F, 0.0F, 0.0F};
+    Vec3 current_focus_{0.0F, 0.0F, 0.0F};
+    f32 blend_speed_{7.5F};
+    f32 trauma_{0.0F};
+    f32 trauma_decay_{1.9F};
+    f32 shake_amplitude_{0.65F};
+    f32 shake_clock_{0.0F};
+};
+
 struct DirectionalLight3D {
     /// Unit direction pointing TOWARD the light source.
     Vec3 direction{0.35F, 0.85F, 0.40F};
@@ -125,7 +203,7 @@ struct DirectionalLight3D {
 
 struct DrawParams3D {
     Mat4 model{mat4_identity()};
-    const Texture3DView* texture{nullptr};
+    Texture3DView texture{};
     Color tint{255U, 255U, 255U, 255U};
     f32 specular_strength{0.0F};
     f32 shininess{16.0F};
@@ -160,6 +238,11 @@ public:
 
     void draw_mesh(const Mesh3D& mesh, const DrawParams3D& params = {});
 
+    /// Draws a grounded cutout Bayer-stippled contact shadow on the XZ plane without writing depth.
+    void draw_contact_shadow(Vec3 world_pos, f32 size_x, f32 size_z,
+                             Color color = Color{8U, 10U, 14U, 255U}, u8 dither_level = 8U,
+                             f32 y_offset = 0.025F);
+
     /// Draws a 3D world-space line segment with Z-buffer occlusion testing (ideal for debug boxes/tracers).
     void draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias = -0.002F);
 
@@ -183,6 +266,7 @@ private:
 
     void rasterize_clipped_triangle(const ClipVertex& v0, const ClipVertex& v1,
                                     const ClipVertex& v2, const DrawParams3D& params) noexcept;
+    void ensure_contact_shadow_mesh();
 
     u32 width_{0U};
     u32 height_{0U};
@@ -194,8 +278,37 @@ private:
     Vec3 light_dir_norm_{0.35F, 0.85F, 0.40F};
     Rasterizer3DStats stats_{};
 
-    // Reusable per-draw vertex cache to avoid per-call heap allocations.
+    // Reusable per-draw vertex cache & cached shadow quad to avoid per-call heap allocations.
     std::vector<ClipVertex> transformed_verts_{};
+    Mesh3D contact_shadow_mesh_{};
+};
+
+/// Owns a streaming Renderer texture for presenting a CPU Rasterizer3D color buffer each frame.
+class Viewport3D : NonCopyable {
+public:
+    Viewport3D() = default;
+    ~Viewport3D() = default;
+
+    bool initialize(Renderer& renderer, u32 width, u32 height,
+                    ScaleMode scale_mode = ScaleMode::PixelArt);
+    bool resize(Renderer& renderer, u32 width, u32 height);
+    void shutdown(Renderer& renderer) noexcept;
+
+    /// Uploads `rasterizer.color_buffer()` and blits it into `dst` on the current render target.
+    bool present(Renderer& renderer, const Rasterizer3D& rasterizer, const RectF& dst);
+    /// Uploads an opaque RGBA `PixelBuffer` and blits it into `dst` on the current render target.
+    bool present(Renderer& renderer, const PixelBuffer& buffer, const RectF& dst);
+
+    [[nodiscard]] bool valid() const noexcept { return texture_.valid(); }
+    [[nodiscard]] u32 width() const noexcept { return width_; }
+    [[nodiscard]] u32 height() const noexcept { return height_; }
+    [[nodiscard]] TextureHandle texture() const noexcept { return texture_; }
+
+private:
+    TextureHandle texture_{};
+    u32 width_{0U};
+    u32 height_{0U};
+    ScaleMode scale_mode_{ScaleMode::PixelArt};
 };
 
 }  // namespace wope

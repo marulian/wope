@@ -2935,5 +2935,175 @@ int main() {
         }
     }
 
+    // 108. Promoted 3D engine utilities (Texture3D, OrbitCameraRig3D, ParticleBuffer3D,
+    //      tilemap3d extrusion, draw_contact_shadow, Viewport3D) & shared multiplayer lobby UI.
+    {
+        // 108a. Texture3D copy safety: copy owns independent PixelBuffer storage and valid view().
+        wope::PixelBuffer tex_pb(4U, 4U, wope::Color{40U, 180U, 220U, 255U});
+        wope::Texture3D tex_a{std::move(tex_pb), true};
+        wope::Texture3D tex_b = tex_a;
+        if (!tex_a.valid() || !tex_b.valid() || tex_a.view().rgba_pixels == tex_b.view().rgba_pixels ||
+            !tex_b.view().valid() || tex_b.width() != 4U || tex_b.height() != 4U) {
+            return 108;
+        }
+
+        // 108b. OrbitCameraRig3D preset blending, follow bias, trauma shake, and NaN guards.
+        wope::OrbitCameraRig3D rig{};
+        rig.set_anchor_focus({10.0F, 0.0F, 10.0F});
+        rig.set_target_preset(wope::OrbitCameraPreset3D{
+            .pitch_deg = 60.0F,
+            .yaw_deg = 0.0F,
+            .distance = 30.0F,
+            .fov_deg = 40.0F,
+            .follow_weight = 0.5F,
+        });
+        rig.snap_to_target();
+        const wope::Camera3D cam_a = rig.build_camera();
+        rig.set_target_preset(wope::OrbitCameraPreset3D{
+            .pitch_deg = 45.0F,
+            .yaw_deg = 15.0F,
+            .distance = 22.0F,
+            .fov_deg = 48.0F,
+            .follow_weight = 0.5F,
+        });
+        const wope::Vec3 follow_pt{16.0F, 0.0F, 14.0F};
+        rig.add_trauma(0.5F);
+        rig.add_trauma(std::numeric_limits<wope::f32>::quiet_NaN());
+        for (int i = 0; i < 30; ++i) {
+            rig.update(1.0F / 60.0F, &follow_pt);
+        }
+        const wope::Camera3D cam_b = rig.build_camera();
+        if (wope::distance(cam_a.eye, cam_b.eye) < 2.0F || rig.current_focus().x <= 10.5F ||
+            rig.trauma() >= 0.5F) {
+            return 108;
+        }
+        rig.clear_trauma();
+        if (rig.trauma() != 0.0F) {
+            return 108;
+        }
+
+        // 108c. ParticleBuffer3D O(1) ring cap, bounce physics, expiration, and Rasterizer3D render.
+        wope::fx::ParticleBuffer3D pbuf(12U, 0x1234ULL);
+        pbuf.emit_burst(wope::fx::ParticleBurstParams3D{
+            .origin = {0.0F, 1.0F, 0.0F},
+            .count = 20U,
+            .speed = 3.0F,
+            .size = 0.35F,
+            .min_life = 0.25F,
+            .max_life = 0.30F,
+            .gravity = 12.0F,
+            .unlit = true,
+        });
+        if (pbuf.size() != 12U) {
+            return 108;
+        }
+        pbuf.update(0.05F);
+        wope::Rasterizer3D rast(64U, 64U);
+        rast.set_camera(wope::Camera3D{
+            .eye = {0.0F, 5.0F, 6.0F},
+            .target = {0.0F, 0.5F, 0.0F},
+            .up = {0.0F, 1.0F, 0.0F},
+            .fov_y_rad = 0.75F,
+            .near_z = 0.5F,
+            .far_z = 40.0F,
+        });
+        rast.clear({12U, 14U, 18U, 255U});
+
+        // Ground plane via append_plane_xz + Bayer cutout contact shadow + 3D particles.
+        wope::Mesh3D floor_mesh{};
+        floor_mesh.append_plane_xz({0.0F, 0.0F, 0.0F}, {4.0F, 4.0F}, {220U, 220U, 220U, 255U});
+        rast.draw_mesh(floor_mesh, wope::DrawParams3D{.unlit = true});
+        const wope::u32 px_before_shadow = rast.stats().pixels_shaded;
+        rast.draw_contact_shadow({0.0F, 0.0F, 0.0F}, 2.0F, 2.0F);
+        rast.draw_contact_shadow({0.0F, 0.0F, 0.0F}, -1.0F, 1.0F);  // degenerate guard
+        const wope::u32 px_after_shadow = rast.stats().pixels_shaded;
+        pbuf.render(rast);
+        if (px_after_shadow <= px_before_shadow || rast.stats().pixels_shaded <= px_after_shadow) {
+            return 108;
+        }
+        for (int i = 0; i < 10; ++i) {
+            pbuf.update(0.05F);
+        }
+        if (!pbuf.empty()) {
+            return 108;
+        }
+
+        // 108d. tilemap3d neighbor-culled wall mask & recessed basin bank generation.
+        wope::components::TilemapComponent tmap{};
+        tmap.width = 3U;
+        tmap.height = 3U;
+        tmap.tile_size = 8U;
+        tmap.tiles = {
+            0U, 1U, 0U,
+            1U, 1U, 1U,
+            0U, 2U, 2U,
+        };
+        const auto is_wall = [](wope::u16 t) noexcept { return t == 1U; };
+        const wope::u8 center_mask = wope::tilemap3d::compute_wall_face_mask(tmap, 1, 1, is_wall);
+        // Center (1,1) has walls on N/W/E and water on S -> only Top + PosZ exposed.
+        if (center_mask != (wope::box_face::kPosY | wope::box_face::kPosZ)) {
+            return 108;
+        }
+        wope::Mesh3D water_surf{};
+        wope::Mesh3D water_banks{};
+        const auto is_water = [](wope::u16 t) noexcept { return t == 2U; };
+        wope::tilemap3d::append_recessed_tile_surface(water_surf, 1, 2, -0.3F);
+        wope::tilemap3d::append_recessed_tile_banks(water_banks, tmap, 1, 2, -0.4F, 0.0F,
+                                                    is_water);
+        // Cell (1,2) borders water only on East (2,2) -> 3 bank quads (N, S, W) = 18 indices.
+        if (water_surf.indices.size() != 6U || water_banks.indices.size() != 18U) {
+            return 108;
+        }
+
+        // 108e. Viewport3D safe guards on uninitialized Renderer.
+        wope::Renderer dummy_renderer{};
+        wope::Viewport3D vp3d{};
+        if (vp3d.initialize(dummy_renderer, 64U, 64U) ||
+            vp3d.present(dummy_renderer, rast, {0.0F, 0.0F, 64.0F, 64.0F}) || vp3d.valid()) {
+            return 108;
+        }
+        vp3d.shutdown(dummy_renderer);
+
+        // 108f. session_state_label & shared draw_multiplayer_lobby overlay.
+        if (std::string_view(wope::net::session_state_label(wope::net::SessionState::Idle)) !=
+                "IDLE" ||
+            std::string_view(wope::net::session_state_label(wope::net::SessionState::Lobby)) !=
+                "LOBBY" ||
+            std::string_view(
+                wope::net::session_state_label(wope::net::SessionState::Disconnected)) !=
+                "DISCONNECTED") {
+            return 108;
+        }
+        struct DummySim final : wope::net::ISimulation {
+            void advance_tick(wope::u32, std::span<const wope::PlayerInputFrame>) override {}
+            void save_state(wope::net::ByteWriter&) const override {}
+            bool load_state(wope::net::ByteReader&) override { return true; }
+        };
+        DummySim dummy_sim{};
+        wope::net::WebTransport dummy_tp{1U};
+        wope::net::OnlineController dummy_online{dummy_tp, dummy_sim};
+        (void)dummy_online.host_room("WOPE", 0U);
+        const std::array<wope::Color, 4> lobby_accents = {{
+            {238U, 174U, 46U, 255U},
+            {88U, 218U, 94U, 255U},
+            {66U, 198U, 252U, 255U},
+            {228U, 88U, 174U, 255U},
+        }};
+        wope::ui::draw_multiplayer_lobby(
+            dummy_renderer, dummy_online,
+            wope::ui::LobbyOverlayConfig{
+                .panel_rect = {24.0F, 32.0F, 240.0F, 180.0F},
+                .title = "TEST LOBBY",
+                .subtitle = "STAGE 1",
+                .slot_count = 4U,
+                .slot_accent_colors = lobby_accents,
+            });
+        // Degenerate panel rect safely no-ops.
+        wope::ui::draw_multiplayer_lobby(
+            dummy_renderer, dummy_online,
+            wope::ui::LobbyOverlayConfig{.panel_rect = {0.0F, 0.0F, 10.0F, 10.0F}});
+        dummy_online.shutdown();
+    }
+
     return 0;
 }

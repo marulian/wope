@@ -24,6 +24,24 @@ enum class SessionState : u8 {
     Disconnected = 5,
 };
 
+[[nodiscard]] constexpr const char* session_state_label(SessionState state) noexcept {
+    switch (state) {
+        case SessionState::Idle:
+            return "IDLE";
+        case SessionState::Hosting:
+            return "HOSTING";
+        case SessionState::Joining:
+            return "JOINING...";
+        case SessionState::Lobby:
+            return "LOBBY";
+        case SessionState::InGame:
+            return "STARTING";
+        case SessionState::Disconnected:
+            return "DISCONNECTED";
+    }
+    return "IDLE";
+}
+
 enum class JoinRejectReason : u8 {
     None = 0,
     WrongCode = 1,

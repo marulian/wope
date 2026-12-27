@@ -1623,84 +1623,50 @@ private:
     }
 
     void render_multiplayer_lobby(const f1_racer::RaceStateComponent& state) {
-        draw_panel(renderer(), {26.0F, 34.0F, 268.0F, 178.0F}, kPanelBg, kCyan);
-        renderer().draw_rect_filled({27.0F, 35.0F, 266.0F, 18.0F}, kF1Red);
-        draw_centered_text(renderer(), 160.0F, 41.0F, "ONLINE MULTIPLAYER LOBBY", kTextWhite, 1);
-
-        const auto* sess = online_.session();
-        const bool is_host = online_.is_host();
-        const std::string room_str =
-            sess != nullptr ? wope::net::OnlineController::sanitize_room_code(sess->room_code())
-                            : std::string("----");
-
-        const char* status_lbl = "IDLE";
-        if (sess != nullptr) {
-            switch (sess->state()) {
-                case wope::net::SessionState::Hosting:
-                    status_lbl = "HOSTING";
-                    break;
-                case wope::net::SessionState::Joining:
-                    status_lbl = "JOINING...";
-                    break;
-                case wope::net::SessionState::Lobby:
-                    status_lbl = "LOBBY";
-                    break;
-                case wope::net::SessionState::InGame:
-                    status_lbl = "STARTING";
-                    break;
-                case wope::net::SessionState::Disconnected:
-                    status_lbl = "DISCONNECTED";
-                    break;
-                case wope::net::SessionState::Idle:
-                    break;
-            }
-        }
-
-        char room_buf[64]{};
-        std::snprintf(room_buf, sizeof(room_buf), "ROOM: %s   %s", room_str.c_str(), status_lbl);
-        draw_centered_text(renderer(), 160.0F, 59.0F, room_buf, kGold, 1);
-
         const auto cup_info = f1_racer::get_cup_info(f1_racer::cup_of_circuit(state.circuit_id));
         const auto csum = f1_racer::get_circuit_summary(state.circuit_id);
         char track_buf[64]{};
         std::snprintf(track_buf, sizeof(track_buf), "%s  -  %s (%s)", cup_info.short_name,
                       track_.short_name, csum.tag);
-        draw_centered_text(renderer(), 160.0F, 70.0F, track_buf, kCyan, 1);
 
         const auto& roster = f1_racer::get_driver_roster();
-        const wope::u32 local_slot = online_.local_slot();
+        std::array<wope::Color, f1_racer::kCarCount> accents{};
         for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
-            const wope::f32 ry = 84.0F + static_cast<wope::f32>(i) * 16.0F;
-            const bool occupied = sess != nullptr && sess->members()[i].occupied;
-            const bool ready = occupied && sess->members()[i].ready;
-            const bool member_host = occupied && sess->members()[i].is_host;
-            const bool is_you = occupied && (i == local_slot);
-
-            const wope::Color bg =
-                is_you ? wope::Color{24U, 44U, 58U, 255U}
-                       : ((i & 1U) == 0U ? kPanelAlt : kBgDark);
-            draw_panel(renderer(), {38.0F, ry, 244.0F, 13.0F}, bg,
-                       is_you ? kCyan : kPanelBorder);
-            renderer().draw_rect_filled({41.0F, ry + 3.0F, 3.0F, 7.0F}, roster[i].primary_color);
-
-            char slot_buf[48]{};
-            std::snprintf(slot_buf, sizeof(slot_buf), "P%u %s", i + 1U,
-                          occupied ? (is_you ? "YOU" : "DRIVER") : "AI BOT");
-            wope::draw_pixel_text(renderer(), {48.0F, ry + 4.0F}, slot_buf,
-                                  occupied ? (is_you ? kCyan : kTextWhite) : kTextMuted, 1);
-
-            if (member_host) {
-                wope::draw_pixel_text(renderer(), {152.0F, ry + 4.0F}, "HOST", kGold, 1);
-            }
-
-            const char* ready_lbl = occupied ? (ready ? "READY" : "WAIT") : "OPEN";
-            const wope::Color ready_col = occupied ? (ready ? kGreen : kGold) : kTextMuted;
-            wope::draw_pixel_text(renderer(), {242.0F, ry + 4.0F}, ready_lbl, ready_col, 1);
+            accents[i] = roster[i].primary_color;
         }
-
-        const char* hint = is_host ? "UP/DN: CUP  1-4/L/R: TRACK  ENTER: START"
-                                   : "SPACE: READY   ESC: LEAVE";
-        draw_centered_text(renderer(), 160.0F, 190.0F, hint, kGold, 1);
+        wope::ui::draw_multiplayer_lobby(
+            renderer(), online_,
+            wope::ui::LobbyOverlayConfig{
+                .panel_rect = {26.0F, 34.0F, 268.0F, 178.0F},
+                .title = "ONLINE MULTIPLAYER LOBBY",
+                .subtitle = track_buf,
+                .slot_count = f1_racer::kCarCount,
+                .slot_accent_colors = accents,
+                .occupied_label = "DRIVER",
+                .empty_label = "AI BOT",
+                .host_hint_line1 = "UP/DN: CUP  1-4/L/R: TRACK  ENTER: START",
+                .host_hint_line2 = {},
+                .guest_hint_line1 = "SPACE: READY   ESC: LEAVE",
+                .guest_hint_line2 = {},
+                .panel_bg = kPanelBg,
+                .panel_border = kCyan,
+                .header_bg = kF1Red,
+                .title_color = kTextWhite,
+                .room_color = kGold,
+                .subtitle_color = kCyan,
+                .row_bg = kPanelAlt,
+                .row_alt_bg = kBgDark,
+                .row_self_bg = {24U, 44U, 58U, 255U},
+                .row_border = kPanelBorder,
+                .text_color = kTextWhite,
+                .self_text_color = kCyan,
+                .muted_text_color = kTextMuted,
+                .host_badge_color = kGold,
+                .ready_color = kGreen,
+                .wait_color = kGold,
+                .hint_primary_color = kGold,
+                .hint_secondary_color = kGold,
+            });
     }
 
     void render_results_screen(const entt::registry& reg,

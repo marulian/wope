@@ -179,9 +179,7 @@ void TankU3DSimulation::reset_match(const TankU3DSimConfig& cfg, entt::entity st
     destroy_stage_and_dynamic_entities();
 
     auto& state = registry_.get<TankU3DStateComponent>(state_entity_);
-    const std::string kept_banner_text = state.banner_text;
-    const wope::f32 kept_banner_timer = state.banner_timer;
-    const wope::Color kept_banner_color = state.banner_color;
+    const auto kept_banner = state.banner;
     const wope::u32 prev_rev = state.map_revision;
 
     state = TankU3DStateComponent{};
@@ -192,9 +190,7 @@ void TankU3DSimulation::reset_match(const TankU3DSimConfig& cfg, entt::entity st
     state.phase_timer = 1.4F;
     state.spawn_timer = 0.2F;
     state.map_revision = prev_rev + 1U;
-    state.banner_text = kept_banner_text;
-    state.banner_timer = kept_banner_timer;
-    state.banner_color = kept_banner_color;
+    state.banner = kept_banner;
 
     if (cfg.is_multiplayer) {
         const wope::u32 clamped_humans = std::clamp(cfg.human_count, 1U, kMaxPlayers);
@@ -249,9 +245,7 @@ void TankU3DSimulation::advance_to_stage(wope::u32 next_stage_index, bool reset_
         reset_score_and_lives ? std::array<wope::u32, kMaxPlayers>{} : state.player_scores;
     const auto kept_player_kills =
         reset_score_and_lives ? std::array<wope::u32, kMaxPlayers>{} : state.player_kills;
-    const std::string kept_banner_text = state.banner_text;
-    const wope::f32 kept_banner_timer = state.banner_timer;
-    const wope::Color kept_banner_color = state.banner_color;
+    const auto kept_banner = state.banner;
     const bool kept_suppress = state.suppress_side_effects;
     const wope::u32 prev_rev = state.map_revision;
 
@@ -286,9 +280,7 @@ void TankU3DSimulation::advance_to_stage(wope::u32 next_stage_index, bool reset_
     state.phase_timer = 1.4F;
     state.spawn_timer = 0.2F;
     state.map_revision = prev_rev + 1U;
-    state.banner_text = kept_banner_text;
-    state.banner_timer = kept_banner_timer;
-    state.banner_color = kept_banner_color;
+    state.banner = kept_banner;
     state.suppress_side_effects = kept_suppress;
 
     build_stage_entities(state, state.stage_index);
