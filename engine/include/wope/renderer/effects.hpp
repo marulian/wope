@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "wope/core/assert.hpp"
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
@@ -119,10 +120,12 @@ public:
     [[nodiscard]] static constexpr usize layer_count() noexcept { return LayerCount; }
 
     [[nodiscard]] ParticleBuffer& layer(usize layer_index) noexcept {
+        WOPE_ASSERT(layer_index < LayerCount, "LayeredParticleBuffer layer_index out of bounds");
         return layers_[layer_index < LayerCount ? layer_index : (LayerCount - 1U)];
     }
 
     [[nodiscard]] const ParticleBuffer& layer(usize layer_index) const noexcept {
+        WOPE_ASSERT(layer_index < LayerCount, "LayeredParticleBuffer layer_index out of bounds");
         return layers_[layer_index < LayerCount ? layer_index : (LayerCount - 1U)];
     }
 

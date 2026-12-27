@@ -4,7 +4,6 @@
 #include <string>
 #include <vector>
 
-#include "f1_tracks.hpp"
 #include "f1_types.hpp"
 #include "wope/core/rng.hpp"
 #include "wope/core/types.hpp"

@@ -41,6 +41,9 @@ inline constexpr wope::u32 kTrackTexHeight = kTrackHeight * kWorldArtScale;
 inline constexpr wope::u32 kGridCellSize = 2U;
 inline constexpr wope::u32 kGridWidth = kTrackWidth / kGridCellSize;
 inline constexpr wope::u32 kGridHeight = kTrackHeight / kGridCellSize;
+inline constexpr wope::u8 kTrackLayerGround = 0U;
+inline constexpr wope::u8 kTrackLayerOverpass = 1U;
+inline constexpr wope::u8 kTrackLayerCount = 2U;
 
 inline constexpr wope::u32 kCarSpriteSize = 24U * kWorldArtScale;
 inline constexpr wope::u32 kCarAngleCount = 32U;

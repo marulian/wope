@@ -12,9 +12,6 @@
 namespace f1_racer {
 
 inline constexpr wope::u32 kSplineSamples = 256U;
-inline constexpr wope::u8 kTrackLayerGround = 0U;
-inline constexpr wope::u8 kTrackLayerOverpass = 1U;
-inline constexpr wope::u8 kTrackLayerCount = 2U;
 
 struct TrackPalette {
     wope::Color turf_a{};
