@@ -846,12 +846,37 @@ void Rasterizer3D::draw_contact_shadow(Vec3 world_pos, f32 size_x, f32 size_z, C
                                     });
 }
 
+namespace {
+
+[[nodiscard]] inline f32 finite_clamp(f32 value, f32 lo, f32 hi, f32 fallback) noexcept {
+    if (!std::isfinite(value)) {
+        return fallback;
+    }
+    return std::clamp(value, lo, hi);
+}
+
+[[nodiscard]] inline f32 finite_min(f32 value, f32 lo, f32 fallback) noexcept {
+    if (!std::isfinite(value)) {
+        return fallback;
+    }
+    return std::max(lo, value);
+}
+
+[[nodiscard]] inline bool is_finite_vec3(Vec3 v) noexcept {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+}  // namespace
+
 void OrbitCameraRig3D::snap_to_target() noexcept {
-    pitch_deg_ = std::clamp(target_preset_.pitch_deg, 5.0F, 88.5F);
-    yaw_deg_ = target_preset_.yaw_deg;
-    distance_ = std::max(0.5F, target_preset_.distance);
-    fov_deg_ = std::clamp(target_preset_.fov_deg, 10.0F, 120.0F);
-    current_focus_ = anchor_focus_;
+    pitch_deg_ = finite_clamp(target_preset_.pitch_deg, 5.0F, 88.5F, 60.0F);
+    yaw_deg_ = std::isfinite(target_preset_.yaw_deg) ? std::remainder(target_preset_.yaw_deg, 360.0F)
+                                                     : 0.0F;
+    distance_ = finite_min(target_preset_.distance, 0.5F, 40.0F);
+    fov_deg_ = finite_clamp(target_preset_.fov_deg, 10.0F, 120.0F, 40.0F);
+    if (is_finite_vec3(anchor_focus_)) {
+        current_focus_ = anchor_focus_;
+    }
 }
 
 void OrbitCameraRig3D::add_trauma(f32 amount) noexcept {
@@ -876,33 +901,34 @@ void OrbitCameraRig3D::update(f32 dt, const Vec3* follow_pos) noexcept {
     const f32 speed = (std::isfinite(blend_speed_) && blend_speed_ > 0.0F) ? blend_speed_ : 7.5F;
     const f32 blend = std::min(1.0F, safe_dt * speed);
 
-    const f32 tgt_pitch = std::clamp(target_preset_.pitch_deg, 5.0F, 88.5F);
-    const f32 tgt_dist = std::max(0.5F, target_preset_.distance);
-    const f32 tgt_fov = std::clamp(target_preset_.fov_deg, 10.0F, 120.0F);
+    const f32 tgt_pitch = finite_clamp(target_preset_.pitch_deg, 5.0F, 88.5F, pitch_deg_);
+    const f32 tgt_yaw = std::isfinite(target_preset_.yaw_deg) ? target_preset_.yaw_deg : yaw_deg_;
+    const f32 tgt_dist = finite_min(target_preset_.distance, 0.5F, distance_);
+    const f32 tgt_fov = finite_clamp(target_preset_.fov_deg, 10.0F, 120.0F, fov_deg_);
 
     pitch_deg_ += (tgt_pitch - pitch_deg_) * blend;
-    yaw_deg_ += (target_preset_.yaw_deg - yaw_deg_) * blend;
+    yaw_deg_ = std::remainder(yaw_deg_ + std::remainder(tgt_yaw - yaw_deg_, 360.0F) * blend, 360.0F);
     distance_ += (tgt_dist - distance_) * blend;
     fov_deg_ += (tgt_fov - fov_deg_) * blend;
 
-    Vec3 desired_focus = anchor_focus_;
-    const f32 fw = std::clamp(target_preset_.follow_weight, 0.0F, 1.0F);
-    if (follow_pos != nullptr && fw > 0.0F && std::isfinite(follow_pos->x) &&
-        std::isfinite(follow_pos->y) && std::isfinite(follow_pos->z)) {
-        desired_focus.x = anchor_focus_.x + (follow_pos->x - anchor_focus_.x) * fw;
-        desired_focus.y = anchor_focus_.y + (follow_pos->y - anchor_focus_.y) * fw;
-        desired_focus.z = anchor_focus_.z + (follow_pos->z - anchor_focus_.z) * fw;
+    const Vec3 safe_anchor = is_finite_vec3(anchor_focus_) ? anchor_focus_ : current_focus_;
+    Vec3 desired_focus = safe_anchor;
+    const f32 fw = finite_clamp(target_preset_.follow_weight, 0.0F, 1.0F, 0.0F);
+    if (follow_pos != nullptr && fw > 0.0F && is_finite_vec3(*follow_pos)) {
+        desired_focus.x = safe_anchor.x + (follow_pos->x - safe_anchor.x) * fw;
+        desired_focus.y = safe_anchor.y + (follow_pos->y - safe_anchor.y) * fw;
+        desired_focus.z = safe_anchor.z + (follow_pos->z - safe_anchor.z) * fw;
     }
     current_focus_ = lerp(current_focus_, desired_focus, blend);
 }
 
 Camera3D OrbitCameraRig3D::build_camera() const noexcept {
     constexpr f32 kDegToRad = kPi / 180.0F;
-    const f32 pitch_rad = std::clamp(pitch_deg_, 5.0F, 88.5F) * kDegToRad;
-    const f32 yaw_rad = yaw_deg_ * kDegToRad;
-    const f32 dist = std::max(0.5F, distance_);
+    const f32 pitch_rad = finite_clamp(pitch_deg_, 5.0F, 88.5F, 60.0F) * kDegToRad;
+    const f32 yaw_rad = (std::isfinite(yaw_deg_) ? yaw_deg_ : 0.0F) * kDegToRad;
+    const f32 dist = finite_min(distance_, 0.5F, 40.0F);
 
-    Vec3 target = current_focus_;
+    Vec3 target = is_finite_vec3(current_focus_) ? current_focus_ : Vec3{0.0F, 0.0F, 0.0F};
     if (trauma_ > 0.001F && std::isfinite(shake_amplitude_) && shake_amplitude_ > 0.0F) {
         const f32 mag = trauma_ * trauma_ * shake_amplitude_;
         target.x += std::sin(shake_clock_ * 58.0F) * mag;
@@ -914,13 +940,15 @@ Camera3D OrbitCameraRig3D::build_camera() const noexcept {
     const f32 cam_x = horiz * std::sin(yaw_rad);
     const f32 cam_z = horiz * std::cos(yaw_rad);
 
+    const f32 near_z = finite_min(target_preset_.near_z, 0.05F, 2.0F);
+    const f32 far_z = finite_min(target_preset_.far_z, near_z + 1.0F, near_z + 100.0F);
     return Camera3D{
         .eye = {target.x + cam_x, target.y + cam_y, target.z + cam_z},
         .target = target,
         .up = {0.0F, 1.0F, 0.0F},
-        .fov_y_rad = std::clamp(fov_deg_, 10.0F, 120.0F) * kDegToRad,
-        .near_z = std::max(0.05F, target_preset_.near_z),
-        .far_z = std::max(target_preset_.near_z + 1.0F, target_preset_.far_z),
+        .fov_y_rad = finite_clamp(fov_deg_, 10.0F, 120.0F, 40.0F) * kDegToRad,
+        .near_z = near_z,
+        .far_z = far_z,
     };
 }
 

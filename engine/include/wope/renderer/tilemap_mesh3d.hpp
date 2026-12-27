@@ -5,6 +5,8 @@
  * @brief Neighbor-culled 2D TilemapComponent to 3D Mesh3D extrusion and recessed basin helpers.
  */
 
+#include <cmath>
+
 #include "wope/core/types.hpp"
 #include "wope/ecs/components/tilemap.hpp"
 #include "wope/renderer/renderer3d.hpp"
@@ -23,10 +25,9 @@ namespace wope::tilemap3d {
 /// Computes a wope::box_face bitmask for an extruded wall block at grid cell (tx, ty),
 /// omitting side faces shared with adjacent tiles for which `is_occluder(tile_id)` returns true.
 template <typename OccluderPred>
-[[nodiscard]] inline u8 compute_wall_face_mask(const components::TilemapComponent& map, i32 tx,
-                                               i32 ty, OccluderPred&& is_occluder,
-                                               bool include_top = true,
-                                               u16 out_of_bounds_tile = 0U) noexcept {
+[[nodiscard]] inline u8 compute_wall_face_mask(
+    const components::TilemapComponent& map, i32 tx, i32 ty, OccluderPred&& is_occluder,
+    bool include_top = true, u16 out_of_bounds_tile = 0U) noexcept(noexcept(is_occluder(u16{}))) {
     u8 mask = include_top ? box_face::kPosY : 0U;
     if (!is_occluder(tile_at_safe(map, tx, ty + 1, out_of_bounds_tile))) {
         mask |= box_face::kPosZ;
@@ -47,6 +48,9 @@ template <typename OccluderPred>
 inline void append_recessed_tile_surface(Mesh3D& out, i32 tx, i32 ty, f32 y_surface,
                                          Color color = Color{255U, 255U, 255U, 255U},
                                          f32 tile_world_size = 1.0F) {
+    if (!std::isfinite(y_surface) || !std::isfinite(tile_world_size) || tile_world_size <= 0.0F) {
+        return;
+    }
     const f32 half = tile_world_size * 0.5F;
     const f32 cx = (static_cast<f32>(tx) + 0.5F) * tile_world_size;
     const f32 cz = (static_cast<f32>(ty) + 0.5F) * tile_world_size;
@@ -62,6 +66,10 @@ inline void append_recessed_tile_banks(Mesh3D& out, const components::TilemapCom
                                        Color color = Color{255U, 255U, 255U, 255U},
                                        f32 tile_world_size = 1.0F,
                                        u16 out_of_bounds_tile = 0U) {
+    if (!std::isfinite(y_bottom) || !std::isfinite(y_top) || !std::isfinite(tile_world_size) ||
+        tile_world_size <= 0.0F || y_bottom >= y_top) {
+        return;
+    }
     const f32 x0 = static_cast<f32>(tx) * tile_world_size;
     const f32 x1 = x0 + tile_world_size;
     const f32 z0 = static_cast<f32>(ty) * tile_world_size;

@@ -3098,11 +3098,76 @@ int main() {
                 .slot_count = 4U,
                 .slot_accent_colors = lobby_accents,
             });
-        // Degenerate panel rect safely no-ops.
+        // Degenerate panel rect safely no-ops; empty string_view labels (nullptr data) and 8-slot
+        // compact panels must render cleanly without UB or footer overlap.
         wope::ui::draw_multiplayer_lobby(
             dummy_renderer, dummy_online,
             wope::ui::LobbyOverlayConfig{.panel_rect = {0.0F, 0.0F, 10.0F, 10.0F}});
+        wope::ui::draw_multiplayer_lobby(
+            dummy_renderer, dummy_online,
+            wope::ui::LobbyOverlayConfig{
+                .panel_rect = {24.0F, 32.0F, 208.0F, 174.0F},
+                .slot_count = 8U,
+                .occupied_label = {},
+                .empty_label = {},
+            });
         dummy_online.shutdown();
+
+        // 108g. Regression checks: OrbitCameraRig3D shortest-arc yaw wrap & NaN preset safety,
+        //       ParticleBuffer3D NaN rejection, and tilemap3d degenerate size/height guards.
+        const wope::f32 kNaN3D = std::numeric_limits<wope::f32>::quiet_NaN();
+        wope::OrbitCameraRig3D yaw_rig{};
+        yaw_rig.set_anchor_focus({0.0F, 0.0F, 0.0F});
+        yaw_rig.set_target_preset(wope::OrbitCameraPreset3D{.pitch_deg = 45.0F, .yaw_deg = 350.0F, .distance = 20.0F});
+        yaw_rig.snap_to_target();
+        yaw_rig.set_target_preset(wope::OrbitCameraPreset3D{.pitch_deg = 45.0F, .yaw_deg = 10.0F, .distance = 20.0F});
+        yaw_rig.update(0.05F);
+        const wope::Camera3D yaw_cam = yaw_rig.build_camera();
+        // Crossing 350 -> 10 deg via shortest arc must keep eye.z positive (near 0 deg, not 180 deg).
+        if (!std::isfinite(yaw_cam.eye.x) || !std::isfinite(yaw_cam.eye.z) || yaw_cam.eye.z <= 0.0F) {
+            return 108;
+        }
+        yaw_rig.set_anchor_focus({kNaN3D, 0.0F, 0.0F});
+        yaw_rig.set_target_preset(wope::OrbitCameraPreset3D{
+            .pitch_deg = kNaN3D,
+            .yaw_deg = kNaN3D,
+            .distance = kNaN3D,
+            .fov_deg = kNaN3D,
+            .follow_weight = kNaN3D,
+            .near_z = kNaN3D,
+            .far_z = kNaN3D,
+        });
+        yaw_rig.update(0.016F);
+        const wope::Camera3D nan_cam = yaw_rig.build_camera();
+        if (!std::isfinite(nan_cam.eye.x) || !std::isfinite(nan_cam.eye.y) ||
+            !std::isfinite(nan_cam.eye.z) || !std::isfinite(nan_cam.fov_y_rad) ||
+            !std::isfinite(nan_cam.near_z) || !std::isfinite(nan_cam.far_z)) {
+            return 108;
+        }
+
+        wope::fx::ParticleBuffer3D nan_pbuf(8U, 99ULL);
+        nan_pbuf.emit(wope::fx::Particle3D{.life = kNaN3D, .max_life = 1.0F});
+        nan_pbuf.emit(wope::fx::Particle3D{.pos = {kNaN3D, 0.0F, 0.0F}, .max_life = 1.0F});
+        nan_pbuf.emit_burst(wope::fx::ParticleBurstParams3D{.origin = {kNaN3D, 0.0F, 0.0F}, .count = 4U});
+        if (!nan_pbuf.empty()) {
+            return 108;
+        }
+        nan_pbuf.emit(wope::fx::Particle3D{.pos = {0.0F, 0.1F, 0.0F}, .vel = {0.0F, -2.0F, 0.0F}, .size = 0.2F, .max_life = 0.2F});
+        nan_pbuf.update(0.05F, kNaN3D, kNaN3D, kNaN3D);
+        nan_pbuf.update(0.10F);
+        nan_pbuf.update(0.10F);
+        if (!nan_pbuf.empty()) {
+            return 108;
+        }
+
+        wope::Mesh3D bad_mesh{};
+        wope::tilemap3d::append_recessed_tile_surface(bad_mesh, 0, 0, 0.0F, {255U, 255U, 255U, 255U}, -1.0F);
+        wope::tilemap3d::append_recessed_tile_banks(bad_mesh, tmap, 1, 2, 0.5F, 0.0F, is_water);
+        wope::tilemap3d::append_recessed_tile_banks(bad_mesh, tmap, 1, 2, -0.4F, 0.0F, is_water,
+                                                    {255U, 255U, 255U, 255U}, kNaN3D);
+        if (!bad_mesh.empty()) {
+            return 108;
+        }
     }
 
     return 0;
