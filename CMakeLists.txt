@@ -28,6 +28,7 @@ option(WOPE_BUILD_TANK_U "Build the WOPE Tank U retro tank co-op application" ON
 option(WOPE_BUILD_TANK_U_3D "Build the WOPE Tank U 3D top-down perspective tank application" ON)
 option(WOPE_BUILD_METAL_GEAR "Build the WOPE Metal Gear Solid Game Boy stealth application" ON)
 option(WOPE_BUILD_F1_RACER "Build the WOPE F1 top-down racing game application" ON)
+option(WOPE_BUILD_F1_RACER_3D "Build the WOPE F1 Racer 3D top-down perspective racing application" ON)
 option(WOPE_BUILD_CRIMSON_SURVIVOR "Build the WOPE Crimson Survivor vampire survival application" ON)
 option(WOPE_BUILD_TESTS "Build WOPE unit and smoke tests" ON)
 option(WOPE_ENABLE_WARNINGS "Enable strict compiler warnings on WOPE targets" ON)
@@ -54,8 +55,12 @@ if(WOPE_BUILD_METAL_GEAR)
     add_subdirectory(apps/metal_gear_gb)
 endif()
 
-if(WOPE_BUILD_F1_RACER)
+if(WOPE_BUILD_F1_RACER OR WOPE_BUILD_F1_RACER_3D)
     add_subdirectory(apps/f1_racer)
+endif()
+
+if(WOPE_BUILD_F1_RACER_3D)
+    add_subdirectory(apps/f1_racer_3d)
 endif()
 
 if(WOPE_BUILD_CRIMSON_SURVIVOR)
