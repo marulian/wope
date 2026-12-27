@@ -106,11 +106,15 @@ int test_tracks_and_art() {
             }
         }
 
-        // Non-self-intersection check between non-adjacent samples.
+        // Non-self-intersection check between non-adjacent same-layer samples
+        // (different layers intentionally cross at overpass/underpass bridges).
         const wope::usize n = track.samples.size();
         const wope::f32 min_sep = 2.0F * track.road_half_width;
         for (wope::usize i = 0U; i < n; ++i) {
             for (wope::usize j = i + 32U; j < n; ++j) {
+                if (track.samples[i].layer != track.samples[j].layer) {
+                    continue;
+                }
                 const wope::usize wrap_dist = std::min(j - i, n - (j - i));
                 if (wrap_dist < 32U) {
                     continue;
@@ -118,18 +122,24 @@ int test_tracks_and_art() {
                 const wope::f32 d = wope::distance(track.samples[i].pos, track.samples[j].pos);
                 if (d < min_sep) {
                     std::fprintf(stderr,
-                                 "Track %s self-overlap (%zu,%zu): dist=%.2f < %.2f\n",
-                                 track.short_name, i, j, d, min_sep);
+                                 "Track %s same-layer overlap (%zu,%zu) L%u: dist=%.2f < %.2f\n",
+                                 track.short_name, i, j, static_cast<unsigned>(track.samples[i].layer),
+                                 d, min_sep);
                     return 22;
                 }
             }
         }
 
-        // All 6 starting grid slots must sit on asphalt (or ice on Arctic).
+        // All 6 starting grid slots must sit on asphalt (or ice on Arctic) on Layer 0.
         const auto expected_surface =
             track.palette.is_ice_track ? f1_racer::SurfaceType::Ice : f1_racer::SurfaceType::Asphalt;
         for (wope::u32 slot = 0U; slot < f1_racer::kCarCount; ++slot) {
-            const auto q = track.sample_at(track.grid_slots[slot].pos);
+            if (track.grid_slots[slot].layer != f1_racer::kTrackLayerGround) {
+                std::fprintf(stderr, "Track %s grid slot %u not on ground layer\n",
+                             track.short_name, slot);
+                return 23;
+            }
+            const auto q = track.sample_at(track.grid_slots[slot].pos, track.grid_slots[slot].layer);
             if (q.surface != expected_surface) {
                 std::fprintf(stderr, "Track %s grid slot %u surface=%u (expected %u)\n",
                              track.short_name, slot, static_cast<unsigned>(q.surface),
@@ -192,6 +202,36 @@ int test_tracks_and_art() {
         }
         if (!any_opaque) {
             return 25;
+        }
+
+        // Overpass cutout texture validation (empty on flat tracks, strictly Cutout alpha on overpass tracks).
+        const auto overpass_rgba = f1_racer::build_overpass_texture_rgba(track);
+        if (!track.has_overpass) {
+            if (!overpass_rgba.empty()) {
+                return 25;
+            }
+        } else {
+            if (overpass_rgba.size() != expected_track_bytes) {
+                return 25;
+            }
+            bool ov_transparent = false;
+            bool ov_opaque = false;
+            for (wope::usize i = 3U; i < overpass_rgba.size(); i += 4U) {
+                if (overpass_rgba[i] == 0U) {
+                    ov_transparent = true;
+                } else if (overpass_rgba[i] == 255U) {
+                    ov_opaque = true;
+                } else {
+                    std::fprintf(stderr, "Overpass texture on %s violated Cutout alpha (%u)\n",
+                                 track.short_name, static_cast<unsigned>(overpass_rgba[i]));
+                    return 25;
+                }
+            }
+            if (!ov_transparent || !ov_opaque) {
+                std::fprintf(stderr, "Overpass texture on %s missing cutout pixels\n",
+                             track.short_name);
+                return 25;
+            }
         }
 
         // Verify genuine sub-cell detail: adjacent high-res texels inside the same coarse
@@ -2148,6 +2188,536 @@ int test_cups_and_islands_bridges() {
     return 0;
 }
 
+int test_overpass_bridge_layers() {
+    // 1) Verify Suzuka (Classic), Islands (Horizon), and Clouds (Extreme) all have overpasses
+    //    with genuine over/under self-crossings, valid Layer 1 barrier SDFs, and ground grid slots.
+    const std::array<f1_racer::CircuitId, 3> overpass_circuits = {
+        f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Islands,
+        f1_racer::CircuitId::Clouds,
+    };
+    const auto monza = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    if (monza.has_overpass || !monza.overpass_grid.empty()) {
+        return 180;
+    }
+
+    for (const auto cid : overpass_circuits) {
+        const auto tr = f1_racer::build_track(cid);
+        if (!tr.has_overpass || tr.overpass_grid.size() !=
+                                    static_cast<wope::usize>(f1_racer::kGridWidth) *
+                                        f1_racer::kGridHeight ||
+            tr.overpass_barrier_sdf.quantized_values().size() !=
+                static_cast<wope::usize>(f1_racer::kGridWidth) * f1_racer::kGridHeight) {
+            std::fprintf(stderr, "Overpass track %s missing overpass grid/SDF\n", tr.short_name);
+            return 181;
+        }
+
+        const wope::usize n = tr.samples.size();
+        wope::u32 g_count = 0U;
+        wope::u32 o_count = 0U;
+        wope::f32 min_cross_dist = 1.0e9F;
+        for (wope::usize i = 0U; i < n; ++i) {
+            if (tr.samples[i].layer == f1_racer::kTrackLayerOverpass) {
+                ++o_count;
+            } else {
+                ++g_count;
+            }
+            for (wope::usize j = i + 24U; j < n; ++j) {
+                if (tr.samples[i].layer == tr.samples[j].layer) {
+                    continue;
+                }
+                const wope::usize wrap_d = std::min(j - i, n - (j - i));
+                if (wrap_d < 24U) {
+                    continue;
+                }
+                min_cross_dist =
+                    std::min(min_cross_dist, wope::distance(tr.samples[i].pos, tr.samples[j].pos));
+            }
+        }
+        if (g_count < 80U || o_count < 24U || min_cross_dist > 10.0F) {
+            std::fprintf(stderr,
+                         "Overpass track %s crossing check failed: g=%u o=%u min_cross=%.2f\n",
+                         tr.short_name, g_count, o_count, min_cross_dist);
+            return 182;
+        }
+
+        // Verify Layer 1 overpass barrier SDF has zero invisible walls and valid inward normals.
+        constexpr wope::i32 kSearchR = 5;
+        constexpr wope::f32 kCellF = static_cast<wope::f32>(f1_racer::kGridCellSize);
+        for (wope::u32 gy = 6U; gy + 6U < f1_racer::kGridHeight; gy += 3U) {
+            for (wope::u32 gx = 6U; gx + 6U < f1_racer::kGridWidth; gx += 3U) {
+                const wope::Vec2 p{(static_cast<wope::f32>(gx) + 0.5F) * kCellF,
+                                   (static_cast<wope::f32>(gy) + 0.5F) * kCellF};
+                const auto bq = tr.sample_barrier(p, f1_racer::kTrackLayerOverpass);
+                if (bq.signed_distance < 5.5F || bq.signed_distance > 6.5F) {
+                    continue;
+                }
+                wope::f32 min_b_sq = 1.0e9F;
+                for (wope::i32 dy = -kSearchR; dy <= kSearchR; ++dy) {
+                    for (wope::i32 dx = -kSearchR; dx <= kSearchR; ++dx) {
+                        const wope::u32 nx =
+                            static_cast<wope::u32>(static_cast<wope::i32>(gx) + dx);
+                        const wope::u32 ny =
+                            static_cast<wope::u32>(static_cast<wope::i32>(gy) + dy);
+                        const auto& nc = tr.overpass_grid[ny * f1_racer::kGridWidth + nx];
+                        const wope::f32 nad =
+                            std::abs(static_cast<wope::f32>(nc.signed_offset_q) / 16.0F);
+                        if (nad >= tr.corridor_half_width) {
+                            const wope::Vec2 bp{(static_cast<wope::f32>(nx) + 0.5F) * kCellF,
+                                                (static_cast<wope::f32>(ny) + 0.5F) * kCellF};
+                            min_b_sq = std::min(min_b_sq, wope::distance_sq(p, bp));
+                        }
+                    }
+                }
+                if (std::sqrt(min_b_sq) > 8.5F) {
+                    std::fprintf(stderr, "Invisible wall on %s Layer 1 at (%.0f,%.0f)\n",
+                                 tr.short_name, p.x, p.y);
+                    return 183;
+                }
+                const auto stepped =
+                    tr.sample_barrier(p + bq.inward_normal * 2.0F, f1_racer::kTrackLayerOverpass);
+                if (stepped.signed_distance <= bq.signed_distance) {
+                    std::fprintf(stderr, "Bad inward normal on %s Layer 1 at (%.0f,%.0f)\n",
+                                 tr.short_name, p.x, p.y);
+                    return 184;
+                }
+            }
+        }
+    }
+
+    // 2) Verify crossing isolation on Suzuka: same (x, y) on Layer 0 vs Layer 1 yields distinct
+    //    spline_s/tangents, zero car-to-car collision, and zero cross-layer slipstream.
+    const auto suzuka = f1_racer::build_track(f1_racer::CircuitId::Suzuka);
+    const wope::usize sn = suzuka.samples.size();
+    wope::usize cross_g = 0U;
+    wope::usize cross_o = 0U;
+    wope::f32 best_cross_d = 1.0e9F;
+    for (wope::usize i = 0U; i < sn; ++i) {
+        if (suzuka.samples[i].layer != f1_racer::kTrackLayerGround) {
+            continue;
+        }
+        for (wope::usize j = 0U; j < sn; ++j) {
+            if (suzuka.samples[j].layer != f1_racer::kTrackLayerOverpass) {
+                continue;
+            }
+            const wope::f32 d = wope::distance(suzuka.samples[i].pos, suzuka.samples[j].pos);
+            if (d < best_cross_d) {
+                best_cross_d = d;
+                cross_g = i;
+                cross_o = j;
+            }
+        }
+    }
+    const wope::Vec2 cross_pos =
+        wope::lerp(suzuka.samples[cross_g].pos, suzuka.samples[cross_o].pos, 0.5F);
+    const auto qg = suzuka.sample_at(cross_pos, f1_racer::kTrackLayerGround);
+    const auto qo = suzuka.sample_at(cross_pos, f1_racer::kTrackLayerOverpass);
+    const wope::f32 s_gap = std::abs(qg.spline_s - qo.spline_s);
+    const wope::f32 s_wrap = std::min(s_gap, suzuka.total_length - s_gap);
+    if (s_wrap < 180.0F || std::abs(wope::dot(qg.tangent, qo.tangent)) > 0.85F) {
+        std::fprintf(stderr, "Suzuka crossing query mismatch: s_wrap=%.1f dot=%.2f\n", s_wrap,
+                     wope::dot(qg.tangent, qo.tangent));
+        return 185;
+    }
+
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        wope::u32 collision_sfx_count = 0U;
+        struct SfxCounter {
+            wope::u32* count;
+            void on_sfx(const f1_racer::SfxEvent& ev) {
+                if (ev.id == f1_racer::SfxId::Collision) {
+                    ++(*count);
+                }
+            }
+        } counter{&collision_sfx_count};
+        events.dispatcher().sink<f1_racer::SfxEvent>().connect<&SfxCounter::on_sfx>(&counter);
+
+        auto& reg = world.registry();
+        world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &suzuka,
+                                                     events);
+
+        const auto car_g = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            car_g, wope::components::TransformComponent{.position = {cross_pos.x, cross_pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(car_g, f1_racer::CarIdentityComponent{.car_index = 0U});
+        reg.emplace<f1_racer::CarInputComponent>(car_g, f1_racer::CarInputComponent{.throttle = 1.0F});
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car_g, f1_racer::CarPhysicsComponent{
+                       .heading = std::atan2(qg.tangent.y, qg.tangent.x),
+                       .velocity = qg.tangent * 90.0F,
+                       .forward_speed = 90.0F,
+                       .layer = f1_racer::kTrackLayerGround,
+                   });
+
+        const auto car_o = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            car_o, wope::components::TransformComponent{.position = {cross_pos.x, cross_pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(car_o, f1_racer::CarIdentityComponent{.car_index = 1U});
+        reg.emplace<f1_racer::CarInputComponent>(car_o, f1_racer::CarInputComponent{.throttle = 1.0F});
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car_o, f1_racer::CarPhysicsComponent{
+                       .heading = std::atan2(qo.tangent.y, qo.tangent.x),
+                       .velocity = qo.tangent * 90.0F,
+                       .forward_speed = 90.0F,
+                       .layer = f1_racer::kTrackLayerOverpass,
+                   });
+
+        for (int step = 0; step < 5; ++step) {
+            world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+            events.flush();
+        }
+        const auto& pg = reg.get<f1_racer::CarPhysicsComponent>(car_g);
+        const auto& po = reg.get<f1_racer::CarPhysicsComponent>(car_o);
+        if (collision_sfx_count != 0U || pg.health < pg.max_health || po.health < po.max_health ||
+            pg.layer != f1_racer::kTrackLayerGround || po.layer != f1_racer::kTrackLayerOverpass) {
+            std::fprintf(stderr, "Cross-layer collision leaked! sfx=%u hg=%.1f ho=%.1f\n",
+                         collision_sfx_count, pg.health, po.health);
+            return 186;
+        }
+
+        // Cross-layer slipstream isolation check: car_o directly behind car_g on different layer.
+        const wope::Vec2 trail_pos = cross_pos - qg.tangent * 24.0F;
+        reg.get<wope::components::TransformComponent>(car_g).position = {cross_pos.x, cross_pos.y, 0.0F};
+        reg.get<wope::components::TransformComponent>(car_o).position = {trail_pos.x, trail_pos.y, 0.0F};
+        auto& pg_mut = reg.get<f1_racer::CarPhysicsComponent>(car_g);
+        auto& po_mut = reg.get<f1_racer::CarPhysicsComponent>(car_o);
+        pg_mut.heading = std::atan2(qg.tangent.y, qg.tangent.x);
+        pg_mut.velocity = qg.tangent * 110.0F;
+        pg_mut.forward_speed = 110.0F;
+        pg_mut.layer = f1_racer::kTrackLayerGround;
+        po_mut.heading = std::atan2(qg.tangent.y, qg.tangent.x);
+        po_mut.velocity = qg.tangent * 110.0F;
+        po_mut.forward_speed = 110.0F;
+        po_mut.layer = f1_racer::kTrackLayerOverpass;
+        world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+        if (po_mut.slipstream_factor > 0.001F) {
+            std::fprintf(stderr, "Cross-layer slipstream leaked: %.3f\n", po_mut.slipstream_factor);
+            return 187;
+        }
+    }
+
+    // 3) Verify seamless forward (0 -> 1 -> 0) and reverse (1 -> 0) bridge ramp transitions.
+    wope::usize entry_idx = 0U;
+    bool found_entry = false;
+    for (wope::usize i = 0U; i < sn; ++i) {
+        const wope::usize prev = (i + sn - 1U) % sn;
+        if (suzuka.samples[prev].layer == f1_racer::kTrackLayerGround &&
+            suzuka.samples[i].layer == f1_racer::kTrackLayerOverpass) {
+            entry_idx = i;
+            found_entry = true;
+            break;
+        }
+    }
+    if (!found_entry) {
+        return 188;
+    }
+
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto& reg = world.registry();
+        world.add_system<f1_racer::AIRacerSystem>(wope::ecs::SystemPhase::Update, &suzuka);
+        world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &suzuka,
+                                                     events);
+
+        const auto& start_smp = suzuka.samples[(entry_idx + sn - 6U) % sn];
+        const auto car = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            car, wope::components::TransformComponent{.position = {start_smp.pos.x, start_smp.pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(
+            car, f1_racer::CarIdentityComponent{.car_index = 0U, .is_player = false});
+        reg.emplace<f1_racer::CarInputComponent>(car);
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car, f1_racer::CarPhysicsComponent{
+                     .heading = std::atan2(start_smp.tangent.y, start_smp.tangent.x),
+                     .velocity = start_smp.tangent * 90.0F,
+                     .forward_speed = 90.0F,
+                     .layer = f1_racer::kTrackLayerGround,
+                 });
+        reg.emplace<f1_racer::AIControllerComponent>(
+            car, f1_racer::AIControllerComponent{.pace = 1.0F, .autopilot_enabled = true});
+
+        bool reached_overpass = false;
+        bool returned_ground = false;
+        for (int step = 0; step < 360; ++step) {
+            world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+            const auto& ph = reg.get<f1_racer::CarPhysicsComponent>(car);
+            const auto& tf = reg.get<wope::components::TransformComponent>(car);
+            const auto q = suzuka.sample_at({tf.position.x, tf.position.y}, ph.layer);
+            if (std::abs(q.signed_offset) > suzuka.corridor_half_width + 1.5F) {
+                std::fprintf(stderr, "Ramp transition escaped corridor at step %d\n", step);
+                return 189;
+            }
+            if (ph.layer == f1_racer::kTrackLayerOverpass) {
+                reached_overpass = true;
+            } else if (reached_overpass && ph.layer == f1_racer::kTrackLayerGround) {
+                returned_ground = true;
+                break;
+            }
+        }
+        if (!reached_overpass || !returned_ground) {
+            std::fprintf(stderr, "Forward ramp transition failed: ov=%d ret=%d\n",
+                         reached_overpass ? 1 : 0, returned_ground ? 1 : 0);
+            return 190;
+        }
+    }
+
+    // Reverse ramp transition (1 -> 0): start 3 samples into overpass, drive backwards across seam.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto& reg = world.registry();
+        world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &suzuka,
+                                                     events);
+
+        const auto& rev_smp = suzuka.samples[(entry_idx + 3U) % sn];
+        const wope::Vec2 back_dir = -rev_smp.tangent;
+        const auto car = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            car, wope::components::TransformComponent{.position = {rev_smp.pos.x, rev_smp.pos.y, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(car, f1_racer::CarIdentityComponent{.car_index = 0U});
+        reg.emplace<f1_racer::CarInputComponent>(car, f1_racer::CarInputComponent{.throttle = 1.0F});
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            car, f1_racer::CarPhysicsComponent{
+                     .heading = std::atan2(back_dir.y, back_dir.x),
+                     .velocity = back_dir * 85.0F,
+                     .forward_speed = 85.0F,
+                     .layer = f1_racer::kTrackLayerOverpass,
+                 });
+
+        bool descended_back = false;
+        for (int step = 0; step < 90; ++step) {
+            world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+            const auto& ph = reg.get<f1_racer::CarPhysicsComponent>(car);
+            if (ph.layer == f1_racer::kTrackLayerGround) {
+                descended_back = true;
+                break;
+            }
+        }
+        if (!descended_back) {
+            std::fprintf(stderr, "Reverse ramp transition 1 -> 0 failed\n");
+            return 191;
+        }
+    }
+
+    // 4) Visual depth sorting (sort_layer 0 vs 20) & layer-routed skid/FX buffers.
+    {
+        wope::ecs::World world{};
+        auto& reg = world.registry();
+        const auto state_e = world.create_entity();
+        auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+        state.phase = f1_racer::RacePhase::Racing;
+        state.weather = f1_racer::WeatherType::Sunshine;
+
+        auto make_vis_car = [&](wope::u32 idx, wope::u8 layer, wope::Vec2 pos, wope::Vec2 tan) {
+            const auto e = world.create_entity();
+            reg.emplace<wope::components::TransformComponent>(
+                e, wope::components::TransformComponent{.position = {pos.x, pos.y, 0.0F}});
+            reg.emplace<wope::components::SpriteComponent>(e);
+            reg.emplace<f1_racer::CarIdentityComponent>(
+                e, f1_racer::CarIdentityComponent{.car_index = idx, .livery_index = idx});
+            reg.emplace<f1_racer::CarInputComponent>(e, f1_racer::CarInputComponent{.brake = 1.0F});
+            reg.emplace<f1_racer::CarPhysicsComponent>(
+                e, f1_racer::CarPhysicsComponent{
+                       .heading = std::atan2(tan.y, tan.x),
+                       .velocity = tan * 120.0F,
+                       .forward_speed = 120.0F,
+                       .lateral_speed = 45.0F,
+                       .ers_active = true,
+                       .surface = f1_racer::SurfaceType::Asphalt,
+                       .drifting = true,
+                       .layer = layer,
+                   });
+            return e;
+        };
+
+        const auto cg = make_vis_car(0U, f1_racer::kTrackLayerGround, suzuka.samples[cross_g].pos,
+                                     suzuka.samples[cross_g].tangent);
+        const auto co = make_vis_car(1U, f1_racer::kTrackLayerOverpass, suzuka.samples[cross_o].pos,
+                                     suzuka.samples[cross_o].tangent);
+
+        f1_racer::CarVisualSyncSystem vis{state_e, entt::null};
+        vis.set_track(&suzuka);
+        for (int step = 0; step < 6; ++step) {
+            vis.update(reg, 1.0F / 60.0F);
+        }
+        if (reg.get<wope::components::SpriteComponent>(cg).sort_layer != 0 ||
+            reg.get<wope::components::SpriteComponent>(co).sort_layer != 20) {
+            return 192;
+        }
+        if (state.skids.empty() || state.overpass_skids.empty() || state.fx_particles.empty() ||
+            state.overpass_fx_particles.empty()) {
+            std::fprintf(stderr, "Layer particle routing failed: sk=%zu osk=%zu fx=%zu ofx=%zu\n",
+                         state.skids.size(), state.overpass_skids.size(), state.fx_particles.size(),
+                         state.overpass_fx_particles.size());
+            return 193;
+        }
+    }
+
+    // 5) Snapshot roundtrip of CarPhysicsComponent::layer + 2-peer rollback zero-desync on Suzuka.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto& reg = world.registry();
+        const auto state_e = world.create_entity();
+        auto& state = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+        state.circuit_id = f1_racer::CircuitId::Suzuka;
+        state.phase = f1_racer::RacePhase::Racing;
+        std::array<entt::entity, f1_racer::kCarCount> cars{};
+        spawn_cars(world, suzuka, true, cars);
+        reg.get<f1_racer::CarPhysicsComponent>(cars[0]).layer = f1_racer::kTrackLayerOverpass;
+
+        f1_racer::F1Simulation sim{reg, events};
+        sim.reset(f1_racer::F1SimConfig{.circuit_id = f1_racer::CircuitId::Suzuka}, &suzuka,
+                  state_e, cars);
+        std::vector<wope::u8> snap{};
+        wope::net::ByteWriter writer{snap};
+        sim.save_state(writer);
+
+        reg.get<f1_racer::CarPhysicsComponent>(cars[0]).layer = f1_racer::kTrackLayerGround;
+        wope::net::ByteReader reader{snap};
+        if (!sim.load_state(reader) ||
+            reg.get<f1_racer::CarPhysicsComponent>(cars[0]).layer !=
+                f1_racer::kTrackLayerOverpass) {
+            return 194;
+        }
+    }
+
+    {
+        constexpr wope::u32 kPeerCount = 2U;
+        constexpr wope::u32 kTargetTicks = 420U;
+        const std::array<wope::net::PeerId, kPeerCount> peer_ids = {101U, 202U};
+        wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 45U,
+            .jitter_ms = 15U,
+            .packet_loss_rate = 0.08F,
+            .rng_seed = 0xB81D6E01ULL,
+        }};
+        const wope::net::SessionConfig sess_cfg{
+            .max_players = f1_racer::kCarCount,
+            .input_delay = 2U,
+            .max_rollback_frames = 12U,
+            .checksum_interval = 30U,
+            .heartbeat_interval_s = 0.5F,
+            .disconnect_timeout_s = 8.0F,
+        };
+        std::array<std::unique_ptr<wope::net::LoopbackTransport>, kPeerCount> transports{};
+        std::array<std::unique_ptr<wope::net::SessionManager>, kPeerCount> sessions{};
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            transports[p] = std::make_unique<wope::net::LoopbackTransport>(net, peer_ids[p]);
+            sessions[p] = std::make_unique<wope::net::SessionManager>(*transports[p], sess_cfg);
+        }
+        if (!sessions[0]->create_room("BRDG") || !sessions[1]->join_room(peer_ids[0], "BRDG")) {
+            return 195;
+        }
+        for (wope::u32 step = 0U; step < 240U; ++step) {
+            net.advance_time_ms(16U);
+            sessions[0]->update(0.016F);
+            sessions[1]->update(0.016F);
+            if (sessions[0]->occupied_count() == kPeerCount &&
+                sessions[1]->state() == wope::net::SessionState::Lobby) {
+                break;
+            }
+        }
+        sessions[0]->set_local_ready(true);
+        sessions[1]->set_local_ready(true);
+        for (wope::u32 step = 0U; step < 240U && !sessions[0]->all_ready(); ++step) {
+            net.advance_time_ms(16U);
+            sessions[0]->update(0.016F);
+            sessions[1]->update(0.016F);
+        }
+        const wope::u64 match_seed =
+            f1_racer::encode_match_seed(f1_racer::CircuitId::Suzuka, 0xB81D6E00ULL);
+        if (!sessions[0]->start_match(match_seed)) {
+            return 195;
+        }
+        for (wope::u32 step = 0U; step < 240U; ++step) {
+            net.advance_time_ms(16U);
+            sessions[0]->update(0.016F);
+            sessions[1]->update(0.016F);
+            if (sessions[0]->state() == wope::net::SessionState::InGame &&
+                sessions[1]->state() == wope::net::SessionState::InGame) {
+                break;
+            }
+        }
+
+        struct BridgePeerRig {
+            f1_racer::TrackData track{};
+            wope::ecs::World world{};
+            wope::EventBus events{};
+            entt::entity state_e{entt::null};
+            std::array<entt::entity, f1_racer::kCarCount> cars{};
+            std::unique_ptr<f1_racer::F1Simulation> sim{};
+            std::unique_ptr<wope::net::RollbackSession> rb{};
+        };
+        std::array<std::unique_ptr<BridgePeerRig>, kPeerCount> rigs{};
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            const auto rb_cfg = sessions[p]->build_rollback_config();
+            const wope::u64 peer_seed = sessions[p]->match_seed();
+            auto rig = std::make_unique<BridgePeerRig>();
+            rig->track = f1_racer::build_track(f1_racer::CircuitId::Suzuka);
+            rig->state_e = rig->world.create_entity();
+            auto& st = rig->world.registry().emplace<f1_racer::RaceStateComponent>(rig->state_e);
+            st.circuit_id = f1_racer::CircuitId::Suzuka;
+            st.phase = f1_racer::RacePhase::GridCountdown;
+            st.is_multiplayer = true;
+            st.human_count = rb_cfg.player_count;
+            st.local_car_index = rb_cfg.local_player_index;
+            st.rng = wope::DeterministicRng{peer_seed ^ 0xA5A55A5AF1C4ULL};
+            spawn_mp_cars(rig->world, rig->track, st, rb_cfg.player_count,
+                          rb_cfg.local_player_index, rig->cars);
+            rig->sim = std::make_unique<f1_racer::F1Simulation>(rig->world.registry(), rig->events);
+            rig->sim->reset(
+                f1_racer::F1SimConfig{
+                    .circuit_id = f1_racer::CircuitId::Suzuka,
+                    .match_seed = peer_seed,
+                    .is_multiplayer = true,
+                    .human_count = rb_cfg.player_count,
+                    .local_player_slot = rb_cfg.local_player_index,
+                    .total_laps = f1_racer::kTotalLaps,
+                },
+                &rig->track, rig->state_e, rig->cars);
+            rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *transports[p],
+                                                                   rb_cfg);
+            rigs[p] = std::move(rig);
+        }
+
+        for (wope::u32 iter = 0U; iter < 1600U; ++iter) {
+            net.advance_time_ms(16U);
+            bool done = true;
+            for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+                if (iter < 30U) {
+                    sessions[p]->update(0.016F);
+                }
+                const wope::u32 cur = rigs[p]->rb->stats().current_tick;
+                if (cur < kTargetTicks) {
+                    done = false;
+                    (void)rigs[p]->rb->advance_frame(make_test_driver_input(p, cur));
+                } else {
+                    rigs[p]->rb->poll_network();
+                }
+            }
+            if (done) {
+                break;
+            }
+        }
+        for (wope::u32 flush = 0U; flush < 30U; ++flush) {
+            net.advance_time_ms(16U);
+            rigs[0]->rb->poll_network();
+            rigs[1]->rb->poll_network();
+        }
+        if (rigs[0]->rb->stats().desync_count != 0U || rigs[1]->rb->stats().desync_count != 0U ||
+            wope::net::compute_simulation_hash(*rigs[0]->sim) !=
+                wope::net::compute_simulation_hash(*rigs[1]->sim)) {
+            return 196;
+        }
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -2158,6 +2728,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_cups_and_islands_bridges(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_overpass_bridge_layers(); rc != 0) {
         return rc;
     }
     if (const int rc = test_physics_and_barriers(); rc != 0) {

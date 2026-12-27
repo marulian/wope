@@ -33,8 +33,23 @@ RenderSystem::RenderSystem(Renderer& renderer, Vec2 viewport_size, f32 pixels_pe
 
 void RenderSystem::set_overlay_after_layer(i32 max_background_layer,
                                            LayerOverlayCallback callback) {
-    overlay_after_layer_ = max_background_layer;
-    overlay_callback_ = std::move(callback);
+    overlays_.clear();
+    add_overlay_after_layer(max_background_layer, std::move(callback));
+}
+
+void RenderSystem::add_overlay_after_layer(i32 max_background_layer,
+                                           LayerOverlayCallback callback) {
+    if (!callback) {
+        return;
+    }
+    overlays_.push_back(LayerOverlayEntry{
+        .max_background_layer = max_background_layer,
+        .callback = std::move(callback),
+    });
+    std::stable_sort(overlays_.begin(), overlays_.end(),
+                     [](const LayerOverlayEntry& a, const LayerOverlayEntry& b) {
+                         return a.max_background_layer < b.max_background_layer;
+                     });
 }
 
 void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
@@ -166,31 +181,33 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
         return a.sort_y < b.sort_y;
     });
 
-    bool overlay_drawn = !static_cast<bool>(overlay_callback_);
-    auto maybe_flush_overlay = [&](i32 next_layer) {
-        if (!overlay_drawn && next_layer > overlay_after_layer_) {
-            overlay_drawn = true;
-            overlay_callback_(registry, frame);
+    usize overlay_idx = 0U;
+    auto maybe_flush_overlays = [&](i32 next_layer) {
+        while (overlay_idx < overlays_.size() &&
+               next_layer > overlays_[overlay_idx].max_background_layer) {
+            overlays_[overlay_idx].callback(registry, frame);
+            ++overlay_idx;
         }
     };
 
     usize map_idx = 0U;
     for (const auto& item : items) {
         while (map_idx < tilemaps.size() && tilemaps[map_idx].sort_layer <= item.sort_layer) {
-            maybe_flush_overlay(tilemaps[map_idx].sort_layer);
+            maybe_flush_overlays(tilemaps[map_idx].sort_layer);
             draw_tilemap(tilemaps[map_idx].entity);
             ++map_idx;
         }
-        maybe_flush_overlay(item.sort_layer);
+        maybe_flush_overlays(item.sort_layer);
         renderer_.draw_texture(item.texture, item.src, item.dst, item.flip);
     }
     while (map_idx < tilemaps.size()) {
-        maybe_flush_overlay(tilemaps[map_idx].sort_layer);
+        maybe_flush_overlays(tilemaps[map_idx].sort_layer);
         draw_tilemap(tilemaps[map_idx].entity);
         ++map_idx;
     }
-    if (!overlay_drawn) {
-        overlay_callback_(registry, frame);
+    while (overlay_idx < overlays_.size()) {
+        overlays_[overlay_idx].callback(registry, frame);
+        ++overlay_idx;
     }
 }
 

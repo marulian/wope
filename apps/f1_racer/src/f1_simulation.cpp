@@ -324,6 +324,7 @@ void F1Simulation::save_state(wope::net::ByteWriter& writer) const {
         writer.write_f32(phys.health);
         writer.write_bool(phys.destroyed);
         writer.write_f32(phys.explosion_timer);
+        writer.write_u8(phys.layer);
 
         writer.write_f32(ai.pace);
         writer.write_f32(ai.aggression);
@@ -446,6 +447,11 @@ bool F1Simulation::load_state(wope::net::ByteReader& reader) {
         phys.health = reader.read_f32();
         phys.destroyed = reader.read_bool();
         phys.explosion_timer = reader.read_f32();
+        const wope::u8 raw_layer = reader.read_u8();
+        if (!reader.ok() || raw_layer >= kTrackLayerCount) {
+            return false;
+        }
+        phys.layer = raw_layer;
 
         ai.pace = reader.read_f32();
         ai.aggression = reader.read_f32();

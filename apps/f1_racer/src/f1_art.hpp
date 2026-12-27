@@ -18,6 +18,8 @@ inline constexpr wope::u32 kCloudShadowHeight = 72U * kWorldArtScale;
                                               WeatherType weather) noexcept;
 [[nodiscard]] std::vector<wope::u8> build_track_texture_rgba(
     const TrackData& track, WeatherType weather = WeatherType::Sunshine);
+[[nodiscard]] std::vector<wope::u8> build_overpass_texture_rgba(
+    const TrackData& track, WeatherType weather = WeatherType::Sunshine);
 [[nodiscard]] std::vector<wope::u8> build_car_sheet_rgba();
 [[nodiscard]] std::vector<wope::u8> build_cloud_shadow_rgba();
 
