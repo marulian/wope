@@ -43,7 +43,7 @@ void spawn_cars(wope::ecs::World& world, const f1_racer::TrackData& track, bool 
                  });
         reg.emplace<f1_racer::CarInputComponent>(car);
         reg.emplace<f1_racer::CarPhysicsComponent>(
-            car, f1_racer::CarPhysicsComponent{.heading = slot.heading});
+            car, f1_racer::CarPhysicsComponent{.heading = slot.heading, .layer = slot.layer});
         reg.emplace<f1_racer::AIControllerComponent>(
             car, f1_racer::AIControllerComponent{
                      .pace = profile.ai_pace,
@@ -843,7 +843,7 @@ void spawn_mp_cars(wope::ecs::World& world,
                  });
         reg.emplace<f1_racer::CarInputComponent>(car);
         reg.emplace<f1_racer::CarPhysicsComponent>(
-            car, f1_racer::CarPhysicsComponent{.heading = slot.heading});
+            car, f1_racer::CarPhysicsComponent{.heading = slot.heading, .layer = slot.layer});
         reg.emplace<f1_racer::AIControllerComponent>(
             car, f1_racer::AIControllerComponent{
                      .pace = profile.ai_pace,
@@ -2502,6 +2502,91 @@ int test_overpass_bridge_layers() {
         }
     }
 
+    // 3b) Ramp-seam continuity: two cars straddling a ramp boundary (layer 0 vs layer 1, adjacent
+    //     in spline_s) must STILL collide and slipstream rather than ghosting through each other.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto& reg = world.registry();
+        world.add_system<f1_racer::CarPhysicsSystem>(wope::ecs::SystemPhase::Update, &suzuka,
+                                                     events);
+
+        const auto& pre_seam = suzuka.samples[(entry_idx + sn - 1U) % sn];
+        const auto& post_seam = suzuka.samples[entry_idx];
+        const wope::Vec2 mid_seam = wope::lerp(pre_seam.pos, post_seam.pos, 0.5F);
+        const wope::Vec2 dir = post_seam.tangent;
+
+        const auto rear_car = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            rear_car, wope::components::TransformComponent{
+                          .position = {mid_seam.x - dir.x * 4.0F, mid_seam.y - dir.y * 4.0F, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(rear_car,
+                                                    f1_racer::CarIdentityComponent{.car_index = 0U});
+        reg.emplace<f1_racer::CarInputComponent>(rear_car,
+                                                 f1_racer::CarInputComponent{.throttle = 1.0F});
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            rear_car, f1_racer::CarPhysicsComponent{
+                          .heading = std::atan2(dir.y, dir.x),
+                          .velocity = dir * 130.0F,
+                          .forward_speed = 130.0F,
+                          .layer = f1_racer::kTrackLayerGround,
+                      });
+
+        const auto lead_car = world.create_entity();
+        reg.emplace<wope::components::TransformComponent>(
+            lead_car, wope::components::TransformComponent{
+                          .position = {mid_seam.x + dir.x * 4.0F, mid_seam.y + dir.y * 4.0F, 0.0F}});
+        reg.emplace<f1_racer::CarIdentityComponent>(lead_car,
+                                                    f1_racer::CarIdentityComponent{.car_index = 1U});
+        reg.emplace<f1_racer::CarInputComponent>(lead_car);
+        reg.emplace<f1_racer::CarPhysicsComponent>(
+            lead_car, f1_racer::CarPhysicsComponent{
+                          .heading = std::atan2(dir.y, dir.x),
+                          .velocity = dir * 70.0F,
+                          .forward_speed = 70.0F,
+                          .layer = f1_racer::kTrackLayerOverpass,
+                      });
+
+        world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+        const auto& rear_tf = reg.get<wope::components::TransformComponent>(rear_car);
+        const auto& lead_tf = reg.get<wope::components::TransformComponent>(lead_car);
+        const auto& rear_ph = reg.get<f1_racer::CarPhysicsComponent>(rear_car);
+        const auto& lead_ph = reg.get<f1_racer::CarPhysicsComponent>(lead_car);
+        const wope::f32 sep = wope::distance(wope::Vec2{rear_tf.position.x, rear_tf.position.y},
+                                             wope::Vec2{lead_tf.position.x, lead_tf.position.y});
+        if (sep < 11.5F || lead_ph.forward_speed <= 75.0F || rear_ph.forward_speed >= 125.0F) {
+            std::fprintf(stderr, "Ramp-seam collision ghosted: sep=%.2f lead=%.1f rear=%.1f\n", sep,
+                         lead_ph.forward_speed, rear_ph.forward_speed);
+            return 197;
+        }
+
+        // Slipstream continuity across the ramp seam: rear car 32 units behind lead car.
+        const auto& draft_rear_smp = suzuka.samples[(entry_idx + sn - 3U) % sn];
+        const auto& draft_lead_smp = suzuka.samples[(entry_idx + 1U) % sn];
+        const wope::Vec2 draft_dir =
+            wope::normalized(draft_lead_smp.pos - draft_rear_smp.pos);
+        reg.get<wope::components::TransformComponent>(rear_car).position = {
+            draft_rear_smp.pos.x, draft_rear_smp.pos.y, 0.0F};
+        reg.get<wope::components::TransformComponent>(lead_car).position = {
+            draft_lead_smp.pos.x, draft_lead_smp.pos.y, 0.0F};
+        auto& rp = reg.get<f1_racer::CarPhysicsComponent>(rear_car);
+        auto& lp = reg.get<f1_racer::CarPhysicsComponent>(lead_car);
+        rp.heading = std::atan2(draft_dir.y, draft_dir.x);
+        rp.velocity = draft_dir * 120.0F;
+        rp.forward_speed = 120.0F;
+        rp.layer = f1_racer::kTrackLayerGround;
+        rp.slipstream_factor = 0.0F;
+        lp.heading = std::atan2(draft_dir.y, draft_dir.x);
+        lp.velocity = draft_dir * 120.0F;
+        lp.forward_speed = 120.0F;
+        lp.layer = f1_racer::kTrackLayerOverpass;
+        world.run_phase(wope::ecs::SystemPhase::Update, 1.0F / 60.0F);
+        if (rp.slipstream_factor <= 0.05F) {
+            std::fprintf(stderr, "Ramp-seam slipstream dropped: %.3f\n", rp.slipstream_factor);
+            return 198;
+        }
+    }
+
     // 4) Visual depth sorting (sort_layer 0 vs 20) & layer-routed skid/FX buffers.
     {
         wope::ecs::World world{};
@@ -2556,7 +2641,30 @@ int test_overpass_bridge_layers() {
         }
     }
 
-    // 5) Snapshot roundtrip of CarPhysicsComponent::layer + 2-peer rollback zero-desync on Suzuka.
+    // 4b) Rain overpass drop shadow must darken all underpass shadow pixels (no bright puddles).
+    {
+        const auto rain_rgba =
+            f1_racer::build_track_texture_rgba(suzuka, f1_racer::WeatherType::Rain);
+        const wope::Vec2 shadow_world = cross_pos + wope::Vec2{6.0F, 7.0F};
+        const wope::u32 sx = static_cast<wope::u32>(shadow_world.x * f1_racer::kWorldArtScaleF);
+        const wope::u32 sy = static_cast<wope::u32>(shadow_world.y * f1_racer::kWorldArtScaleF);
+        for (wope::u32 dy = 0U; dy < 8U; ++dy) {
+            for (wope::u32 dx = 0U; dx < 8U; ++dx) {
+                const wope::usize off =
+                    (static_cast<wope::usize>(sy + dy) * f1_racer::kTrackTexWidth + (sx + dx)) *
+                    4U;
+                if (rain_rgba[off] > 45U || rain_rgba[off + 1U] > 50U ||
+                    rain_rgba[off + 2U] > 65U) {
+                    std::fprintf(stderr, "Unshadowed rain pixel under overpass: (%u,%u,%u)\n",
+                                 rain_rgba[off], rain_rgba[off + 1U], rain_rgba[off + 2U]);
+                    return 199;
+                }
+            }
+        }
+    }
+
+    // 5) Snapshot roundtrip of CarPhysicsComponent::layer, invalid-layer rejection,
+    //    and 2-peer rollback zero-desync on Suzuka.
     {
         wope::ecs::World world{};
         wope::EventBus events{};
@@ -2567,11 +2675,18 @@ int test_overpass_bridge_layers() {
         state.phase = f1_racer::RacePhase::Racing;
         std::array<entt::entity, f1_racer::kCarCount> cars{};
         spawn_cars(world, suzuka, true, cars);
-        reg.get<f1_racer::CarPhysicsComponent>(cars[0]).layer = f1_racer::kTrackLayerOverpass;
 
         f1_racer::F1Simulation sim{reg, events};
         sim.reset(f1_racer::F1SimConfig{.circuit_id = f1_racer::CircuitId::Suzuka}, &suzuka,
                   state_e, cars);
+
+        std::vector<wope::u8> snap_ground{};
+        {
+            wope::net::ByteWriter w0{snap_ground};
+            sim.save_state(w0);
+        }
+
+        reg.get<f1_racer::CarPhysicsComponent>(cars[0]).layer = f1_racer::kTrackLayerOverpass;
         std::vector<wope::u8> snap{};
         wope::net::ByteWriter writer{snap};
         sim.save_state(writer);
@@ -2581,6 +2696,25 @@ int test_overpass_bridge_layers() {
         if (!sim.load_state(reader) ||
             reg.get<f1_racer::CarPhysicsComponent>(cars[0]).layer !=
                 f1_racer::kTrackLayerOverpass) {
+            return 194;
+        }
+
+        // Locate the exact layer byte and verify load_state rejects out-of-range layer values.
+        wope::usize layer_offset = snap.size();
+        for (wope::usize b = 0U; b < snap.size() && b < snap_ground.size(); ++b) {
+            if (snap[b] != snap_ground[b]) {
+                layer_offset = b;
+                break;
+            }
+        }
+        if (layer_offset >= snap.size()) {
+            return 194;
+        }
+        snap[layer_offset] = f1_racer::kTrackLayerCount;
+        wope::net::ByteReader bad_reader{snap};
+        if (sim.load_state(bad_reader)) {
+            std::fprintf(stderr, "load_state accepted invalid layer byte %u\n",
+                         static_cast<unsigned>(f1_racer::kTrackLayerCount));
             return 194;
         }
     }
