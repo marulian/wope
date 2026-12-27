@@ -499,8 +499,8 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
                                                        .unlit = true,
                                                        .double_sided = true,
                                                        .dither_stipple = true,
-                                                       .dither_level = 7U,
-                                                       .dither_phase = static_cast<wope::u8>(ring.frame * 2U),
+                                                       .dither_level = 6U,
+                                                       .dither_phase = static_cast<wope::u8>(ring.frame),
                                                        .write_depth = false,
                                                    });
     }

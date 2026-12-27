@@ -31,8 +31,15 @@ void ParticleBuffer3D::clear() noexcept {
 }
 
 void ParticleBuffer3D::emit(const Particle3D& particle) {
-    if (capacity_ == 0U || !std::isfinite(particle.max_life) || particle.max_life <= 0.0F ||
-        !std::isfinite(particle.size) || particle.size <= 0.0F) {
+    const auto finite_v3 = [](Vec3 v) noexcept {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    if (capacity_ == 0U || !finite_v3(particle.pos) || !finite_v3(particle.vel) ||
+        !finite_v3(particle.rot) || !finite_v3(particle.spin) ||
+        !std::isfinite(particle.life) || !std::isfinite(particle.max_life) ||
+        !std::isfinite(particle.size) || !std::isfinite(particle.gravity) ||
+        particle.life < 0.0F || particle.max_life <= 0.0F || particle.life >= particle.max_life ||
+        particle.size <= 0.0F) {
         return;
     }
     if (particles_.size() < capacity_) {
@@ -44,7 +51,8 @@ void ParticleBuffer3D::emit(const Particle3D& particle) {
 }
 
 void ParticleBuffer3D::emit_burst(const ParticleBurstParams3D& params) {
-    if (capacity_ == 0U || params.count == 0U) {
+    if (capacity_ == 0U || params.count == 0U || !std::isfinite(params.origin.x) ||
+        !std::isfinite(params.origin.y) || !std::isfinite(params.origin.z)) {
         return;
     }
     const f32 lo_life = std::max(0.02F, std::isfinite(params.min_life) ? params.min_life : 0.35F);
@@ -65,7 +73,8 @@ void ParticleBuffer3D::emit_burst(const ParticleBurstParams3D& params) {
                                         rng_.next_unit_f32() * sy,
                                         (rng_.next_unit_f32() - 0.5F) * sxz},
             .vel = {std::cos(angle) * hspeed, vy, std::sin(angle) * hspeed},
-            .rot = {rng_.next_unit_f32() * kTwoPi, rng_.next_unit_f32() * kTwoPi, 0.0F},
+            .rot = {rng_.next_unit_f32() * kTwoPi, rng_.next_unit_f32() * kTwoPi,
+                    rng_.next_unit_f32() * kTwoPi},
             .spin = {(rng_.next_unit_f32() - 0.5F) * 12.0F,
                      (rng_.next_unit_f32() - 0.5F) * 12.0F,
                      (rng_.next_unit_f32() - 0.5F) * 12.0F},
@@ -86,8 +95,11 @@ void ParticleBuffer3D::update(f32 dt, f32 floor_y, f32 bounce_restitution,
         return;
     }
     const f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
-    const f32 restitution = std::clamp(bounce_restitution, 0.0F, 1.0F);
-    const f32 friction = std::clamp(ground_friction, 0.0F, 1.0F);
+    const f32 safe_floor = std::isfinite(floor_y) ? floor_y : 0.0F;
+    const f32 restitution =
+        std::isfinite(bounce_restitution) ? std::clamp(bounce_restitution, 0.0F, 1.0F) : 0.35F;
+    const f32 friction =
+        std::isfinite(ground_friction) ? std::clamp(ground_friction, 0.0F, 1.0F) : 0.65F;
 
     for (usize i = 0U; i < particles_.size();) {
         auto& p = particles_[i];
@@ -100,7 +112,7 @@ void ParticleBuffer3D::update(f32 dt, f32 floor_y, f32 bounce_restitution,
         p.vel.y -= p.gravity * safe_dt;
         p.pos += p.vel * safe_dt;
         p.rot += p.spin * safe_dt;
-        const f32 min_y = floor_y + p.size * 0.5F;
+        const f32 min_y = safe_floor + p.size * 0.5F;
         if (p.pos.y < min_y) {
             p.pos.y = min_y;
             p.vel.y = -p.vel.y * restitution;
@@ -116,16 +128,19 @@ void ParticleBuffer3D::render(Rasterizer3D& rasterizer, const Mesh3D& unit_mesh,
     if (unit_mesh.empty() || particles_.empty()) {
         return;
     }
+    const f32 dither_thresh =
+        std::isfinite(dither_start_ratio) ? std::clamp(dither_start_ratio, 0.0F, 1.0F) : 0.72F;
     for (const auto& p : particles_) {
         const f32 life_t = std::clamp(p.life / std::max(0.01F, p.max_life), 0.0F, 1.0F);
         const f32 sc = p.size * (1.0F - 0.55F * life_t);
         const Mat4 pm = mat4_translation(p.pos) * mat4_rotation_y(p.rot.y) *
-                        mat4_rotation_x(p.rot.x) * mat4_scale({sc, sc, sc});
+                        mat4_rotation_x(p.rot.x) * mat4_rotation_z(p.rot.z) *
+                        mat4_scale({sc, sc, sc});
         rasterizer.draw_mesh(unit_mesh, DrawParams3D{
                                             .model = pm,
                                             .tint = p.color,
                                             .unlit = p.unlit,
-                                            .dither_stipple = (life_t > dither_start_ratio),
+                                            .dither_stipple = (life_t > dither_thresh),
                                             .dither_level = dither_level,
                                         });
     }

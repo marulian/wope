@@ -145,7 +145,7 @@ void draw_multiplayer_lobby(Renderer& renderer, const net::OnlineController& onl
 
     const f32 room_y = r.y + header_h + (tall_panel ? 10.0F : 7.0F);
     char room_buf[64]{};
-    std::snprintf(room_buf, sizeof(room_buf), "ROOM: %s  [%s]", room_str.c_str(), status_lbl);
+    std::snprintf(room_buf, sizeof(room_buf), "ROOM: %s  %s", room_str.c_str(), status_lbl);
     draw_centered_text(renderer, cx, room_y, room_buf, config.room_color, 1);
 
     f32 rows_top = room_y + 13.0F;
@@ -161,14 +161,18 @@ void draw_multiplayer_lobby(Renderer& renderer, const net::OnlineController& onl
     const f32 footer_h = has_hint2 ? (tall_panel ? 48.0F : 36.0F) : 22.0F;
     const f32 rows_avail = std::max(16.0F, (r.y + r.h - footer_h) - rows_top);
 
-    const u32 slot_count = std::clamp(config.slot_count, 1U, net::kMaxSupportedPlayers);
-    const f32 pitch =
-        std::max(12.0F, std::min(24.0F, std::floor(rows_avail / static_cast<f32>(slot_count))));
-    const f32 row_h = std::max(11.0F, std::min(18.0F, pitch - (pitch >= 19.0F ? 4.0F : 3.0F)));
+    u32 slot_count = std::clamp(config.slot_count, 1U, net::kMaxSupportedPlayers);
+    f32 pitch = std::min(24.0F, std::floor(rows_avail / static_cast<f32>(slot_count)));
+    if (pitch < 9.0F) {
+        pitch = 9.0F;
+        slot_count = std::min(slot_count, std::max(1U, static_cast<u32>(std::floor(rows_avail / 9.0F))));
+    }
+    const f32 row_gap = (pitch >= 19.0F) ? 4.0F : ((pitch >= 12.0F) ? 3.0F : 1.0F);
+    const f32 row_h = std::max(8.0F, std::min(18.0F, pitch - row_gap));
     const f32 pad_x = (r.w >= 240.0F) ? 14.0F : 10.0F;
     const f32 row_x = r.x + pad_x;
     const f32 row_w = std::max(80.0F, r.w - pad_x * 2.0F);
-    const f32 text_off_y = std::max(2.0F, std::round((row_h - 5.0F) * 0.5F));
+    const f32 text_off_y = std::max(1.0F, std::round((row_h - 5.0F) * 0.5F));
 
     static constexpr std::array<Color, 8> kDefaultSlotAccents = {{
         {238U, 174U, 46U, 255U},
@@ -202,15 +206,18 @@ void draw_multiplayer_lobby(Renderer& renderer, const net::OnlineController& onl
             i < config.slot_accent_colors.size()
                 ? config.slot_accent_colors[i]
                 : kDefaultSlotAccents[static_cast<usize>(i) % kDefaultSlotAccents.size()];
-        renderer.draw_rect_filled({row_x + 3.0F, ry + 3.0F, 3.0F, std::max(4.0F, row_h - 6.0F)},
-                                  accent);
+        const f32 stripe_pad = (row_h >= 11.0F) ? 3.0F : 2.0F;
+        renderer.draw_rect_filled(
+            {row_x + 3.0F, ry + stripe_pad, 3.0F, std::max(3.0F, row_h - stripe_pad * 2.0F)},
+            accent);
 
         const std::string_view label =
             occupied ? (is_you ? std::string_view{"YOU"} : config.occupied_label)
                      : config.empty_label;
+        const int label_len = static_cast<int>(std::min<usize>(label.size(), 32U));
+        const char* label_ptr = label.empty() ? "" : label.data();
         char slot_buf[48]{};
-        std::snprintf(slot_buf, sizeof(slot_buf), "P%u %.*s", i + 1U,
-                      static_cast<int>(label.size()), label.data());
+        std::snprintf(slot_buf, sizeof(slot_buf), "P%u %.*s", i + 1U, label_len, label_ptr);
         const Color label_col =
             occupied ? (is_you ? config.self_text_color : config.text_color)
                      : config.muted_text_color;
