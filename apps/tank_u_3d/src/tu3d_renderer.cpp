@@ -60,6 +60,8 @@ void TankU3DRenderer::initialize(wope::u32 viewport_width, wope::u32 viewport_he
     cached_map_revision_ = 0U;
     particles_.clear();
     particles_.reserve(kMaxParticles3D);
+    tank_world_positions_.clear();
+    tank_world_positions_.reserve(16U);
     const auto p = preset_params(camera_preset_);
     camera_pitch_deg_ = p.pitch_deg;
     camera_dist_ = p.dist;
@@ -80,6 +82,7 @@ void TankU3DRenderer::cycle_camera_preset() noexcept {
 
 void TankU3DRenderer::clear_fx() noexcept {
     particles_.clear();
+    particle_overwrite_idx_ = 0U;
     shake_trauma_ = 0.0F;
 }
 
@@ -92,13 +95,10 @@ void TankU3DRenderer::spawn_debris_burst(wope::Vec3 origin, wope::Color c0, wope
                                          wope::u32 count, wope::f32 speed, wope::f32 size,
                                          bool unlit) {
     for (wope::u32 i = 0U; i < count; ++i) {
-        if (particles_.size() >= kMaxParticles3D) {
-            particles_.erase(particles_.begin());
-        }
         const wope::f32 angle = next_fx_rand() * wope::kTwoPi;
         const wope::f32 hspeed = speed * (0.35F + 0.65F * next_fx_rand());
         const wope::f32 vy = speed * (0.65F + 0.75F * next_fx_rand());
-        particles_.push_back(Particle3D{
+        const Particle3D item{
             .pos = origin + wope::Vec3{(next_fx_rand() - 0.5F) * 0.45F, next_fx_rand() * 0.35F,
                                        (next_fx_rand() - 0.5F) * 0.45F},
             .vel = {std::cos(angle) * hspeed, vy, std::sin(angle) * hspeed},
@@ -111,7 +111,13 @@ void TankU3DRenderer::spawn_debris_burst(wope::Vec3 origin, wope::Color c0, wope
             .max_life = 0.35F + 0.35F * next_fx_rand(),
             .gravity = unlit ? 4.0F : 16.0F,
             .unlit = unlit,
-        });
+        };
+        if (particles_.size() < kMaxParticles3D) {
+            particles_.push_back(item);
+        } else {
+            particles_[particle_overwrite_idx_ % particles_.size()] = item;
+            particle_overwrite_idx_ = (particle_overwrite_idx_ + 1U) % kMaxParticles3D;
+        }
     }
 }
 
@@ -341,7 +347,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     }
 
     // 3. Tanks (collect positions too so canopies overhead can gently dither when a tank hides beneath).
-    std::vector<wope::Vec3> tank_world_positions{};
+    tank_world_positions_.clear();
     auto tank_view = registry.view<const TankComponent, const wope::components::TransformComponent>();
     for (auto entity : tank_view) {
         const auto& tank = tank_view.get<const TankComponent>(entity);
@@ -350,7 +356,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         }
         const auto& tf = tank_view.get<const wope::components::TransformComponent>(entity);
         const wope::Vec3 wpos = sim_to_world_pos(tf.position.x + 8.0F, tf.position.y + 8.0F);
-        tank_world_positions.push_back(wpos);
+        tank_world_positions_.push_back(wpos);
 
         draw_shadow(wpos, 1.95F, 1.95F);
 
@@ -396,7 +402,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
             const wope::Mat4 gem_m =
                 wope::mat4_translation({wpos.x, 1.18F + std::sin(anim_time_ * 6.0F) * 0.06F, wpos.z}) *
                 wope::mat4_rotation_y(anim_time_ * 2.5F) * wope::mat4_scale({0.26F, 0.26F, 0.26F});
-            rasterizer_.draw_mesh(assets_.explosion_core,
+            rasterizer_.draw_mesh(assets_.player_gem,
                                   wope::DrawParams3D{
                                       .model = gem_m,
                                       .tint = player_accent_color(tank.player_index),
@@ -544,7 +550,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         rasterizer_.draw_mesh(assets_.tree_trunk, wope::DrawParams3D{.model = tm});
 
         bool tank_underneath = false;
-        for (const auto& tp : tank_world_positions) {
+        for (const auto& tp : tank_world_positions_) {
             if (std::abs(tp.x - wpos.x) < 1.35F && std::abs(tp.z - wpos.z) < 1.35F) {
                 tank_underneath = true;
                 break;

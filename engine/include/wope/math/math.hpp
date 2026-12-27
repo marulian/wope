@@ -378,11 +378,17 @@ constexpr Vec3& operator/=(Vec3& v, f32 s) noexcept {
 }
 
 [[nodiscard]] inline Mat4 mat4_look_at(Vec3 eye, Vec3 target, Vec3 up) noexcept {
-    const Vec3 f = normalized(target - eye);
+    Vec3 f = normalized(target - eye);
+    if (length_sq(f) <= 1.0e-8F) {
+        f = Vec3{0.0F, 0.0F, -1.0F};
+    }
     Vec3 s = normalized(cross(f, up));
     if (length_sq(s) <= 1.0e-8F) {
-        // Fallback up vector when looking nearly straight along `up`.
+        // Fallback up vectors when looking nearly straight along `up`.
         s = normalized(cross(f, Vec3{0.0F, 0.0F, -1.0F}));
+        if (length_sq(s) <= 1.0e-8F) {
+            s = normalized(cross(f, Vec3{1.0F, 0.0F, 0.0F}));
+        }
     }
     const Vec3 u = cross(s, f);
 

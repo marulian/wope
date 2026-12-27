@@ -534,6 +534,10 @@ void Assets3D::build() {
     spawn_star = build_spawn_star_mesh();
     shield_dome = build_shield_dome_mesh();
 
+    player_gem.clear();
+    player_gem.append_octahedron({0.0F, 0.0F, 0.0F}, {0.55F, 0.72F, 0.55F},
+                                 wope::Color{255U, 255U, 255U, 255U});
+
     explosion_core.clear();
     // Bright incandescent central burst + diagonal flame spikes protruding outward.
     explosion_core.append_octahedron({0.0F, 0.08F, 0.0F}, {0.58F, 0.62F, 0.58F},

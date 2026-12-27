@@ -466,16 +466,7 @@ void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
         const ClipVertex& b = transformed_verts_[i1];
         const ClipVertex& c = transformed_verts_[i2];
 
-        // Trivial frustum reject on all 6 planes.
-        if ((a.clip.x < -a.clip.w && b.clip.x < -b.clip.w && c.clip.x < -c.clip.w) ||
-            (a.clip.x > a.clip.w && b.clip.x > b.clip.w && c.clip.x > c.clip.w) ||
-            (a.clip.y < -a.clip.w && b.clip.y < -b.clip.w && c.clip.y < -c.clip.w) ||
-            (a.clip.y > a.clip.w && b.clip.y > b.clip.w && c.clip.y > c.clip.w) ||
-            (a.clip.z > a.clip.w && b.clip.z > b.clip.w && c.clip.z > c.clip.w)) {
-            continue;
-        }
-
-        // Near-plane clipping: keep vertices with d = z_clip + w_clip >= 0 and w > 0.
+        // Near-plane clipping status: keep vertices with d = z_clip + w_clip >= 0 and w > 0.
         const f32 d0 = a.clip.z + a.clip.w;
         const f32 d1 = b.clip.z + b.clip.w;
         const f32 d2 = c.clip.z + c.clip.w;
@@ -483,9 +474,21 @@ void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
         const bool in1 = d1 >= 0.0F && b.clip.w > 1.0e-5F;
         const bool in2 = d2 >= 0.0F && c.clip.w > 1.0e-5F;
 
+        if (!in0 && !in1 && !in2) {
+            continue;
+        }
+
         if (in0 && in1 && in2) {
+            // Safe to run clip-space frustum reject now that all three vertices have w > 0.
+            if ((a.clip.x < -a.clip.w && b.clip.x < -b.clip.w && c.clip.x < -c.clip.w) ||
+                (a.clip.x > a.clip.w && b.clip.x > b.clip.w && c.clip.x > c.clip.w) ||
+                (a.clip.y < -a.clip.w && b.clip.y < -b.clip.w && c.clip.y < -c.clip.w) ||
+                (a.clip.y > a.clip.w && b.clip.y > b.clip.w && c.clip.y > c.clip.w) ||
+                (a.clip.z > a.clip.w && b.clip.z > b.clip.w && c.clip.z > c.clip.w)) {
+                continue;
+            }
             rasterize_clipped_triangle(a, b, c, params);
-        } else if (in0 || in1 || in2) {
+        } else {
             // Sutherland-Hodgman clip against near plane (produces 3 or 4 vertices).
             std::array<ClipVertex, 3> poly_in = {a, b, c};
             std::array<f32, 3> dists = {d0, d1, d2};
@@ -541,11 +544,7 @@ void Rasterizer3D::rasterize_clipped_triangle(const ClipVertex& v0, const ClipVe
     const f32 sy2 = (0.5F - v2.clip.y * inv_w2 * 0.5F) * fh;
     const f32 sz2 = v2.clip.z * inv_w2 * 0.5F + 0.5F;
 
-    // In screen space (+Y downward), a CCW 3D front-facing triangle has negative signed area
-    // under edge_func(v0, v1, v2) = (x2-x0)*(y1-y0) - (y2-y0)*(x1-x0).
-    // Wait: let's check with (0,0), (1,0), (0,-1) [CCW in Y-up -> (0,0), (1,0), (0,1) in Y-down? No, Y-up (0,1) is Y-down (0,0) and Y-up (0,0) is Y-down (0,1)!]:
-    // Y-up CCW: v0=(0,0), v1=(1,0), v2=(0,1). In Y-down: v0=(0,1), v1=(1,1), v2=(0,0).
-    // edge_func(v0, v1, v2) = (0-0)*(1-1) - (0-1)*(1-0) = +1 > 0!
+    // Front-facing CCW triangles in Y-up NDC map to positive signed area in Y-down screen space.
     f32 area = edge_func(sx0, sy0, sx1, sy1, sx2, sy2);
     if (std::abs(area) < 1.0e-4F) {
         return;

@@ -244,18 +244,22 @@ protected:
             return;
         }
 
-        // Single-player stage quick-select (1-3) for jumping directly between all three 3D arenas.
-        if (input().is_key_pressed(wope::KeyCode::Num1)) {
-            load_single_player_stage(0U, false);
-            return;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Num2)) {
-            load_single_player_stage(1U, false);
-            return;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Num3)) {
-            load_single_player_stage(2U, false);
-            return;
+        // Single-player stage quick-select (1-3) for jumping between all three 3D arenas.
+        if (state.phase != tank_u_3d::GamePhase::Paused) {
+            const bool reset_run = (state.phase == tank_u_3d::GamePhase::GameOver ||
+                                    state.phase == tank_u_3d::GamePhase::Victory);
+            if (input().is_key_pressed(wope::KeyCode::Num1)) {
+                load_single_player_stage(0U, reset_run);
+                return;
+            }
+            if (input().is_key_pressed(wope::KeyCode::Num2)) {
+                load_single_player_stage(1U, reset_run);
+                return;
+            }
+            if (input().is_key_pressed(wope::KeyCode::Num3)) {
+                load_single_player_stage(2U, reset_run);
+                return;
+            }
         }
 
         // Drop-in local co-op: Gamepad 1..3 Start/South or 'X' key adds a player (up to 4P).
@@ -573,13 +577,16 @@ private:
                 wope::draw_pixel_text(renderer(), {342.0F, 5.0F}, you_buf,
                                       tank_u_3d::player_accent_color(shown_slot), 1);
             }
-        } else if (state.freeze_timer > 0.0F) {
-            wope::draw_pixel_text(renderer(), {346.0F, 5.0F}, "FREEZE!", tank_u_3d::kColCyan, 1);
+        }
+        if (state.freeze_timer > 0.0F) {
+            wope::ui::draw_centered_text(renderer(), 436.0F, 5.0F, "FREEZE!", tank_u_3d::kColCyan,
+                                         1);
         } else if (state.shovel_timer > 0.0F) {
-            wope::draw_pixel_text(renderer(), {338.0F, 5.0F}, "STEEL HQ", tank_u_3d::kColGold, 1);
+            wope::ui::draw_centered_text(renderer(), 436.0F, 5.0F, "STEEL HQ", tank_u_3d::kColGold,
+                                         1);
         } else {
-            wope::draw_pixel_text(renderer(), {402.0F, 5.0F}, "TANK U 3D", tank_u_3d::kColOrange,
-                                  1);
+            wope::ui::draw_centered_text(renderer(), 436.0F, 5.0F, "TANK U 3D",
+                                         tank_u_3d::kColOrange, 1);
         }
 
         // --- Right sidebar (x = 398..474, y = 16..344) ---

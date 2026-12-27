@@ -27,7 +27,7 @@ struct Particle3D {
 };
 
 /// Self-contained 3D top-down perspective renderer for Tank U 3D (headless-capable for tests).
-class TankU3DRenderer {
+class TankU3DRenderer : wope::NonCopyable {
 public:
     TankU3DRenderer() = default;
 
@@ -73,7 +73,7 @@ private:
 
     CameraPreset camera_preset_{CameraPreset::Tactical3D};
     wope::f32 camera_pitch_deg_{61.0F};
-    wope::f32 camera_dist_{38.5F};
+    wope::f32 camera_dist_{40.5F};
     wope::f32 camera_fov_deg_{40.0F};
     wope::Vec3 camera_focus_{13.0F, 0.0F, 13.7F};
 
@@ -81,7 +81,9 @@ private:
     wope::f32 shake_trauma_{0.0F};
     wope::u32 fx_rng_{0x51A7BEEFU};
     bool debug_wireframes_{false};
+    wope::usize particle_overwrite_idx_{0U};
     std::vector<Particle3D> particles_{};
+    std::vector<wope::Vec3> tank_world_positions_{};
 };
 
 }  // namespace tank_u_3d
