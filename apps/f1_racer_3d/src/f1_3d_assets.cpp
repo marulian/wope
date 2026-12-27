@@ -873,7 +873,8 @@ void build_living_and_fx_meshes(F1AssetLibrary3D& lib) {
 [[nodiscard]] wope::Color tint_ground_for_weather(wope::Color c, f1_racer::WeatherType weather,
                                                   f1_racer::SurfaceType surface, bool is_ice_track,
                                                   wope::u32 x, wope::u32 y, wope::u32 h,
-                                                  f1_racer::TrackTheme theme) noexcept {
+                                                  f1_racer::TrackTheme theme,
+                                                  bool allow_puddles = true) noexcept {
     auto clamp_u8 = [](wope::i32 v) noexcept -> wope::u8 {
         return static_cast<wope::u8>(std::clamp(v, 0, 255));
     };
@@ -898,18 +899,20 @@ void build_living_and_fx_meshes(F1AssetLibrary3D& lib) {
                 clamp_u8((static_cast<wope::i32>(c.b) * 95) / 100 + 4), 255U};
     }
 
-    // Rain: darker soaked surfaces + glossy wet puddles on asphalt.
+    // Rain: darker soaked surfaces + glossy wet puddles on inner asphalt (never over edge lines).
     if (surface == f1_racer::SurfaceType::Asphalt) {
-        constexpr wope::u32 kPuddleCell = 14U;
-        const wope::u32 px = x / kPuddleCell;
-        const wope::u32 py = y / kPuddleCell;
-        const wope::u32 ph = wope::hash_2d(px + 131U, py + 977U);
-        const wope::i32 lx = static_cast<wope::i32>(x % kPuddleCell) - 7;
-        const wope::i32 ly = static_cast<wope::i32>(y % kPuddleCell) - 7;
-        if (((ph & 15U) == 0U) && (lx * lx + ly * ly <= 22)) {
-            const bool glint = ((x + y) & 3U) == 0U && (h & 3U) == 0U;
-            return glint ? wope::Color{122U, 152U, 182U, 255U}
-                         : wope::Color{42U, 56U, 72U, 255U};
+        if (allow_puddles) {
+            constexpr wope::u32 kPuddleCell = 14U;
+            const wope::u32 px = x / kPuddleCell;
+            const wope::u32 py = y / kPuddleCell;
+            const wope::u32 ph = wope::hash_2d(px + 131U, py + 977U);
+            const wope::i32 lx = static_cast<wope::i32>(x % kPuddleCell) - 7;
+            const wope::i32 ly = static_cast<wope::i32>(y % kPuddleCell) - 7;
+            if (((ph & 15U) == 0U) && (lx * lx + ly * ly <= 22)) {
+                const bool glint = ((x + y) & 3U) == 0U && (h & 3U) == 0U;
+                return glint ? wope::Color{122U, 152U, 182U, 255U}
+                             : wope::Color{42U, 56U, 72U, 255U};
+            }
         }
         return {clamp_u8((static_cast<wope::i32>(c.r) * 68) / 100),
                 clamp_u8((static_cast<wope::i32>(c.g) * 74) / 100),
@@ -1339,8 +1342,9 @@ wope::Texture3D build_circuit_ground_texture_3d(const f1_racer::TrackData& track
                 }
             }
 
+            const bool allow_puddles = (!is_bridge && off_abs < road_hw - 2.5F);
             col = tint_ground_for_weather(col, weather, cell.surface, pal.is_ice_track, px, py, h,
-                                          theme);
+                                          theme, allow_puddles);
             buf.set_pixel(static_cast<wope::i32>(px), static_cast<wope::i32>(py), col);
         }
     }

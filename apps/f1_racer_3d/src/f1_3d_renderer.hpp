@@ -43,7 +43,9 @@ public:
     [[nodiscard]] wope::f32 zoom() const noexcept { return zoom_; }
 
     void add_camera_trauma(wope::f32 amount) noexcept { camera_rig_.add_trauma(amount); }
-    void set_lightning_flash(wope::f32 intensity) noexcept { lightning_flash_ = intensity; }
+    void set_lightning_flash(wope::f32 intensity) noexcept {
+        lightning_flash_ = intensity < 0.0F ? 0.0F : (intensity > 1.0F ? 1.0F : intensity);
+    }
 
     void update(wope::f32 dt, entt::registry& registry, const f1_racer::TrackData& track,
                 f1_racer::RaceStateComponent& state, entt::entity local_car);
@@ -57,12 +59,13 @@ public:
     [[nodiscard]] const CircuitScene3D& circuit_scene() const noexcept { return scene_; }
     [[nodiscard]] wope::usize active_particle_count() const noexcept { return particles_.size(); }
     [[nodiscard]] wope::usize skid_count() const noexcept { return skids_.size(); }
+    [[nodiscard]] wope::f32 visual_clock() const noexcept { return visual_clock_; }
 
 private:
     void add_skid_mark(wope::Vec3 pos, wope::f32 yaw, wope::Color color);
     void update_birds(wope::f32 dt, const entt::registry& registry,
                       const f1_racer::TrackData& track, f1_racer::RaceStateComponent& state);
-    void render_props(wope::Vec3 cam_focus, wope::f32 cull_dist_sq);
+    void render_props(wope::Vec3 cam_focus, wope::f32 cull_radius);
     void render_destructibles(const f1_racer::TrackData& track,
                               const f1_racer::RaceStateComponent& state, wope::Vec3 cam_focus,
                               wope::f32 cull_dist_sq);

@@ -307,11 +307,10 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                                const f1_racer::TrackData& track,
                                f1_racer::RaceStateComponent& state, entt::entity local_car) {
     const wope::f32 clamped_dt = std::clamp(dt, 0.0F, 0.1F);
-    visual_clock_ += clamped_dt;
-    state.visual_clock = visual_clock_;
-
     const bool paused = (state.phase == f1_racer::RacePhase::Paused);
     if (!paused) {
+        visual_clock_ += clamped_dt;
+        state.visual_clock = visual_clock_;
         particles_.update(clamped_dt, 0.05F, 0.32F, 0.72F);
         update_birds(clamped_dt, registry, track, state);
     }
@@ -600,7 +599,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
     }
 }
 
-void F1Racer3DRenderer::render_props(wope::Vec3 cam_focus, wope::f32 cull_dist_sq) {
+void F1Racer3DRenderer::render_props(wope::Vec3 cam_focus, wope::f32 cull_radius) {
     const f1_racer::TrackTheme theme = scene_.theme;
 
     const std::array<std::pair<wope::Color, bool>, 5> planet_pal = {{
@@ -625,7 +624,7 @@ void F1Racer3DRenderer::render_props(wope::Vec3 cam_focus, wope::f32 cull_dist_s
 
     for (const auto& inst : scene_.props) {
         const wope::f32 d2 = dist_sq_xz(inst.world_pos, cam_focus);
-        const wope::f32 max_r = std::sqrt(cull_dist_sq) + inst.cull_radius;
+        const wope::f32 max_r = cull_radius + inst.cull_radius;
         if (d2 > max_r * max_r) {
             continue;
         }
@@ -1052,7 +1051,9 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     rasterizer_.set_light(atm.light);
 
     const wope::Vec3 cam_focus = camera_rig_.current_focus();
-    const wope::f32 cull_radius = 44.0F / std::max(0.65F, zoom_);
+    const wope::f32 base_cull =
+        (preset_ == CameraViewPreset3D::DynamicChase) ? 58.0F : 48.0F;
+    const wope::f32 cull_radius = base_cull / std::max(0.65F, zoom_);
     const wope::f32 cull_dist_sq = cull_radius * cull_radius;
 
     // 1. Textured circuit ground plane.
@@ -1104,7 +1105,7 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     }
 
     // 4. Static 3D trackside props, destructibles, spectators.
-    render_props(cam_focus, cull_dist_sq);
+    render_props(cam_focus, cull_radius);
     render_destructibles(track, state, cam_focus, cull_dist_sq);
     render_spectators(track, cam_focus, cull_dist_sq);
 
