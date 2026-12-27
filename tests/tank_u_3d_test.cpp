@@ -104,7 +104,8 @@ int test_stages_and_3d_assets() {
     if (assets.basic_enemy.hull.empty() || assets.fast_enemy.hull.empty() ||
         assets.power_enemy.hull.empty() || assets.armor_enemy.hull.empty() ||
         assets.eagle_alive.empty() || assets.eagle_dead.empty() ||
-        assets.tree_canopy.empty() || assets.shield_dome.empty()) {
+        assets.tree_canopy.empty() || assets.shield_dome.empty() ||
+        assets.player_gem.empty()) {
         return 16;
     }
     for (const auto& pu_mesh : assets.powerup_icons) {
@@ -428,6 +429,173 @@ int test_multiplayer_rollback_zero_desync() {
     return 0;
 }
 
+int test_rollback_across_stage_transition() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    tank_u_3d::TankU3DRenderer ren{};
+    ren.initialize(tank_u_3d::kViewportWidth, tank_u_3d::kViewportHeight);
+
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 0U,
+            .match_seed = tank_u_3d::encode_match_seed(0U, 0x57A6E03D00ULL),
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    const std::array<wope::PlayerInputFrame, 2> idle{};
+    for (wope::u32 tick = 0U; tick < 50U; ++tick) {
+        sim.advance_tick(tick, idle);
+    }
+
+    // Mutate a Stage 0 tile to verify tilemap + 3D terrain mesh restoration across rollback.
+    auto& state_s0 = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    auto& map_s0 = reg.get<wope::components::TilemapComponent>(state_s0.tilemap_entity);
+    const wope::usize probe_idx = 4U * tank_u_3d::kGridSize + 4U;
+    const wope::u16 mutated_tile =
+        (map_s0.tiles[probe_idx] == static_cast<wope::u16>(tank_u_3d::TileType::Empty))
+            ? static_cast<wope::u16>(tank_u_3d::TileType::Steel)
+            : static_cast<wope::u16>(tank_u_3d::TileType::Empty);
+    map_s0.tiles[probe_idx] = mutated_tile;
+    ++state_s0.map_revision;
+
+    const wope::u32 rev_s0 = state_s0.map_revision;
+    const wope::u64 hash_s0 = wope::net::compute_simulation_hash(sim);
+    std::vector<wope::u8> snap_s0{};
+    {
+        wope::net::ByteWriter writer{snap_s0};
+        sim.save_state(writer);
+    }
+
+    // Render Stage 0 (builds cached Stage 0 3D terrain mesh).
+    ren.render(reg, state_s0);
+    const std::vector<wope::u8> stage0_pixels = ren.color_buffer().bytes();
+
+    // Advance into Stage 1 through the simulation stage transition path.
+    state_s0.request_next_stage = true;
+    sim.advance_tick(50U, idle);
+
+    const auto& state_s1 = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    if (state_s1.stage_index != 1U || state_s1.map_revision <= rev_s0) {
+        return 70;
+    }
+    const wope::u32 rev_s1 = state_s1.map_revision;
+
+    // Render Stage 1 (rebuilds cached 3D terrain for Stage 1 -> distinct frame).
+    ren.render(reg, state_s1);
+    if (ren.color_buffer().bytes() == stage0_pixels) {
+        return 71;
+    }
+
+    // Roll back across the stage boundary to Stage 0 snapshot.
+    {
+        wope::net::ByteReader reader{snap_s0};
+        if (!sim.load_state(reader)) {
+            return 72;
+        }
+    }
+
+    const auto& state_restored = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    if (state_restored.stage_index != 0U || state_restored.map_revision <= rev_s1 ||
+        wope::net::compute_simulation_hash(sim) != hash_s0) {
+        return 73;
+    }
+    const auto& map_restored =
+        reg.get<wope::components::TilemapComponent>(state_restored.tilemap_entity);
+    if (map_restored.tiles[probe_idx] != mutated_tile) {
+        return 74;
+    }
+    const auto stage0_def = tank_u_3d::load_stage(0U);
+    if (reg.view<tank_u_3d::ForestTileComponent>().size() != stage0_def.forest_positions.size()) {
+        return 75;
+    }
+
+    // Re-rendering with the same renderer must detect map_revision bump, rebuild Stage 0 terrain,
+    // and match the pre-transition Stage 0 framebuffer byte-for-byte.
+    ren.render(reg, state_restored);
+    if (ren.color_buffer().bytes() != stage0_pixels) {
+        return 76;
+    }
+    return 0;
+}
+
+int test_multiplayer_disconnect_ai_takeover() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 0U,
+            .match_seed = tank_u_3d::encode_match_seed(0U, 0x2233445500ULL),
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    const std::array<wope::PlayerInputFrame, 2> idle_inputs{};
+    for (wope::u32 i = 0U; i < 45U; ++i) {
+        sim.advance_tick(i, idle_inputs);
+    }
+    const auto& st_before = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    const entt::entity p2_before = st_before.player_entities[1];
+    if (p2_before == entt::null || !reg.valid(p2_before)) {
+        return 80;
+    }
+    const wope::Vec3 pos_before =
+        reg.get<wope::components::TransformComponent>(p2_before).position;
+
+    wope::net::WebTransport tp{10U};
+    wope::net::RollbackConfig rcfg{};
+    rcfg.player_count = 2U;
+    rcfg.local_player_index = 0U;
+    rcfg.player_peers = {10U, 20U};
+    rcfg.host_peer = 10U;
+    rcfg.disconnect_timeout_s = 5.0F;
+    wope::net::RollbackSession rb{sim, tp, rcfg};
+
+    std::vector<wope::u8> lv_wire{};
+    wope::net::encode_leave_room(wope::net::LeaveRoomPacket{.player_slot = 1U}, lv_wire);
+    tp.inject_incoming_packet(20U, lv_wire);
+
+    for (wope::u32 i = 0U; i < 60U; ++i) {
+        (void)rb.advance_frame(make_test_tank_input(0U, i), 1.0F / 60.0F);
+    }
+
+    if (rb.stats().current_tick != 60U || rb.stats().stall_frames != 0U) {
+        return 81;
+    }
+    if ((rb.stats().disconnected_mask & 2U) == 0U) {
+        return 82;
+    }
+    const auto& st_after = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    if (!st_after.player_autopilot[1]) {
+        return 83;
+    }
+    const entt::entity p2_after = st_after.player_entities[1];
+    if (p2_after != entt::null && reg.valid(p2_after)) {
+        const wope::Vec3 pos_after =
+            reg.get<wope::components::TransformComponent>(p2_after).position;
+        if (std::abs(pos_after.x - pos_before.x) < 1.0F &&
+            std::abs(pos_after.y - pos_before.y) < 1.0F) {
+            std::fprintf(stderr, "Disconnected P2 tank did not move under autopilot\n");
+            return 84;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -441,6 +609,12 @@ int main() {
         return rc;
     }
     if (const int rc = test_multiplayer_rollback_zero_desync(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_rollback_across_stage_transition(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_multiplayer_disconnect_ai_takeover(); rc != 0) {
         return rc;
     }
     return 0;

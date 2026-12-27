@@ -2860,6 +2860,79 @@ int main() {
         if (rast.stats().triangles_rasterized == 0U || rast.stats().pixels_shaded == 0U) {
             return 107;
         }
+
+        // Degenerate mat4_look_at inputs (eye == target, or view direction parallel to up)
+        // must produce finite, non-zero orthonormal basis matrices rather than NaNs.
+        const auto check_finite_mat4 = [](const wope::Mat4& m) noexcept -> bool {
+            for (wope::f32 v : m.elements) {
+                if (!std::isfinite(v)) {
+                    return false;
+                }
+            }
+            const auto row_len = [&](wope::usize r) noexcept -> wope::f32 {
+                const wope::f32 a = m.elements[0U * 4U + r];
+                const wope::f32 b = m.elements[1U * 4U + r];
+                const wope::f32 c = m.elements[2U * 4U + r];
+                return std::sqrt(a * a + b * b + c * c);
+            };
+            return std::abs(row_len(0U) - 1.0F) < 1.0e-3F &&
+                   std::abs(row_len(1U) - 1.0F) < 1.0e-3F &&
+                   std::abs(row_len(2U) - 1.0F) < 1.0e-3F;
+        };
+        if (!check_finite_mat4(wope::mat4_look_at({1.0F, 2.0F, 3.0F}, {1.0F, 2.0F, 3.0F},
+                                                  {0.0F, 1.0F, 0.0F})) ||
+            !check_finite_mat4(wope::mat4_look_at({0.0F, 10.0F, 0.0F}, {0.0F, 0.0F, 0.0F},
+                                                  {0.0F, 1.0F, 0.0F})) ||
+            !check_finite_mat4(wope::mat4_look_at({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F},
+                                                  {0.0F, 0.0F, 0.0F}))) {
+            return 107;
+        }
+
+        // Near-plane clipping: triangles straddling behind the camera (clip w < 0) must not be
+        // falsely frustum-culled and must rasterize visible front portions accurately.
+        rast.set_camera(wope::Camera3D{
+            .eye = {0.0F, 0.0F, 5.0F},
+            .target = {0.0F, 0.0F, 0.0F},
+            .up = {0.0F, 1.0F, 0.0F},
+            .fov_y_rad = 0.80F,
+            .near_z = 1.0F,
+            .far_z = 50.0F,
+        });
+
+        const auto make_v = [](wope::Vec3 pos, wope::Color col) noexcept -> wope::Vertex3D {
+            return wope::Vertex3D{
+                .position = pos,
+                .normal = {0.0F, 0.0F, 1.0F},
+                .uv = {0.0F, 0.0F},
+                .color = col,
+            };
+        };
+
+        // Case A: 1 vertex behind camera (z = 7 > eye.z = 5 -> clip w < 0), 2 vertices in front.
+        rast.clear({10U, 12U, 16U, 255U});
+        wope::Mesh3D straddle_one{};
+        const wope::Color cyan_col{32U, 210U, 240U, 255U};
+        straddle_one.append_triangle(make_v({-3.0F, -2.0F, 0.0F}, cyan_col),
+                                     make_v({3.0F, -2.0F, 0.0F}, cyan_col),
+                                     make_v({0.0F, 4.0F, 7.0F}, cyan_col));
+        rast.draw_mesh(straddle_one, wope::DrawParams3D{.unlit = true});
+        const wope::Color clip1_px = rast.color_buffer().get_pixel(48, 48);
+        if (clip1_px.b < 180U || clip1_px.g < 160U || rast.stats().triangles_rasterized == 0U) {
+            return 107;
+        }
+
+        // Case B: 2 vertices behind camera (z = 7 -> clip w < 0), 1 vertex in front.
+        rast.clear({10U, 12U, 16U, 255U});
+        wope::Mesh3D straddle_two{};
+        const wope::Color gold_col{240U, 180U, 40U, 255U};
+        straddle_two.append_triangle(make_v({0.0F, -3.0F, 0.0F}, gold_col),
+                                     make_v({6.0F, 4.0F, 7.0F}, gold_col),
+                                     make_v({-6.0F, 4.0F, 7.0F}, gold_col));
+        rast.draw_mesh(straddle_two, wope::DrawParams3D{.unlit = true});
+        const wope::Color clip2_px = rast.color_buffer().get_pixel(48, 48);
+        if (clip2_px.r < 180U || clip2_px.g < 140U || rast.stats().triangles_rasterized == 0U) {
+            return 107;
+        }
     }
 
     return 0;

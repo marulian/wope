@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -14,8 +15,16 @@
 namespace wope {
 
 struct Renderer::Impl {
+    struct TextureRecord {
+        SDL_Texture* texture{nullptr};
+        u32 width{0U};
+        u32 height{0U};
+        TextureAlphaMode alpha_mode{TextureAlphaMode::Opaque};
+        bool streaming{false};
+    };
+
     SDL_Renderer* renderer{nullptr};
-    std::unordered_map<u32, SDL_Texture*> textures{};
+    std::unordered_map<u32, TextureRecord> textures{};
     u32 next_texture_id{1};
 };
 
@@ -72,9 +81,9 @@ void Renderer::shutdown() {
         SDL_SetRenderTarget(impl_->renderer, nullptr);
     }
 
-    for (auto& [id, texture] : impl_->textures) {
-        if (texture != nullptr) {
-            SDL_DestroyTexture(texture);
+    for (auto& [id, rec] : impl_->textures) {
+        if (rec.texture != nullptr) {
+            SDL_DestroyTexture(rec.texture);
         }
     }
     impl_->textures.clear();
@@ -148,13 +157,21 @@ TextureHandle Renderer::create_texture_rgba(u32 width, u32 height, const u8* rgb
     }
 
     const u32 id = impl_->next_texture_id++;
-    impl_->textures.emplace(id, texture);
+    impl_->textures.emplace(id, Impl::TextureRecord{
+                                    .texture = texture,
+                                    .width = width,
+                                    .height = height,
+                                    .alpha_mode = alpha_mode,
+                                    .streaming = false,
+                                });
     return TextureHandle{id};
 }
 
 TextureHandle Renderer::create_streaming_texture_rgba(u32 width, u32 height, ScaleMode scale_mode,
                                                      TextureAlphaMode alpha_mode) {
-    if (impl_ == nullptr || impl_->renderer == nullptr || width == 0U || height == 0U) {
+    if (impl_ == nullptr || impl_->renderer == nullptr || width == 0U || height == 0U ||
+        width > static_cast<u32>(std::numeric_limits<int>::max() / 4) ||
+        height > static_cast<u32>(std::numeric_limits<int>::max())) {
         return TextureHandle{};
     }
 
@@ -178,37 +195,57 @@ TextureHandle Renderer::create_streaming_texture_rgba(u32 width, u32 height, Sca
     }
 
     const u32 id = impl_->next_texture_id++;
-    impl_->textures.emplace(id, texture);
+    impl_->textures.emplace(id, Impl::TextureRecord{
+                                    .texture = texture,
+                                    .width = width,
+                                    .height = height,
+                                    .alpha_mode = alpha_mode,
+                                    .streaming = true,
+                                });
     return TextureHandle{id};
 }
 
 bool Renderer::update_texture_rgba(TextureHandle handle, u32 width, u32 height,
                                    const u8* rgba_pixels, TextureAlphaMode alpha_mode) {
     if (!handle.valid() || impl_ == nullptr || impl_->renderer == nullptr ||
-        rgba_pixels == nullptr || width == 0U || height == 0U) {
+        rgba_pixels == nullptr || width == 0U || height == 0U ||
+        width > static_cast<u32>(std::numeric_limits<int>::max() / 4)) {
         return false;
     }
 
     const auto it = impl_->textures.find(handle.id);
-    if (it == impl_->textures.end() || it->second == nullptr) {
+    if (it == impl_->textures.end() || it->second.texture == nullptr || !it->second.streaming) {
         return false;
     }
 
+    const Impl::TextureRecord& rec = it->second;
+    if (width != rec.width || height != rec.height) {
+        Log::write(LogLevel::Error, "Renderer",
+                   "update_texture_rgba dimension mismatch with allocated streaming texture");
+        return false;
+    }
+
+    // Never relax a Cutout texture to Opaque; always sanitize if either the texture or request uses Cutout.
+    const TextureAlphaMode effective_mode =
+        (rec.alpha_mode == TextureAlphaMode::Cutout || alpha_mode == TextureAlphaMode::Cutout)
+            ? TextureAlphaMode::Cutout
+            : TextureAlphaMode::Opaque;
+
     const int pitch = static_cast<int>(width * 4U);
-    if (alpha_mode == TextureAlphaMode::Opaque) {
+    if (effective_mode == TextureAlphaMode::Opaque) {
         // Opaque streaming textures use SDL_BLENDMODE_NONE (alpha ignored by GPU), avoiding a full-frame copy.
-        if (!SDL_UpdateTexture(it->second, nullptr, rgba_pixels, pitch)) {
+        if (!SDL_UpdateTexture(rec.texture, nullptr, rgba_pixels, pitch)) {
             Log::write(LogLevel::Error, "Renderer", SDL_GetError());
             return false;
         }
         return true;
     }
 
-    const auto sanitized = sanitize_texture_alpha_rgba(width, height, rgba_pixels, alpha_mode);
+    const auto sanitized = sanitize_texture_alpha_rgba(width, height, rgba_pixels, effective_mode);
     if (sanitized.empty()) {
         return false;
     }
-    if (!SDL_UpdateTexture(it->second, nullptr, sanitized.data(), pitch)) {
+    if (!SDL_UpdateTexture(rec.texture, nullptr, sanitized.data(), pitch)) {
         Log::write(LogLevel::Error, "Renderer", SDL_GetError());
         return false;
     }
@@ -241,7 +278,13 @@ TextureHandle Renderer::create_render_target(u32 width, u32 height, ScaleMode sc
     }
 
     const u32 id = impl_->next_texture_id++;
-    impl_->textures.emplace(id, texture);
+    impl_->textures.emplace(id, Impl::TextureRecord{
+                                    .texture = texture,
+                                    .width = width,
+                                    .height = height,
+                                    .alpha_mode = alpha_mode,
+                                    .streaming = false,
+                                });
     return TextureHandle{id};
 }
 
@@ -258,8 +301,8 @@ void Renderer::set_render_target(TextureHandle target) {
     }
 
     const auto it = impl_->textures.find(target.id);
-    if (it != impl_->textures.end() && it->second != nullptr) {
-        if (!SDL_SetRenderTarget(impl_->renderer, it->second)) {
+    if (it != impl_->textures.end() && it->second.texture != nullptr) {
+        if (!SDL_SetRenderTarget(impl_->renderer, it->second.texture)) {
             Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
         }
     }
@@ -285,8 +328,8 @@ void Renderer::destroy_texture(TextureHandle handle) {
 
     const auto it = impl_->textures.find(handle.id);
     if (it != impl_->textures.end()) {
-        if (it->second != nullptr) {
-            SDL_DestroyTexture(it->second);
+        if (it->second.texture != nullptr) {
+            SDL_DestroyTexture(it->second.texture);
         }
         impl_->textures.erase(it);
     }
@@ -299,7 +342,7 @@ void Renderer::draw_texture(TextureHandle texture, const RectF& src, const RectF
     }
 
     const auto it = impl_->textures.find(texture.id);
-    if (it == impl_->textures.end() || it->second == nullptr) {
+    if (it == impl_->textures.end() || it->second.texture == nullptr) {
         return;
     }
 
@@ -314,7 +357,7 @@ void Renderer::draw_texture(TextureHandle texture, const RectF& src, const RectF
         sdl_flip = SDL_FLIP_VERTICAL;
     }
 
-    SDL_RenderTextureRotated(impl_->renderer, it->second, src_ptr, &sdl_dst, 0.0, nullptr,
+    SDL_RenderTextureRotated(impl_->renderer, it->second.texture, src_ptr, &sdl_dst, 0.0, nullptr,
                              sdl_flip);
 }
 

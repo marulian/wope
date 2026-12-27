@@ -42,7 +42,8 @@ struct TerrainMeshSet {
 };
 
 /// Procedural 3D textures and meshes shared across Tank U 3D rendering.
-struct Assets3D {
+/// Non-copyable because Texture3DView members reference the sibling PixelBuffer storage.
+struct Assets3D : wope::NonCopyable {
     // Procedural pixel-art 3D surface textures (owned CPU RGBA buffers + non-owning views).
     wope::PixelBuffer brick_buf{};
     wope::PixelBuffer steel_buf{};
@@ -79,6 +80,7 @@ struct Assets3D {
     wope::Mesh3D bullet_piercing{};
     wope::Mesh3D spawn_star{};
     wope::Mesh3D shield_dome{};
+    wope::Mesh3D player_gem{};
     wope::Mesh3D explosion_core{};
     wope::Mesh3D explosion_outer{};
     wope::Mesh3D powerup_pedestal{};
