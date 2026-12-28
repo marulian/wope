@@ -76,6 +76,13 @@ private:
     return z ^ (z >> 31U);
 }
 
+/// Deterministic 64-to-32-bit non-zero seed mixer derived from `mix_seed_u64`.
+[[nodiscard]] constexpr u32 mix_seed_u32(u64 seed) noexcept {
+    const u64 mixed64 = mix_seed_u64(seed);
+    const u32 mixed32 = static_cast<u32>((mixed64 ^ (mixed64 >> 32U)) & 0xFFFFFFFFULL);
+    return mixed32 != 0U ? mixed32 : 0x9E3779B9U;
+}
+
 /// Generates a non-deterministic runtime seed from monotonic and wall clocks with an optional salt.
 [[nodiscard]] inline u64 make_runtime_seed(u64 salt = 0ULL) noexcept {
     const auto now_steady = static_cast<u64>(

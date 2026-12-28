@@ -129,6 +129,19 @@ constexpr Vec2& operator/=(Vec2& v, f32 s) noexcept {
     return Vec2{v.x * inv_len, v.y * inv_len};
 }
 
+/// Normalizes `v`, returning `fallback` when `v` is near-zero or non-finite.
+[[nodiscard]] inline Vec2 normalized_or(Vec2 v, Vec2 fallback = Vec2{1.0F, 0.0F}) noexcept {
+    if (!std::isfinite(v.x) || !std::isfinite(v.y)) {
+        return fallback;
+    }
+    const f32 len_sq = length_sq(v);
+    if (!std::isfinite(len_sq) || len_sq <= 1.0e-8F) {
+        return fallback;
+    }
+    const f32 inv_len = 1.0F / std::sqrt(len_sq);
+    return Vec2{v.x * inv_len, v.y * inv_len};
+}
+
 [[nodiscard]] constexpr Vec2 lerp(Vec2 a, Vec2 b, f32 t) noexcept {
     return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
 }
@@ -205,6 +218,24 @@ inline constexpr f32 kTwoPi = 6.28318530F;
 /// (result in `[0, period / 2]`). Returns `|a - b|` when `period <= 0`.
 [[nodiscard]] inline f32 wrapped_distance(f32 a, f32 b, f32 period) noexcept {
     return std::abs(wrapped_delta(a, b, period));
+}
+
+/// Rotates `current_rad` toward `target_rad` along the shortest angular arc by at most
+/// `max_delta_rad`, wrapping the result into `[-pi, +pi]`. Finite-guarded.
+[[nodiscard]] inline f32 move_toward_angle(f32 current_rad, f32 target_rad,
+                                           f32 max_delta_rad) noexcept {
+    if (!std::isfinite(current_rad)) {
+        return 0.0F;
+    }
+    const f32 wrapped_cur = wrap_angle(std::fmod(current_rad, kTwoPi));
+    if (!std::isfinite(target_rad) || !std::isfinite(max_delta_rad) || max_delta_rad <= 0.0F) {
+        return wrapped_cur;
+    }
+    const f32 delta = wrapped_delta(wrapped_cur, target_rad, kTwoPi);
+    if (std::abs(delta) <= max_delta_rad) {
+        return wrap_angle(std::fmod(target_rad, kTwoPi));
+    }
+    return wrap_angle(wrapped_cur + std::clamp(delta, -max_delta_rad, max_delta_rad));
 }
 
 /// Framerate-independent exponential smoothing factor `1 - exp(-rate * dt)` clamped to `[0, 1]`.
@@ -324,6 +355,19 @@ constexpr Vec3& operator/=(Vec3& v, f32 s) noexcept {
     const f32 len_sq = length_sq(v);
     if (len_sq <= 1.0e-10F) {
         return Vec3{0.0F, 0.0F, 0.0F};
+    }
+    const f32 inv_len = 1.0F / std::sqrt(len_sq);
+    return Vec3{v.x * inv_len, v.y * inv_len, v.z * inv_len};
+}
+
+/// Normalizes `v`, returning `fallback` when `v` is near-zero or non-finite.
+[[nodiscard]] inline Vec3 normalized_or(Vec3 v, Vec3 fallback = Vec3{0.0F, 0.0F, -1.0F}) noexcept {
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) {
+        return fallback;
+    }
+    const f32 len_sq = length_sq(v);
+    if (!std::isfinite(len_sq) || len_sq <= 1.0e-10F) {
+        return fallback;
     }
     const f32 inv_len = 1.0F / std::sqrt(len_sq);
     return Vec3{v.x * inv_len, v.y * inv_len, v.z * inv_len};
