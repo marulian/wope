@@ -27,6 +27,27 @@ inline constexpr wope::f32 kBridgeDeckY = 0.24F;
 inline constexpr wope::f32 kOverpassDeckY = 2.25F;
 inline constexpr wope::f32 kOverpassDeckThickness = 0.40F;
 
+/// Smoothly blends ground height (0.0) into ocean-bridge deck height (kBridgeDeckY)
+/// across the island shoreline band so bridge crossings never pop vertically.
+[[nodiscard]] inline wope::f32 smooth_bridge_base_y(const f1_racer::TrackData& track,
+                                                    wope::Vec2 sim_pos) noexcept {
+    if (track.palette.theme != f1_racer::TrackTheme::Islands || track.land_zones.empty()) {
+        return 0.0F;
+    }
+    const wope::f32 sd = track.land_signed_distance(sim_pos);
+    constexpr wope::f32 kRampStart = -12.0F;
+    constexpr wope::f32 kRampEnd = 2.0F;
+    if (sd <= kRampStart) {
+        return 0.0F;
+    }
+    if (sd >= kRampEnd) {
+        return kBridgeDeckY;
+    }
+    const wope::f32 t = (sd - kRampStart) / (kRampEnd - kRampStart);
+    const wope::f32 s = t * t * (3.0F - 2.0F * t);
+    return s * kBridgeDeckY;
+}
+
 /// Computes the 3D world Y surface height for a track spline sample (flat ground, ocean bridge, or sloped overpass).
 [[nodiscard]] inline wope::f32 sample_deck_y(const f1_racer::SplineSample& smp) noexcept {
     const wope::f32 base_y = smp.is_bridge ? kBridgeDeckY : 0.0F;
@@ -42,10 +63,21 @@ inline constexpr wope::f32 kOverpassDeckThickness = 0.40F;
     if (out_pitch_rad != nullptr) {
         *out_pitch_rad = 0.0F;
     }
+    const bool use_smooth_bridge =
+        (track.palette.theme == f1_racer::TrackTheme::Islands && !track.land_zones.empty());
     const auto tq = track.sample_at(sim_pos, layer);
     if (!track.has_overpass || track.samples.empty() || track.total_length <= 1.0F) {
-        return tq.on_bridge ? kBridgeDeckY : 0.0F;
+        return use_smooth_bridge ? smooth_bridge_base_y(track, sim_pos)
+                                 : (tq.on_bridge ? kBridgeDeckY : 0.0F);
     }
+
+    auto eval_sample_y = [&](const f1_racer::SplineSample& s) noexcept -> wope::f32 {
+        const wope::f32 base_y =
+            use_smooth_bridge ? smooth_bridge_base_y(track, s.pos)
+                              : (s.is_bridge ? kBridgeDeckY : 0.0F);
+        const wope::f32 elev = (s.elevation < 0.0F) ? 0.0F : (s.elevation > 1.0F ? 1.0F : s.elevation);
+        return base_y + elev * (kOverpassDeckY - base_y);
+    };
 
     // Refine discrete grid spline_s by projecting onto the local spline tangent for buttery-smooth ramps.
     const f1_racer::SplineSample base_smp = track.sample_at_distance(tq.spline_s);
@@ -53,19 +85,13 @@ inline constexpr wope::f32 kOverpassDeckThickness = 0.40F;
     const wope::f32 along = (raw_along < -12.0F) ? -12.0F : (raw_along > 12.0F ? 12.0F : raw_along);
     const wope::f32 exact_s = tq.spline_s + along;
     const f1_racer::SplineSample smp = track.sample_at_distance(exact_s);
-    const wope::f32 deck_y = sample_deck_y(smp);
+    const wope::f32 deck_y = eval_sample_y(smp);
 
     if (out_pitch_rad != nullptr) {
         constexpr wope::f32 kProbeSim = 7.5F;
         const f1_racer::SplineSample ahead = track.sample_at_distance(exact_s + kProbeSim);
         const f1_racer::SplineSample behind = track.sample_at_distance(exact_s - kProbeSim);
-        const wope::f32 base_now = smp.is_bridge ? kBridgeDeckY : 0.0F;
-        const wope::f32 span_y = kOverpassDeckY - base_now;
-        const wope::f32 e_ahead =
-            (ahead.elevation < 0.0F) ? 0.0F : (ahead.elevation > 1.0F ? 1.0F : ahead.elevation);
-        const wope::f32 e_behind =
-            (behind.elevation < 0.0F) ? 0.0F : (behind.elevation > 1.0F ? 1.0F : behind.elevation);
-        const wope::f32 dy = (e_ahead - e_behind) * span_y;
+        const wope::f32 dy = eval_sample_y(ahead) - eval_sample_y(behind);
         if (std::abs(dy) > 0.0005F) {
             const wope::f32 dy_ds = dy / (2.0F * kProbeSim * kWorldScale);
             const wope::Vec2 car_fwd = wope::angle_to_vec2(car_heading);
