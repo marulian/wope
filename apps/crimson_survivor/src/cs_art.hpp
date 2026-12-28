@@ -34,10 +34,10 @@ inline constexpr wope::u32 kBossSpriteSize = 32U;
 inline constexpr wope::u32 kBossSheetWidth = 2U * kBossSpriteSize;
 inline constexpr wope::u32 kBossSheetHeight = 2U * kBossSpriteSize;
 
-// Props, projectiles, gems, pickups & multi-stage destructibles: 8 cols x 5 rows (16x16 each).
+// Props, projectiles, gems, pickups, destructibles & cutout smoke puffs: 8 cols x 6 rows (16x16 each).
 inline constexpr wope::u32 kPropSpriteSize = 16U;
 inline constexpr wope::u32 kPropSheetCols = 8U;
-inline constexpr wope::u32 kPropSheetRows = 5U;
+inline constexpr wope::u32 kPropSheetRows = 6U;
 inline constexpr wope::u32 kPropSheetWidth = kPropSheetCols * kPropSpriteSize;
 inline constexpr wope::u32 kPropSheetHeight = kPropSheetRows * kPropSpriteSize;
 
@@ -81,6 +81,10 @@ inline constexpr wope::u32 kTorchFlicker = 36U;
 inline constexpr wope::u32 kScorchDecal = 37U;
 inline constexpr wope::u32 kAshDecal = 38U;
 inline constexpr wope::u32 kEmberDecal = 39U;
+
+// Row 5: Pre-baked 4-stage progressive cutout Bayer smoke puffs (ash: 40..43, crimson: 44..47).
+inline constexpr wope::u32 kSmokeBase = 40U;
+inline constexpr wope::u32 kSmokeCrimsonBase = 44U;
 }  // namespace prop_index
 
 [[nodiscard]] constexpr wope::u32 destructible_prop_sprite_index(DestructiblePropKind kind,

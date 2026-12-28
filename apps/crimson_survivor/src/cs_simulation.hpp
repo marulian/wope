@@ -166,7 +166,7 @@ private:
     void fire_lightning(const ComputedPlayerStats& stats, wope::u8 level);
 
     void damage_enemy(entt::entity entity, wope::f32 amount, WeaponType source_weapon,
-                      wope::Vec2 knockback_vec, bool is_crit);
+                      wope::Vec2 knockback_vec, bool is_crit, bool record_weapon_damage = true);
     void kill_enemy(entt::entity entity, const EnemyComponent& enemy, wope::Vec2 pos);
     void damage_player(wope::f32 raw_damage);
     void heal_player(wope::f32 amount);
@@ -209,6 +209,12 @@ private:
     std::vector<RadialBurstFx> radial_bursts_{};
     std::vector<SmokePuffFx> smoke_puffs_{};
     std::vector<ImpactFlashFx> impact_flashes_{};
+
+    // Reusable per-tick entity scratch buffers (zero steady-state heap allocations).
+    std::vector<entt::entity> scratch_enemies_{};
+    std::vector<entt::entity> scratch_props_{};
+    std::vector<entt::entity> scratch_projectiles_{};
+    std::vector<entt::entity> scratch_doomed_{};
 };
 
 }  // namespace crimson_survivor

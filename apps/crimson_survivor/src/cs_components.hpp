@@ -168,6 +168,7 @@ struct DestructiblePropComponent {
     wope::f32 max_hp{12.0F};
     wope::f32 radius{6.5F};
     wope::f32 hit_flash_timer{0.0F};
+    wope::f32 orbital_hit_cd{0.0F};
     wope::f32 shake_timer{0.0F};
     wope::f32 anim_timer{0.0F};
     wope::f32 anim_duration{0.38F};

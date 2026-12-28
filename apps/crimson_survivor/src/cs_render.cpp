@@ -55,66 +55,43 @@ void draw_icon(wope::Renderer& renderer, wope::TextureHandle icons_tex, wope::u3
     return std::string(buf);
 }
 
-void draw_cutout_smoke_puff(wope::Renderer& renderer, Vec2 center, const SmokePuffFx& puff) {
+void draw_cutout_smoke_puff(wope::Renderer& renderer, wope::TextureHandle props_tex, Vec2 center,
+                            const SmokePuffFx& puff) {
     const wope::f32 t = std::clamp(puff.age / std::max(0.05F, puff.max_life), 0.0F, 1.0F);
-    const wope::f32 r_f = puff.radius * (0.78F + 0.55F * t);
-    const wope::i32 r = std::max<wope::i32>(2, static_cast<wope::i32>(std::round(r_f)));
-    const wope::f32 side = puff.flip_x ? -1.0F : 1.0F;
-    const wope::i32 cx = static_cast<wope::i32>(std::round(center.x));
-    const wope::i32 cy = static_cast<wope::i32>(std::round(center.y));
+    wope::u32 stage = 0U;
+    if (t >= 0.80F) {
+        stage = 3U;
+    } else if (t >= 0.56F) {
+        stage = 2U;
+    } else if (t >= 0.28F) {
+        stage = 1U;
+    }
 
-    if (t < 0.28F) {
-        // Dense dark rising core with secondary lobe and subtle mid-tone crest.
-        renderer.draw_circle_filled({static_cast<wope::f32>(cx), static_cast<wope::f32>(cy)}, r,
-                                    puff.dark_color);
-        renderer.draw_circle_filled(
-            {static_cast<wope::f32>(cx) + side * 2.0F, static_cast<wope::f32>(cy) - 1.0F},
-            std::max<wope::i32>(1, r - 1), puff.dark_color);
-        renderer.draw_circle_filled(
-            {static_cast<wope::f32>(cx) - side, static_cast<wope::f32>(cy) - 1.0F},
-            std::max<wope::i32>(1, r / 2), puff.mid_color);
+    const wope::f32 sx = std::round(center.x);
+    const wope::f32 sy = std::round(center.y);
+    if (props_tex.valid()) {
+        const bool warm_crimson =
+            (static_cast<wope::i32>(puff.mid_color.r) - static_cast<wope::i32>(puff.mid_color.b)) >
+            24;
+        const wope::u32 base_idx =
+            warm_crimson ? prop_index::kSmokeCrimsonBase : prop_index::kSmokeBase;
+        const RectF src = wope::components::sprite_grid_rect(base_idx + stage, kPropSheetCols,
+                                                             kPropSpriteSize, kPropSpriteSize);
+        const wope::FlipMode flip =
+            puff.flip_x ? wope::FlipMode::Horizontal : wope::FlipMode::None;
+        renderer.draw_texture(props_tex, src, RectF{sx - 8.0F, sy - 8.0F, 16.0F, 16.0F}, flip);
         return;
     }
 
-    if (t < 0.56F) {
-        // Billowing mid-grey plume with dark underside and lightening crest.
-        renderer.draw_circle_filled(
-            {static_cast<wope::f32>(cx), static_cast<wope::f32>(cy) + 1.0F}, r, puff.dark_color);
-        renderer.draw_circle_filled({static_cast<wope::f32>(cx), static_cast<wope::f32>(cy)}, r,
-                                    puff.mid_color);
-        renderer.draw_circle_filled(
-            {static_cast<wope::f32>(cx) + side * 2.0F, static_cast<wope::f32>(cy) - 1.0F},
-            std::max<wope::i32>(1, r - 1), puff.mid_color);
-        renderer.draw_circle_filled(
-            {static_cast<wope::f32>(cx) - side, static_cast<wope::f32>(cy) - 2.0F},
-            std::max<wope::i32>(1, r / 2), puff.light_color);
-        return;
-    }
-
-    // Stages 2 & 3: Cutout Bayer-dithered thinning light smoke (strictly opaque 1:1 pixels).
-    const bool sparse = (t >= 0.80F);
-    const wope::i32 r2 = r * r;
-    for (wope::i32 dy = -r; dy <= r; ++dy) {
-        for (wope::i32 dx = -r; dx <= r; ++dx) {
-            const wope::i32 d2 = dx * dx + dy * dy;
-            if (d2 > r2) {
-                continue;
-            }
-            const wope::i32 px = cx + dx;
-            const wope::i32 py = cy + dy;
-            if (sparse) {
-                if (((px & 1) == 0) && ((py & 1) == 0)) {
-                    renderer.draw_point({static_cast<wope::f32>(px), static_cast<wope::f32>(py)},
-                                        puff.light_color);
-                }
-            } else {
-                if (((px + py) & 1) == 0) {
-                    const Color col = (dy > 1) ? puff.mid_color : puff.light_color;
-                    renderer.draw_point({static_cast<wope::f32>(px), static_cast<wope::f32>(py)},
-                                        col);
-                }
-            }
-        }
+    // Lightweight headless/no-atlas fallback (single primitive, zero per-pixel draw_point loops).
+    const Color fallback_col =
+        (stage == 0U) ? puff.dark_color : ((stage == 1U) ? puff.mid_color : puff.light_color);
+    const wope::i32 r = std::max<wope::i32>(
+        2, static_cast<wope::i32>(std::round(puff.radius * (0.78F + 0.40F * t))));
+    if (stage < 2U) {
+        renderer.draw_circle_filled({sx, sy}, r, fallback_col);
+    } else {
+        renderer.draw_circle_outline({sx, sy}, r, fallback_col);
     }
 }
 
@@ -413,7 +390,7 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         if (!wope::components::is_visible_on_canvas(c, {20.0F, 20.0F}, canvas_sz, 16.0F)) {
             continue;
         }
-        draw_cutout_smoke_puff(renderer_, c, puff);
+        draw_cutout_smoke_puff(renderer_, textures_.props, c, puff);
     }
 
     // 9. Floating damage & heal numbers.
@@ -572,18 +549,17 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
                           static_cast<wope::f32>(kScreenWidth),
                           static_cast<wope::f32>(kPlayfieldHeight)};
 
-    // 0. Cutout-safe 2D screen SFX: action speedlines & pulsing low-HP / boss danger vignette.
+    // 0. Cutout-safe 2D screen SFX: action speedlines & pulsing low-HP / boss danger vignette
+    // clipped strictly to the playfield below the top HUD bar (y = kHudHeight..kScreenHeight).
     const SpeedlinesSnapshot speed = sim.compute_speedlines_state();
     if (speed.intensity > 0.01F) {
-        wope::fx::draw_screen_speedlines(renderer, static_cast<wope::i32>(kScreenWidth),
-                                         static_cast<wope::i32>(kScreenHeight), speed.intensity,
-                                         ui_clock_sec, speed.color);
+        wope::fx::draw_screen_speedlines(renderer, playfield, speed.intensity, ui_clock_sec,
+                                         speed.color);
     }
     const wope::f32 danger = sim.compute_danger_vignette_intensity();
     if (danger > 0.01F) {
-        wope::fx::draw_screen_danger_vignette(renderer, static_cast<wope::i32>(kScreenWidth),
-                                              static_cast<wope::i32>(kScreenHeight), danger,
-                                              ui_clock_sec, Color{220U, 32U, 42U, 255U});
+        wope::fx::draw_screen_danger_vignette(renderer, playfield, danger, ui_clock_sec,
+                                              Color{220U, 32U, 42U, 255U});
     }
 
     // 1. Cutout-safe screen flash effects.
