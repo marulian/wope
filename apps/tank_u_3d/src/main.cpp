@@ -17,7 +17,7 @@ class TankU3DApp final : public wope::Application {
 public:
     TankU3DApp()
         : wope::Application(wope::ApplicationConfig{
-              .title = "WOPE - Tank U 3D (WASD Drive, Space Fire, C Camera, 1-3 Stages, M Mute)",
+              .title = "WOPE - Tank U 3D (WASD Drive, Space Fire, C Camera, 1-4 Stages, M Mute)",
               .width = tank_u_3d::kScreenWidth * tank_u_3d::kWindowScale,
               .height = tank_u_3d::kScreenHeight * tank_u_3d::kWindowScale,
               .logical_width = 0U,
@@ -188,6 +188,8 @@ protected:
                         online_.select_stage(1U);
                     } else if (input().is_key_pressed(wope::KeyCode::Num3)) {
                         online_.select_stage(2U);
+                    } else if (input().is_key_pressed(wope::KeyCode::Num4)) {
+                        online_.select_stage(3U);
                     } else if (input().is_key_pressed(wope::KeyCode::Left) ||
                                input().is_key_pressed(wope::KeyCode::A)) {
                         const wope::u32 prev_id =
@@ -241,7 +243,7 @@ protected:
             return;
         }
 
-        // Single-player stage quick-select (1-3) for jumping between all three 3D arenas.
+        // Single-player stage quick-select (1-4) for jumping between all four 3D arenas.
         if (state.phase != tank_u_3d::GamePhase::Paused) {
             const bool reset_run = (state.phase == tank_u_3d::GamePhase::GameOver ||
                                     state.phase == tank_u_3d::GamePhase::Victory);
@@ -255,6 +257,10 @@ protected:
             }
             if (input().is_key_pressed(wope::KeyCode::Num3)) {
                 load_single_player_stage(2U, reset_run);
+                return;
+            }
+            if (input().is_key_pressed(wope::KeyCode::Num4)) {
+                load_single_player_stage(3U, reset_run);
                 return;
             }
         }
@@ -335,6 +341,24 @@ protected:
                         static_cast<wope::f32>(tank_u_3d::kViewportY),
                         static_cast<wope::f32>(tank_u_3d::kViewportWidth),
                         static_cast<wope::f32>(tank_u_3d::kViewportHeight)});
+
+        // Pursuit Danger Screen SFX when the Giant Colossus closes in!
+        if (state.giant.active && state.giant.alive && state.phase == tank_u_3d::GamePhase::Playing) {
+            const wope::f32 danger = renderer3d_.pursuit_danger_01();
+            if (danger > 0.05F) {
+                wope::fx::draw_screen_danger_vignette(
+                    renderer(), static_cast<wope::i32>(tank_u_3d::kScreenWidth),
+                    static_cast<wope::i32>(tank_u_3d::kScreenHeight), danger,
+                    renderer3d_.anim_time(), wope::Color{224U, 32U, 36U, 255U});
+            }
+            if (danger > 0.35F) {
+                const wope::f32 speed_i = std::clamp((danger - 0.35F) / 0.65F, 0.0F, 1.0F);
+                wope::fx::draw_screen_speedlines(
+                    renderer(), static_cast<wope::i32>(tank_u_3d::kScreenWidth),
+                    static_cast<wope::i32>(tank_u_3d::kScreenHeight), speed_i,
+                    renderer3d_.anim_time(), wope::Color{255U, 198U, 174U, 255U});
+            }
+        }
 
         render_hud(reg, state);
         render_phase_overlay(state);
@@ -490,6 +514,68 @@ private:
                         {261.63F, 196.0F, 0.32F, 0.20F, wope::SynthWaveform::Square, 0.32F},
                     }};
                     audio_.play_sequence(kOver);
+                    break;
+                }
+                case tank_u_3d::SimEventKind::PropHit:
+                    audio_.play_tone(wope::ToneParams{
+                        .freq_start_hz = 280.0F,
+                        .freq_end_hz = 130.0F,
+                        .duration_sec = 0.06F,
+                        .volume = 0.14F,
+                        .waveform = wope::SynthWaveform::Noise,
+                    });
+                    break;
+                case tank_u_3d::SimEventKind::PropDestroyed:
+                    audio_.play_tone(wope::ToneParams{
+                        .freq_start_hz = 210.0F,
+                        .freq_end_hz = 62.0F,
+                        .duration_sec = 0.15F,
+                        .volume = 0.20F,
+                        .waveform = wope::SynthWaveform::Noise,
+                    });
+                    break;
+                case tank_u_3d::SimEventKind::BarrelExplosion: {
+                    static constexpr std::array<wope::ToneParams, 2> kBarrel = {{
+                        {190.0F, 44.0F, 0.24F, 0.26F, wope::SynthWaveform::Noise, 0.0F},
+                        {130.0F, 38.0F, 0.22F, 0.22F, wope::SynthWaveform::Triangle, 0.05F},
+                    }};
+                    audio_.play_sequence(kBarrel);
+                    break;
+                }
+                case tank_u_3d::SimEventKind::GiantFootstep:
+                    audio_.play_tone(wope::ToneParams{
+                        .freq_start_hz = 96.0F,
+                        .freq_end_hz = 38.0F,
+                        .duration_sec = 0.11F,
+                        .volume = 0.18F,
+                        .waveform = wope::SynthWaveform::Triangle,
+                    });
+                    break;
+                case tank_u_3d::SimEventKind::GiantHit:
+                    audio_.play_tone(wope::ToneParams{
+                        .freq_start_hz = 520.0F,
+                        .freq_end_hz = 180.0F,
+                        .duration_sec = 0.09F,
+                        .volume = 0.19F,
+                        .waveform = wope::SynthWaveform::Square,
+                    });
+                    break;
+                case tank_u_3d::SimEventKind::GiantStomp: {
+                    static constexpr std::array<wope::ToneParams, 2> kStomp = {{
+                        {140.0F, 34.0F, 0.26F, 0.28F, wope::SynthWaveform::Noise, 0.0F},
+                        {92.0F, 28.0F, 0.22F, 0.26F, wope::SynthWaveform::Triangle, 0.04F},
+                    }};
+                    audio_.play_sequence(kStomp);
+                    break;
+                }
+                case tank_u_3d::SimEventKind::GiantDestroyed: {
+                    static constexpr std::array<wope::ToneParams, 4> kTitanFall = {{
+                        {220.0F, 48.0F, 0.28F, 0.28F, wope::SynthWaveform::Noise, 0.0F},
+                        {160.0F, 40.0F, 0.28F, 0.26F, wope::SynthWaveform::Noise, 0.18F},
+                        {130.0F, 32.0F, 0.34F, 0.28F, wope::SynthWaveform::Noise, 0.36F},
+                        {98.0F, 28.0F, 0.40F, 0.26F, wope::SynthWaveform::Triangle, 0.50F},
+                    }};
+                    audio_.play_sequence(kTitanFall);
                     break;
                 }
             }
@@ -672,7 +758,8 @@ private:
         renderer().draw_texture(hud_icons_tex_, wope::RectF{16.0F, 0.0F, 8.0F, 8.0F},
                                 wope::RectF{422.0F, 220.0F, 8.0F, 8.0F});
         char stage_buf[16]{};
-        std::snprintf(stage_buf, sizeof(stage_buf), "%u/3", state.stage_index + 1U);
+        std::snprintf(stage_buf, sizeof(stage_buf), "%u/%u", state.stage_index + 1U,
+                      tank_u_3d::kStageCount);
         wope::draw_pixel_text(renderer(), {434.0F, 221.0F}, stage_buf, tank_u_3d::kColWhite, 1);
 
         // 3D Camera preset indicator.
@@ -693,7 +780,7 @@ private:
 
         // Co-op drop-in / stage hint.
         if (!state.is_multiplayer) {
-            wope::ui::draw_centered_text(renderer(), 436.0F, 316.0F, "1-3:MAP",
+            wope::ui::draw_centered_text(renderer(), 436.0F, 316.0F, "1-4:MAP",
                                          tank_u_3d::kColSilverDark, 1);
             wope::ui::draw_centered_text(renderer(), 436.0F, 328.0F, "X:+COOP",
                                          tank_u_3d::kColSilverDark, 1);
@@ -712,8 +799,60 @@ private:
         } else {
             wope::draw_pixel_text(
                 renderer(), {10.0F, 349.0F},
-                "WASD/ARROWS:DRIVE  SPACE/Z:FIRE  C:CAMERA  1-3:STAGE  P:PAUSE  R:RESET  B:DBG",
+                "WASD/ARROWS:DRIVE  SPACE/Z:FIRE  C:CAMERA  1-4:STAGE  P:PAUSE  R:RESET  B:DBG",
                 tank_u_3d::kColSilverDark, 1);
+        }
+
+        // Giant Enemy Boss HP bar & proximity "COLOSSUS NEAR!" pulse over top of 3D viewport.
+        if (state.giant.active && (state.giant.alive || state.giant.dying) &&
+            state.phase == tank_u_3d::GamePhase::Playing) {
+            constexpr wope::f32 kBarX = 84.0F;
+            constexpr wope::f32 kBarY = 22.0F;
+            constexpr wope::f32 kBarW = 232.0F;
+            constexpr wope::f32 kBarH = 16.0F;
+            wope::ui::draw_panel(renderer(), {kBarX, kBarY, kBarW, kBarH},
+                                 wope::Color{18U, 12U, 16U, 255U}, tank_u_3d::kColRed);
+            wope::draw_pixel_text(renderer(), {kBarX + 5.0F, kBarY + 5.0F}, "COLOSSUS",
+                                  tank_u_3d::kColGoldLight, 1);
+
+            const wope::f32 fill_x = kBarX + 62.0F;
+            const wope::f32 fill_y = kBarY + 4.0F;
+            const wope::f32 fill_max_w = 128.0F;
+            const wope::f32 fill_h = 8.0F;
+            renderer().draw_rect_filled({fill_x, fill_y, fill_max_w, fill_h},
+                                        wope::Color{44U, 18U, 22U, 255U});
+            const wope::f32 ratio =
+                state.giant.max_hp > 0
+                    ? std::clamp(static_cast<wope::f32>(state.giant.hp) /
+                                     static_cast<wope::f32>(state.giant.max_hp),
+                                 0.0F, 1.0F)
+                    : 0.0F;
+            const wope::Color hp_col =
+                (ratio <= 0.5F) ? tank_u_3d::kColOrange : tank_u_3d::kColRed;
+            if (ratio > 0.0F) {
+                renderer().draw_rect_filled({fill_x, fill_y, std::round(fill_max_w * ratio), fill_h},
+                                            hp_col);
+            }
+            renderer().draw_rect_outline({fill_x, fill_y, fill_max_w, fill_h},
+                                         tank_u_3d::kColSilverDark);
+            char hp_buf[16]{};
+            std::snprintf(hp_buf, sizeof(hp_buf), "%2d/%2d", std::max(0, state.giant.hp),
+                          state.giant.max_hp);
+            wope::draw_pixel_text(renderer(), {fill_x + fill_max_w + 5.0F, kBarY + 5.0F}, hp_buf,
+                                  tank_u_3d::kColWhite, 1);
+
+            if (state.giant.alive && renderer3d_.pursuit_danger_01() > 0.35F) {
+                const bool flash_on =
+                    static_cast<int>(renderer3d_.anim_time() * 8.0F) % 2 == 0;
+                const wope::Color warn_border =
+                    flash_on ? tank_u_3d::kColRed : tank_u_3d::kColGold;
+                const wope::Color warn_text =
+                    flash_on ? tank_u_3d::kColWhite : tank_u_3d::kColGoldLight;
+                wope::ui::draw_panel(renderer(), {138.0F, kBarY + 20.0F, 124.0F, 14.0F},
+                                     tank_u_3d::kColRedDark, warn_border);
+                wope::ui::draw_centered_text(renderer(), 200.0F, kBarY + 24.0F,
+                                             "COLOSSUS NEAR!", warn_text, 1);
+            }
         }
 
         // Transient status banner at top of 3D viewport.
@@ -741,7 +880,7 @@ private:
                 .slot_accent_colors = accents,
                 .occupied_label = "PLAYER",
                 .empty_label = "OPEN SLOT",
-                .host_hint_line1 = "1-3: STAGE   SPACE: READY",
+                .host_hint_line1 = "1-4: STAGE   SPACE: READY",
                 .host_hint_line2 = "ENTER: START   ESC: LEAVE",
                 .guest_hint_line1 = "SPACE: TOGGLE READY",
                 .guest_hint_line2 = "ESC: LEAVE ROOM",

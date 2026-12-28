@@ -29,7 +29,7 @@ struct TankU3DSimConfig {
 class TankU3DSimulation final : public wope::net::ISimulation {
 public:
     static constexpr wope::f32 kFixedDt = 1.0F / 60.0F;
-    static constexpr wope::u8 kSnapshotVersion = 1U;
+    static constexpr wope::u8 kSnapshotVersion = 2U;
 
     explicit TankU3DSimulation(entt::registry& registry);
 
@@ -67,6 +67,7 @@ private:
     EnemyTankAISystem enemy_ai_sys_;
     TankBlockingSystem blocking_sys_{};
     wope::systems::CollisionSystem collision_sys_;
+    GiantEnemySystem giant_sys_;
     BulletSystem bullet_sys_;
     PowerUpSystem powerup_sys_;
 

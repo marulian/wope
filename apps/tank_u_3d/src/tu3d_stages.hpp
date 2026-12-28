@@ -19,12 +19,19 @@ struct StageTheme3D {
     wope::DirectionalLight3D light{};
 };
 
+struct PropPlacement {
+    PropKind kind{PropKind::SupplyCrate};
+    wope::Vec2 sim_pos{0.0F, 0.0F};
+};
+
 struct StageDefinition {
     const char* name{};
     std::vector<wope::u16> tiles{};
     std::vector<wope::Vec2> forest_positions{};
+    std::vector<PropPlacement> props{};
     std::vector<TankKind> enemy_wave{};
     StageTheme3D theme{};
+    bool has_giant_enemy{false};
 };
 
 [[nodiscard]] StageDefinition load_stage(wope::u32 stage_index);

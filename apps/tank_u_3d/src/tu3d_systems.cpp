@@ -14,6 +14,7 @@
 #include "wope/ecs/components/transform.hpp"
 #include "wope/platform/input.hpp"
 #include "wope/platform/input_frame.hpp"
+#include "wope/renderer/anim3d.hpp"
 
 namespace tank_u_3d {
 
@@ -270,8 +271,9 @@ void trigger_game_over(TankU3DStateComponent& state, std::vector<SimEvent>& sim_
 }
 
 void check_stage_clear(TankU3DStateComponent& state, std::vector<SimEvent>& sim_events) noexcept {
+    const bool giant_remaining = state.giant.active && (state.giant.alive || state.giant.dying);
     if (state.phase == GamePhase::Playing && state.enemies_alive == 0U &&
-        state.enemies_remaining_to_spawn == 0U) {
+        state.enemies_remaining_to_spawn == 0U && !giant_remaining) {
         if (state.stage_index + 1U >= kStageCount) {
             state.phase = GamePhase::Victory;
             emit_event(state, sim_events, SimEvent{.kind = SimEventKind::Victory});
@@ -292,6 +294,433 @@ void sort_by_key(std::vector<SortedEntity>& items) {
     std::sort(items.begin(), items.end(), [](const SortedEntity& a, const SortedEntity& b) {
         return a.key < b.key;
     });
+}
+
+[[nodiscard]] wope::f32 wrap_angle_rad(wope::f32 a) noexcept {
+    while (a > wope::kPi) {
+        a -= wope::kTwoPi;
+    }
+    while (a < -wope::kPi) {
+        a += wope::kTwoPi;
+    }
+    return a;
+}
+
+[[nodiscard]] wope::Vec2 safe_normalize_2d(wope::Vec2 v, wope::Vec2 fallback = {0.0F, 1.0F}) noexcept {
+    const wope::f32 len_sq = v.x * v.x + v.y * v.y;
+    if (len_sq > 1.0e-5F) {
+        const wope::f32 inv = 1.0F / std::sqrt(len_sq);
+        return {v.x * inv, v.y * inv};
+    }
+    return fallback;
+}
+
+void destroy_player_tank(entt::registry& registry, TankU3DStateComponent& state,
+                         entt::entity entity, TankComponent& tank, wope::Vec2 center,
+                         std::vector<SimEvent>& sim_events) {
+    if (!tank.alive || !tank.is_player) {
+        return;
+    }
+    tank.alive = false;
+    tank.hp = 0;
+    spawn_explosion(registry, state, center, true);
+    emit_event(state, sim_events,
+               SimEvent{.kind = SimEventKind::TankDestroyed,
+                        .sim_pos = center,
+                        .tank_sim_id = tank.sim_id,
+                        .is_player = true});
+
+    const wope::u32 p_idx = tank.player_index % kMaxPlayers;
+    --state.player_lives[p_idx];
+    wope::i32 total_lives = 0;
+    for (wope::u32 i = 0U; i < kMaxPlayers; ++i) {
+        if (state.player_joined[i]) {
+            total_lives += std::max(0, state.player_lives[i]);
+        }
+    }
+    state.lives = total_lives;
+    if (state.player_lives[p_idx] > 0) {
+        queue_player_spawn(registry, state, p_idx);
+    } else if (total_lives <= 0) {
+        trigger_game_over(state, sim_events);
+    }
+
+    if (entity == state.player_entity) {
+        state.player_entity = entt::null;
+    }
+    for (auto& pe : state.player_entities) {
+        if (pe == entity) {
+            pe = entt::null;
+        }
+    }
+}
+
+void kill_giant_enemy(entt::registry& registry, TankU3DStateComponent& state,
+                      wope::u32 killer_player_idx, bool award_to_player,
+                      std::vector<SimEvent>& sim_events) {
+    auto& giant = state.giant;
+    if (!giant.active || !giant.alive) {
+        return;
+    }
+    giant.hp = 0;
+    giant.alive = false;
+    giant.dying = true;
+    giant.death_timer = 1.60F;
+    giant.sim_vel = {0.0F, 0.0F};
+    giant.gait_speed = 0.0F;
+
+    constexpr wope::u32 kBossBonus = 3000U;
+    state.score += kBossBonus;
+    ++state.stage_kills;
+    if (award_to_player) {
+        const wope::u32 p_idx = killer_player_idx % kMaxPlayers;
+        state.player_scores[p_idx] += kBossBonus;
+        ++state.player_kills[p_idx];
+    }
+
+    spawn_explosion(registry, state, giant.sim_pos, true);
+    spawn_explosion(registry, state, giant.sim_pos + wope::Vec2{-8.0F, -6.0F}, true);
+    spawn_explosion(registry, state, giant.sim_pos + wope::Vec2{8.0F, 6.0F}, true);
+    emit_event(state, sim_events,
+               SimEvent{.kind = SimEventKind::GiantDestroyed,
+                        .sim_pos = giant.sim_pos,
+                        .tank_sim_id = giant.sim_id,
+                        .hit_dir = {0.0F, 1.0F}});
+
+    // Defeating the Colossus triggers a clearing shockwave over remaining escort wave tanks.
+    state.enemies_remaining_to_spawn = 0U;
+    std::vector<SortedEntity> enemies{};
+    auto eview = registry.view<EnemyTankComponent, TankComponent,
+                               wope::components::TransformComponent>();
+    for (auto ee : eview) {
+        if (eview.get<TankComponent>(ee).alive) {
+            enemies.push_back(SortedEntity{
+                .key = eview.get<TankComponent>(ee).sim_id,
+                .entity = ee,
+            });
+        }
+    }
+    sort_by_key(enemies);
+    for (const auto& item : enemies) {
+        const auto ee = item.entity;
+        const auto& etf = registry.get<wope::components::TransformComponent>(ee);
+        const wope::Vec2 ec{etf.position.x + 8.0F, etf.position.y + 8.0F};
+        spawn_explosion(registry, state, ec, true);
+        emit_event(state, sim_events,
+                   SimEvent{.kind = SimEventKind::TankDestroyed, .sim_pos = ec});
+        if (state.enemies_alive > 0U) {
+            --state.enemies_alive;
+        }
+        registry.destroy(ee);
+    }
+    // Also clear pending enemy spawn stars so Stage 4 clears cleanly once the collapse finishes.
+    std::vector<entt::entity> enemy_spawns{};
+    auto sp_view = registry.view<SpawnEffectComponent>();
+    for (auto se : sp_view) {
+        if (!sp_view.get<SpawnEffectComponent>(se).is_player) {
+            enemy_spawns.push_back(se);
+        }
+    }
+    for (auto se : enemy_spawns) {
+        if (registry.valid(se)) {
+            if (state.enemies_alive > 0U) {
+                --state.enemies_alive;
+            }
+            registry.destroy(se);
+        }
+    }
+}
+
+void damage_giant_enemy(entt::registry& registry, TankU3DStateComponent& state, wope::i32 damage,
+                        wope::f32 stagger_sec, wope::Vec2 hit_pos, wope::Vec2 hit_dir,
+                        wope::u32 attacker_player_idx, bool from_player,
+                        std::vector<SimEvent>& sim_events) {
+    auto& giant = state.giant;
+    if (!giant.active || !giant.alive || giant.dying || damage <= 0) {
+        return;
+    }
+    giant.hp = std::max(0, giant.hp - damage);
+    giant.hit_flash_timer = 0.16F;
+    giant.stagger_timer = std::max(giant.stagger_timer, stagger_sec);
+
+    if (from_player) {
+        const wope::u32 p_idx = attacker_player_idx % kMaxPlayers;
+        state.score += 50U;
+        state.player_scores[p_idx] += 50U;
+    }
+
+    spawn_explosion(registry, state, hit_pos, damage >= 3);
+    emit_event(state, sim_events,
+               SimEvent{.kind = SimEventKind::GiantHit,
+                        .sim_pos = hit_pos,
+                        .tank_sim_id = giant.sim_id,
+                        .value = static_cast<wope::u32>(damage),
+                        .is_player = from_player,
+                        .hit_dir = safe_normalize_2d(hit_dir)});
+
+    if (giant.hp <= 0) {
+        kill_giant_enemy(registry, state, attacker_player_idx, from_player, sim_events);
+    }
+}
+
+void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& state,
+                           wope::usize initial_prop_idx, wope::u32 attacker_player_idx,
+                           bool from_player, std::vector<SimEvent>& sim_events) {
+    constexpr wope::f32 kBlastRadius = 30.0F;
+    constexpr wope::f32 kBlastRadiusSq = kBlastRadius * kBlastRadius;
+
+    std::vector<wope::usize> blast_queue{};
+    blast_queue.push_back(initial_prop_idx);
+
+    wope::components::TilemapComponent* map =
+        registry.valid(state.tilemap_entity)
+            ? registry.try_get<wope::components::TilemapComponent>(state.tilemap_entity)
+            : nullptr;
+
+    for (wope::usize qi = 0U; qi < blast_queue.size(); ++qi) {
+        const wope::usize bidx = blast_queue[qi];
+        if (bidx >= state.props.size()) {
+            continue;
+        }
+        const wope::Vec2 origin = state.props[bidx].sim_pos;
+        const wope::u32 barrel_sim_id = state.props[bidx].sim_id;
+
+        spawn_explosion(registry, state, origin, true);
+        emit_event(state, sim_events,
+                   SimEvent{.kind = SimEventKind::BarrelExplosion,
+                            .sim_pos = origin,
+                            .tank_sim_id = barrel_sim_id,
+                            .is_player = from_player});
+
+        // 1. Shatter nearby Brick tiles within blast radius (never breaks Steel or EagleBase).
+        if (map != nullptr) {
+            const wope::i32 min_tx = std::max<wope::i32>(
+                0, static_cast<wope::i32>(std::floor((origin.x - kBlastRadius) / 8.0F)));
+            const wope::i32 max_tx = std::min<wope::i32>(
+                static_cast<wope::i32>(kGridSize) - 1,
+                static_cast<wope::i32>(std::floor((origin.x + kBlastRadius) / 8.0F)));
+            const wope::i32 min_ty = std::max<wope::i32>(
+                0, static_cast<wope::i32>(std::floor((origin.y - kBlastRadius) / 8.0F)));
+            const wope::i32 max_ty = std::min<wope::i32>(
+                static_cast<wope::i32>(kGridSize) - 1,
+                static_cast<wope::i32>(std::floor((origin.y + kBlastRadius) / 8.0F)));
+            for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
+                for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
+                    const TileType tt = static_cast<TileType>(map->tile_at(tx, ty));
+                    if (tt != TileType::Brick) {
+                        continue;
+                    }
+                    const wope::Vec2 tcenter{
+                        static_cast<wope::f32>(tx * 8) + 4.0F,
+                        static_cast<wope::f32>(ty * 8) + 4.0F,
+                    };
+                    const wope::Vec2 d{tcenter.x - origin.x, tcenter.y - origin.y};
+                    if (d.x * d.x + d.y * d.y <= kBlastRadiusSq) {
+                        const wope::usize idx =
+                            static_cast<wope::usize>(ty) * map->width +
+                            static_cast<wope::usize>(tx);
+                        if (idx < map->tiles.size()) {
+                            map->tiles[idx] = static_cast<wope::u16>(TileType::Empty);
+                            ++state.map_revision;
+                            emit_event(state, sim_events,
+                                       SimEvent{.kind = SimEventKind::BrickDestroyed,
+                                                .sim_pos = tcenter,
+                                                .hit_dir = safe_normalize_2d(d)});
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Chain-detonate adjacent barrels and shatter nearby destructible props.
+        for (wope::usize pi = 0U; pi < state.props.size(); ++pi) {
+            auto& other = state.props[pi];
+            if (!other.alive) {
+                continue;
+            }
+            const wope::Vec2 d{other.sim_pos.x - origin.x, other.sim_pos.y - origin.y};
+            const wope::f32 reach = kBlastRadius + other.half_size;
+            if (d.x * d.x + d.y * d.y > reach * reach) {
+                continue;
+            }
+            const wope::Vec2 blast_dir = safe_normalize_2d(d);
+            other.hp -= 2;
+            other.hit_flash_timer = 0.14F;
+            if (other.hp <= 0) {
+                other.hp = 0;
+                other.alive = false;
+                emit_event(state, sim_events,
+                           SimEvent{.kind = SimEventKind::PropDestroyed,
+                                    .sim_pos = other.sim_pos,
+                                    .tank_sim_id = other.sim_id,
+                                    .value = static_cast<wope::u32>(other.kind),
+                                    .is_player = from_player,
+                                    .hit_dir = blast_dir});
+                if (other.kind == PropKind::ExplosiveBarrel) {
+                    blast_queue.push_back(pi);
+                }
+            } else {
+                emit_event(state, sim_events,
+                           SimEvent{.kind = SimEventKind::PropHit,
+                                    .sim_pos = other.sim_pos,
+                                    .tank_sim_id = other.sim_id,
+                                    .value = static_cast<wope::u32>(other.kind),
+                                    .hit_dir = blast_dir});
+            }
+        }
+
+        // 3. Damage nearby enemy tanks within blast radius.
+        std::vector<SortedEntity> enemies{};
+        auto eview = registry.view<EnemyTankComponent, TankComponent,
+                                   wope::components::TransformComponent>();
+        for (auto ee : eview) {
+            if (eview.get<TankComponent>(ee).alive) {
+                enemies.push_back(SortedEntity{
+                    .key = eview.get<TankComponent>(ee).sim_id,
+                    .entity = ee,
+                });
+            }
+        }
+        sort_by_key(enemies);
+        for (const auto& eitem : enemies) {
+            const auto ee = eitem.entity;
+            auto& etank = registry.get<TankComponent>(ee);
+            const auto& etf = registry.get<wope::components::TransformComponent>(ee);
+            const wope::Vec2 ec{etf.position.x + 8.0F, etf.position.y + 8.0F};
+            const wope::Vec2 d{ec.x - origin.x, ec.y - origin.y};
+            const wope::f32 reach = kBlastRadius + 8.0F;
+            if (d.x * d.x + d.y * d.y > reach * reach) {
+                continue;
+            }
+            etank.hp -= 2;
+            if (etank.hp <= 0) {
+                etank.alive = false;
+                if (etank.is_bonus) {
+                    etank.is_bonus = false;
+                    spawn_random_powerup(registry, state, sim_events);
+                }
+                const auto& enemy = registry.get<EnemyTankComponent>(ee);
+                state.score += enemy.points;
+                if (from_player) {
+                    const wope::u32 killer = attacker_player_idx % kMaxPlayers;
+                    state.player_scores[killer] += enemy.points;
+                    ++state.player_kills[killer];
+                }
+                ++state.stage_kills;
+                if (state.enemies_alive > 0U) {
+                    --state.enemies_alive;
+                }
+                spawn_explosion(registry, state, ec, true);
+                emit_event(state, sim_events,
+                           SimEvent{.kind = SimEventKind::TankDestroyed,
+                                    .sim_pos = ec,
+                                    .tank_sim_id = etank.sim_id});
+                registry.destroy(ee);
+                check_stage_clear(state, sim_events);
+            } else {
+                emit_event(state, sim_events,
+                           SimEvent{.kind = SimEventKind::TankHit,
+                                    .sim_pos = ec,
+                                    .tank_sim_id = etank.sim_id});
+            }
+        }
+
+        // 4. Big bonus damage + heavy stagger to Giant Enemy if caught in the blast!
+        if (state.giant.active && state.giant.alive && !state.giant.dying) {
+            const wope::Vec2 d{state.giant.sim_pos.x - origin.x, state.giant.sim_pos.y - origin.y};
+            const wope::f32 reach = kBlastRadius + state.giant.radius + 4.0F;
+            if (d.x * d.x + d.y * d.y <= reach * reach) {
+                damage_giant_enemy(registry, state, 4, 0.85F, state.giant.sim_pos,
+                                   safe_normalize_2d(d), attacker_player_idx, from_player,
+                                   sim_events);
+            }
+        }
+    }
+}
+
+void damage_prop(entt::registry& registry, TankU3DStateComponent& state, wope::usize prop_idx,
+                 wope::i32 damage, wope::Vec2 hit_dir, wope::u32 attacker_player_idx,
+                 bool from_player, std::vector<SimEvent>& sim_events) {
+    if (prop_idx >= state.props.size()) {
+        return;
+    }
+    auto& prop = state.props[prop_idx];
+    if (!prop.alive || damage <= 0) {
+        return;
+    }
+
+    const wope::Vec2 norm_dir = safe_normalize_2d(hit_dir);
+    prop.hp -= damage;
+    prop.hit_flash_timer = 0.14F;
+
+    if (prop.hp > 0) {
+        spawn_explosion(registry, state, prop.sim_pos, false);
+        emit_event(state, sim_events,
+                   SimEvent{.kind = SimEventKind::PropHit,
+                            .sim_pos = prop.sim_pos,
+                            .tank_sim_id = prop.sim_id,
+                            .value = static_cast<wope::u32>(prop.kind),
+                            .is_player = from_player,
+                            .hit_dir = norm_dir});
+        return;
+    }
+
+    prop.hp = 0;
+    prop.alive = false;
+    if (from_player) {
+        const wope::u32 pts = (prop.kind == PropKind::WatchTower) ? 150U : 50U;
+        const wope::u32 p_idx = attacker_player_idx % kMaxPlayers;
+        state.score += pts;
+        state.player_scores[p_idx] += pts;
+    }
+
+    emit_event(state, sim_events,
+               SimEvent{.kind = SimEventKind::PropDestroyed,
+                        .sim_pos = prop.sim_pos,
+                        .tank_sim_id = prop.sim_id,
+                        .value = static_cast<wope::u32>(prop.kind),
+                        .is_player = from_player,
+                        .hit_dir = norm_dir});
+
+    if (prop.kind == PropKind::ExplosiveBarrel) {
+        detonate_barrel_chain(registry, state, prop_idx, attacker_player_idx, from_player,
+                              sim_events);
+    } else {
+        spawn_explosion(registry, state, prop.sim_pos, prop.kind == PropKind::WatchTower);
+    }
+}
+
+[[nodiscard]] bool is_giant_pos_blocked(const wope::components::TilemapComponent* map,
+                                        wope::Vec2 pos, wope::f32 radius) noexcept {
+    const wope::f32 max_c = static_cast<wope::f32>(kPlayfieldSize) - radius;
+    if (pos.x < radius || pos.y < radius || pos.x > max_c || pos.y > max_c) {
+        return true;
+    }
+    if (map == nullptr) {
+        return false;
+    }
+    // Use slightly inset body radius for steel/water so Giant glides smoothly through corridors.
+    const wope::f32 r = radius * 0.82F;
+    const wope::i32 min_tx =
+        std::max<wope::i32>(0, static_cast<wope::i32>(std::floor((pos.x - r) / 8.0F)));
+    const wope::i32 max_tx = std::min<wope::i32>(
+        static_cast<wope::i32>(kGridSize) - 1,
+        static_cast<wope::i32>(std::floor((pos.x + r) / 8.0F)));
+    const wope::i32 min_ty =
+        std::max<wope::i32>(0, static_cast<wope::i32>(std::floor((pos.y - r) / 8.0F)));
+    const wope::i32 max_ty = std::min<wope::i32>(
+        static_cast<wope::i32>(kGridSize) - 1,
+        static_cast<wope::i32>(std::floor((pos.y + r) / 8.0F)));
+
+    for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
+        for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
+            const TileType tt = static_cast<TileType>(map->tile_at(tx, ty));
+            if (tt == TileType::Steel || tt == TileType::Water || tt == TileType::EagleBase) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 [[nodiscard]] bool is_safe_to_fire_from(Direction facing, const wope::Vec3& pos) noexcept {
@@ -476,6 +905,62 @@ entt::entity create_shield_ring_entity(entt::registry& registry, const ShieldRin
         entity, wope::components::TransformComponent{.position = pos});
     registry.emplace<ShieldRingComponent>(entity, ring);
     return entity;
+}
+
+DestructibleProp make_destructible_prop(TankU3DStateComponent& state, PropKind kind,
+                                        wope::Vec2 sim_pos) noexcept {
+    DestructibleProp prop{};
+    prop.sim_id = alloc_sim_id(state);
+    prop.kind = kind;
+    prop.sim_pos = sim_pos;
+    prop.alive = true;
+    prop.hit_flash_timer = 0.0F;
+    switch (kind) {
+        case PropKind::ExplosiveBarrel:
+            prop.hp = 1;
+            prop.max_hp = 1;
+            prop.half_size = 4.2F;
+            break;
+        case PropKind::SupplyCrate:
+            prop.hp = 1;
+            prop.max_hp = 1;
+            prop.half_size = 4.6F;
+            break;
+        case PropKind::SandbagBarricade:
+            prop.hp = 2;
+            prop.max_hp = 2;
+            prop.half_size = 5.0F;
+            break;
+        case PropKind::WatchTower:
+            prop.hp = 3;
+            prop.max_hp = 3;
+            prop.half_size = 5.6F;
+            break;
+        default:
+            prop.hp = 1;
+            prop.max_hp = 1;
+            prop.half_size = 4.6F;
+            break;
+    }
+    return prop;
+}
+
+GiantEnemyState make_giant_enemy(TankU3DStateComponent& state) noexcept {
+    GiantEnemyState giant{};
+    giant.active = true;
+    giant.alive = true;
+    giant.dying = false;
+    giant.sim_id = alloc_sim_id(state);
+    giant.sim_pos = {104.0F, 34.0F};
+    giant.sim_vel = {0.0F, 0.0F};
+    giant.yaw_rad = wope::kPi;
+    giant.radius = 11.0F;
+    giant.move_speed = 48.0F;
+    giant.hp = 28;
+    giant.max_hp = 28;
+    giant.last_progress_pos = giant.sim_pos;
+    giant.steer_bias = 1;
+    return giant;
 }
 
 SpawnAndEffectsSystem::SpawnAndEffectsSystem(const std::vector<TankKind>& wave_queue,
@@ -964,16 +1449,383 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
             14.0F,
             14.0F,
         };
+        bool blocked = false;
         for (const auto& other : boxes) {
             if (other.entity != mover.entity &&
                 wope::components::rects_overlap(candidate, other.current)) {
-                vel.velocity = wope::Vec2{0.0F, 0.0F};
-                if (auto* enemy = registry.try_get<EnemyTankComponent>(mover.entity)) {
-                    enemy->ai_turn_timer = 0.0F;
-                } else if (auto* player = registry.try_get<PlayerTankComponent>(mover.entity)) {
-                    player->ai_turn_timer = 0.0F;
+                blocked = true;
+                break;
+            }
+        }
+        if (!blocked) {
+            for (const auto& prop : state->props) {
+                if (!prop.alive) {
+                    continue;
+                }
+                const wope::RectF prect{
+                    prop.sim_pos.x - prop.half_size,
+                    prop.sim_pos.y - prop.half_size,
+                    prop.half_size * 2.0F,
+                    prop.half_size * 2.0F,
+                };
+                if (wope::components::rects_overlap(candidate, prect) &&
+                    !wope::components::rects_overlap(mover.current, prect)) {
+                    blocked = true;
+                    break;
+                }
+            }
+        }
+        if (blocked) {
+            vel.velocity = wope::Vec2{0.0F, 0.0F};
+            if (auto* enemy = registry.try_get<EnemyTankComponent>(mover.entity)) {
+                enemy->ai_turn_timer = 0.0F;
+            } else if (auto* player = registry.try_get<PlayerTankComponent>(mover.entity)) {
+                player->ai_turn_timer = 0.0F;
+            }
+        }
+    }
+}
+
+GiantEnemySystem::GiantEnemySystem(std::vector<SimEvent>& sim_events) : sim_events_(sim_events) {}
+
+void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
+    auto* state = find_state(registry);
+    if (state == nullptr || state->phase != GamePhase::Playing) {
+        return;
+    }
+
+    // Decay hit flash timers on destructible props.
+    for (auto& prop : state->props) {
+        if (prop.hit_flash_timer > 0.0F) {
+            prop.hit_flash_timer = std::max(0.0F, prop.hit_flash_timer - dt);
+        }
+    }
+
+    auto& giant = state->giant;
+    if (!giant.active) {
+        return;
+    }
+
+    if (giant.dying) {
+        const wope::f32 prev_timer = giant.death_timer;
+        giant.death_timer = std::max(0.0F, giant.death_timer - dt);
+        const wope::i32 prev_step = static_cast<wope::i32>(prev_timer / 0.28F);
+        const wope::i32 cur_step = static_cast<wope::i32>(giant.death_timer / 0.28F);
+        if (cur_step < prev_step && giant.death_timer > 0.05F) {
+            const wope::f32 ox =
+                static_cast<wope::f32>(static_cast<wope::i32>(next_rng(state->rng_state) % 19U) - 9);
+            const wope::f32 oy =
+                static_cast<wope::f32>(static_cast<wope::i32>(next_rng(state->rng_state) % 19U) - 9);
+            spawn_explosion(registry, *state, {giant.sim_pos.x + ox, giant.sim_pos.y + oy}, true);
+        }
+        if (giant.death_timer <= 0.0F) {
+            giant.dying = false;
+            giant.active = false;
+            check_stage_clear(*state, sim_events_);
+        }
+        return;
+    }
+
+    if (!giant.alive) {
+        return;
+    }
+
+    if (giant.hit_flash_timer > 0.0F) {
+        giant.hit_flash_timer = std::max(0.0F, giant.hit_flash_timer - dt);
+    }
+    if (giant.stagger_timer > 0.0F) {
+        giant.stagger_timer = std::max(0.0F, giant.stagger_timer - dt);
+    }
+    if (giant.stomp_anim_timer > 0.0F) {
+        giant.stomp_anim_timer = std::max(0.0F, giant.stomp_anim_timer - dt);
+    }
+    if (giant.stomp_cooldown > 0.0F) {
+        giant.stomp_cooldown = std::max(0.0F, giant.stomp_cooldown - dt);
+    }
+    if (giant.steer_commit_timer > 0.0F) {
+        giant.steer_commit_timer = std::max(0.0F, giant.steer_commit_timer - dt);
+    }
+
+    if (state->freeze_timer > 0.0F) {
+        giant.sim_vel = {0.0F, 0.0F};
+        giant.gait_speed = 0.0F;
+        return;
+    }
+
+    wope::components::TilemapComponent* map =
+        registry.valid(state->tilemap_entity)
+            ? registry.try_get<wope::components::TilemapComponent>(state->tilemap_entity)
+            : nullptr;
+
+    // Collect alive player tanks deterministically sorted by player_index.
+    struct PlayerTarget {
+        wope::u32 player_index{0U};
+        entt::entity entity{entt::null};
+        wope::Vec2 center{0.0F, 0.0F};
+    };
+    std::vector<PlayerTarget> players{};
+    auto pview = registry.view<PlayerTankComponent, TankComponent,
+                               wope::components::TransformComponent>();
+    for (auto pe : pview) {
+        const auto& tank = pview.get<TankComponent>(pe);
+        if (!tank.alive) {
+            continue;
+        }
+        const auto& tf = pview.get<wope::components::TransformComponent>(pe);
+        players.push_back(PlayerTarget{
+            .player_index = pview.get<PlayerTankComponent>(pe).player_index,
+            .entity = pe,
+            .center = {tf.position.x + 8.0F, tf.position.y + 8.0F},
+        });
+    }
+    std::sort(players.begin(), players.end(), [](const PlayerTarget& a, const PlayerTarget& b) {
+        return a.player_index < b.player_index;
+    });
+
+    // Target nearest alive player (or center-south ambush point while players respawn).
+    wope::Vec2 target_pos{104.0F, 152.0F};
+    wope::f32 best_dist_sq = 1.0e9F;
+    for (const auto& pt : players) {
+        const wope::f32 dx = pt.center.x - giant.sim_pos.x;
+        const wope::f32 dy = pt.center.y - giant.sim_pos.y;
+        const wope::f32 d2 = dx * dx + dy * dy;
+        if (d2 < best_dist_sq) {
+            best_dist_sq = d2;
+            target_pos = pt.center;
+        }
+    }
+
+    const wope::Vec2 to_target{target_pos.x - giant.sim_pos.x, target_pos.y - giant.sim_pos.y};
+    const wope::f32 dist_to_target = std::sqrt(to_target.x * to_target.x + to_target.y * to_target.y);
+    const wope::Vec2 desired_dir = safe_normalize_2d(to_target, {0.0F, 1.0F});
+
+    if (giant.stagger_timer > 0.0F) {
+        giant.sim_vel = {0.0F, 0.0F};
+        giant.gait_speed *= 0.85F;
+    } else if (dist_to_target > 2.0F) {
+        // Enrage speed boost below 50% HP for tense endgame pursuit.
+        const wope::f32 speed =
+            (giant.hp * 2 <= giant.max_hp) ? (giant.move_speed * 1.12F) : giant.move_speed;
+        const wope::f32 step_dist = speed * dt;
+        const wope::f32 bias_sign = (giant.steer_bias >= 0) ? 1.0F : -1.0F;
+
+        // Candidate steering angles (in radians) ordered so Giant commits cleanly around Steel pillars.
+        static constexpr std::array<wope::f32, 9> kAngleOffsets = {
+            0.0F, 0.45F, -0.45F, 0.90F, -0.90F, 1.35F, -1.35F, 2.05F, -2.05F,
+        };
+        const wope::f32 base_angle = std::atan2(desired_dir.y, desired_dir.x);
+        wope::Vec2 chosen_pos = giant.sim_pos;
+        wope::Vec2 chosen_dir = desired_dir;
+        bool moved = false;
+
+        // Probe slightly ahead too so Giant curves cleanly around pillars before grazing corners.
+        const wope::f32 lookahead = std::max(step_dist, 4.5F);
+        for (wope::usize ai = 0U; ai < kAngleOffsets.size(); ++ai) {
+            const wope::f32 offset = kAngleOffsets[ai] * bias_sign;
+            if (ai == 0U && giant.steer_commit_timer > 0.0F) {
+                // During brief corner-commit, test direct line with lookahead first.
+                const wope::Vec2 probe{giant.sim_pos.x + desired_dir.x * lookahead,
+                                       giant.sim_pos.y + desired_dir.y * lookahead};
+                if (is_giant_pos_blocked(map, probe, giant.radius)) {
+                    continue;
+                }
+            }
+            const wope::f32 ang = base_angle + offset;
+            const wope::Vec2 dir{std::cos(ang), std::sin(ang)};
+            const wope::Vec2 cand{giant.sim_pos.x + dir.x * step_dist,
+                                  giant.sim_pos.y + dir.y * step_dist};
+            const wope::Vec2 probe{giant.sim_pos.x + dir.x * lookahead,
+                                   giant.sim_pos.y + dir.y * lookahead};
+            if (!is_giant_pos_blocked(map, cand, giant.radius) &&
+                (ai > 2U || !is_giant_pos_blocked(map, probe, giant.radius))) {
+                chosen_pos = cand;
+                chosen_dir = dir;
+                moved = true;
+                if (ai >= 1U && giant.steer_commit_timer <= 0.0F) {
+                    giant.steer_commit_timer = 0.25F;
                 }
                 break;
+            }
+        }
+
+        // Axis-slide fallback if tight between obstacles.
+        if (!moved) {
+            const wope::Vec2 slide_x{giant.sim_pos.x + desired_dir.x * step_dist, giant.sim_pos.y};
+            const wope::Vec2 slide_y{giant.sim_pos.x, giant.sim_pos.y + desired_dir.y * step_dist};
+            if (std::abs(desired_dir.x) > 0.05F &&
+                !is_giant_pos_blocked(map, slide_x, giant.radius)) {
+                chosen_pos = slide_x;
+                chosen_dir = {desired_dir.x >= 0.0F ? 1.0F : -1.0F, 0.0F};
+                moved = true;
+            } else if (std::abs(desired_dir.y) > 0.05F &&
+                       !is_giant_pos_blocked(map, slide_y, giant.radius)) {
+                chosen_pos = slide_y;
+                chosen_dir = {0.0F, desired_dir.y >= 0.0F ? 1.0F : -1.0F};
+                moved = true;
+            }
+        }
+
+        if (moved) {
+            giant.sim_vel = {(chosen_pos.x - giant.sim_pos.x) / std::max(dt, 1.0e-4F),
+                             (chosen_pos.y - giant.sim_pos.y) / std::max(dt, 1.0e-4F)};
+            giant.sim_pos = chosen_pos;
+        } else {
+            giant.sim_vel = {0.0F, 0.0F};
+            giant.steer_bias = -giant.steer_bias;
+            giant.steer_commit_timer = 0.45F;
+        }
+
+        // Anti-stuck progress watchdog: flips obstacle-avoidance bias if blocked on a corner.
+        giant.stuck_timer += dt;
+        if (giant.stuck_timer >= 0.45F) {
+            const wope::f32 pdx = giant.sim_pos.x - giant.last_progress_pos.x;
+            const wope::f32 pdy = giant.sim_pos.y - giant.last_progress_pos.y;
+            if (pdx * pdx + pdy * pdy < 12.0F) {
+                giant.steer_bias = -giant.steer_bias;
+                giant.steer_commit_timer = 0.55F;
+            }
+            giant.last_progress_pos = giant.sim_pos;
+            giant.stuck_timer = 0.0F;
+        }
+
+        // Smoothly rotate Giant facing toward actual heading (local forward is -Z -> atan2(-vx, -vz)).
+        const wope::f32 target_yaw = std::atan2(-chosen_dir.x, -chosen_dir.y);
+        const wope::f32 diff = wrap_angle_rad(target_yaw - giant.yaw_rad);
+        const wope::f32 max_turn = 7.2F * dt;
+        giant.yaw_rad = wrap_angle_rad(giant.yaw_rad + std::clamp(diff, -max_turn, max_turn));
+
+        // Smash straight through destructible Brick walls in the Giant's path!
+        if (map != nullptr) {
+            const wope::f32 smash_r = giant.radius + 3.5F;
+            const wope::i32 min_tx = std::max<wope::i32>(
+                0, static_cast<wope::i32>(std::floor((giant.sim_pos.x - smash_r) / 8.0F)));
+            const wope::i32 max_tx = std::min<wope::i32>(
+                static_cast<wope::i32>(kGridSize) - 1,
+                static_cast<wope::i32>(std::floor((giant.sim_pos.x + smash_r) / 8.0F)));
+            const wope::i32 min_ty = std::max<wope::i32>(
+                0, static_cast<wope::i32>(std::floor((giant.sim_pos.y - smash_r) / 8.0F)));
+            const wope::i32 max_ty = std::min<wope::i32>(
+                static_cast<wope::i32>(kGridSize) - 1,
+                static_cast<wope::i32>(std::floor((giant.sim_pos.y + smash_r) / 8.0F)));
+            for (wope::i32 ty = min_ty; ty <= max_ty; ++ty) {
+                for (wope::i32 tx = min_tx; tx <= max_tx; ++tx) {
+                    if (static_cast<TileType>(map->tile_at(tx, ty)) != TileType::Brick) {
+                        continue;
+                    }
+                    const wope::Vec2 tcenter{
+                        static_cast<wope::f32>(tx * 8) + 4.0F,
+                        static_cast<wope::f32>(ty * 8) + 4.0F,
+                    };
+                    const wope::f32 dx = tcenter.x - giant.sim_pos.x;
+                    const wope::f32 dy = tcenter.y - giant.sim_pos.y;
+                    if (dx * dx + dy * dy <= (smash_r + 3.5F) * (smash_r + 3.5F)) {
+                        const wope::usize idx =
+                            static_cast<wope::usize>(ty) * map->width +
+                            static_cast<wope::usize>(tx);
+                        if (idx < map->tiles.size()) {
+                            map->tiles[idx] = static_cast<wope::u16>(TileType::Empty);
+                            ++state->map_revision;
+                            emit_event(*state, sim_events_,
+                                       SimEvent{.kind = SimEventKind::BrickDestroyed,
+                                                .sim_pos = tcenter,
+                                                .hit_dir = chosen_dir});
+                        }
+                    }
+                }
+            }
+        }
+
+        // Smash straight through destructible environment props in the Giant's path!
+        for (wope::usize pi = 0U; pi < state->props.size(); ++pi) {
+            if (!giant.alive || giant.dying) {
+                break;
+            }
+            const auto& prop = state->props[pi];
+            if (!prop.alive) {
+                continue;
+            }
+            const wope::f32 dx = prop.sim_pos.x - giant.sim_pos.x;
+            const wope::f32 dy = prop.sim_pos.y - giant.sim_pos.y;
+            const wope::f32 reach = giant.radius + prop.half_size + 1.5F;
+            if (dx * dx + dy * dy <= reach * reach) {
+                const wope::i32 smash_dmg = std::max(prop.hp, 1);
+                damage_prop(registry, *state, pi, smash_dmg, chosen_dir, 0U, false, sim_events_);
+            }
+        }
+
+        // Advance bipedal running gait & emit heavy footstep shockwave events.
+        const wope::f32 actual_sim_speed =
+            std::sqrt(giant.sim_vel.x * giant.sim_vel.x + giant.sim_vel.y * giant.sim_vel.y);
+        const wope::f32 world_speed = sim_to_world(actual_sim_speed);
+        wope::GaitCycle gait{
+            .phase = giant.gait_phase,
+            .speed = giant.gait_speed,
+            .foot_side = giant.last_foot_side,
+        };
+        wope::i32 step_side = 0;
+        if (gait.advance(world_speed, 3.2F, dt, &step_side)) {
+            const wope::Vec2 right_vec{-chosen_dir.y, chosen_dir.x};
+            const wope::f32 lat = static_cast<wope::f32>(step_side) * 4.2F;
+            const wope::Vec2 foot_pos{
+                giant.sim_pos.x + right_vec.x * lat,
+                giant.sim_pos.y + right_vec.y * lat,
+            };
+            emit_event(*state, sim_events_,
+                       SimEvent{.kind = SimEventKind::GiantFootstep,
+                                .sim_pos = foot_pos,
+                                .tank_sim_id = giant.sim_id,
+                                .value = (step_side < 0) ? 0U : 1U,
+                                .hit_dir = chosen_dir});
+        }
+        giant.gait_phase = gait.phase;
+        giant.gait_speed = gait.speed;
+        giant.last_foot_side = gait.foot_side;
+    } else {
+        giant.sim_vel = {0.0F, 0.0F};
+        giant.gait_speed *= 0.85F;
+    }
+
+    // Catch-up stomp damage against alive player tanks!
+    if (giant.alive && !giant.dying && giant.stomp_cooldown <= 0.0F && giant.stagger_timer <= 0.0F) {
+        const wope::f32 stomp_reach = giant.radius + 9.5F;
+        const wope::f32 stomp_reach_sq = stomp_reach * stomp_reach;
+        std::vector<entt::entity> dead_players{};
+        for (const auto& pt : players) {
+            if (!registry.valid(pt.entity)) {
+                continue;
+            }
+            auto& tank = registry.get<TankComponent>(pt.entity);
+            if (!tank.alive) {
+                continue;
+            }
+            const wope::f32 dx = pt.center.x - giant.sim_pos.x;
+            const wope::f32 dy = pt.center.y - giant.sim_pos.y;
+            if (dx * dx + dy * dy > stomp_reach_sq) {
+                continue;
+            }
+
+            giant.stomp_anim_timer = 0.45F;
+            giant.stomp_cooldown = 1.05F;
+            emit_event(*state, sim_events_,
+                       SimEvent{.kind = SimEventKind::GiantStomp,
+                                .sim_pos = pt.center,
+                                .tank_sim_id = tank.sim_id,
+                                .is_player = true,
+                                .hit_dir = safe_normalize_2d({dx, dy})});
+
+            if (tank.shield_timer > 0.0F) {
+                spawn_explosion(registry, *state, pt.center, false);
+                emit_event(*state, sim_events_,
+                           SimEvent{.kind = SimEventKind::SteelHit, .sim_pos = pt.center});
+            } else {
+                destroy_player_tank(registry, *state, pt.entity, tank, pt.center, sim_events_);
+                dead_players.push_back(pt.entity);
+            }
+            break;
+        }
+        for (auto pe : dead_players) {
+            if (registry.valid(pe)) {
+                registry.destroy(pe);
             }
         }
     }
@@ -1130,20 +1982,46 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
                     emit_event(*state, sim_events_,
                                SimEvent{.kind = SimEventKind::BrickDestroyed,
                                         .sim_pos = {cx, cy},
-                                        .dir = b.dir});
+                                        .dir = b.dir,
+                                        .hit_dir = dvec});
                 } else if (broke_steel) {
                     emit_event(*state, sim_events_,
                                SimEvent{.kind = SimEventKind::SteelDestroyed,
                                         .sim_pos = {cx, cy},
-                                        .dir = b.dir});
+                                        .dir = b.dir,
+                                        .hit_dir = dvec});
                 } else if (bounced_steel) {
                     emit_event(*state, sim_events_,
                                SimEvent{.kind = SimEventKind::SteelHit,
                                         .sim_pos = {cx, cy},
-                                        .dir = b.dir});
+                                        .dir = b.dir,
+                                        .hit_dir = dvec});
                 }
                 continue;
             }
+        }
+
+        // 1.5. Bullet vs. destructible environment props.
+        const wope::RectF brect_prop{tf.position.x, tf.position.y, 4.0F, 4.0F};
+        for (wope::usize pi = 0U; pi < state->props.size(); ++pi) {
+            const auto& prop = state->props[pi];
+            if (!prop.alive) {
+                continue;
+            }
+            const wope::RectF prect{
+                prop.sim_pos.x - prop.half_size,
+                prop.sim_pos.y - prop.half_size,
+                prop.half_size * 2.0F,
+                prop.half_size * 2.0F,
+            };
+            if (!wope::components::rects_overlap(brect_prop, prect)) {
+                continue;
+            }
+            b.alive = false;
+            const wope::i32 prop_dmg = b.steel_piercing ? 2 : 1;
+            damage_prop(registry, *state, pi, prop_dmg, dvec, b.owner_player_index, b.from_player,
+                        sim_events_);
+            break;
         }
     }
 
@@ -1175,6 +2053,35 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
+    // 2.5. Player bullets vs. Giant Enemy Colossus.
+    if (state->giant.active && state->giant.alive && !state->giant.dying) {
+        const wope::RectF grect{
+            state->giant.sim_pos.x - state->giant.radius,
+            state->giant.sim_pos.y - state->giant.radius,
+            state->giant.radius * 2.0F,
+            state->giant.radius * 2.0F,
+        };
+        for (const auto& bitem : bullet_items) {
+            if (!state->giant.alive || state->giant.dying) {
+                break;
+            }
+            auto& b = registry.get<BulletComponent>(bitem.entity);
+            if (!b.alive || !b.from_player) {
+                continue;
+            }
+            const auto& btf = registry.get<wope::components::TransformComponent>(bitem.entity);
+            const wope::RectF brect{btf.position.x, btf.position.y, 4.0F, 4.0F};
+            if (!wope::components::rects_overlap(brect, grect)) {
+                continue;
+            }
+            b.alive = false;
+            const wope::i32 dmg = b.steel_piercing ? 2 : 1;
+            damage_giant_enemy(registry, *state, dmg, 0.08F,
+                               {btf.position.x + 2.0F, btf.position.y + 2.0F},
+                               direction_to_vec(b.dir), b.owner_player_index, true, sim_events_);
+        }
+    }
+
     // 3. Bullet vs. opposing tank hits.
     for (const auto& bitem : bullet_items) {
         auto& b = registry.get<BulletComponent>(bitem.entity);
@@ -1185,6 +2092,9 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::RectF brect{btf.position.x, btf.position.y, 4.0F, 4.0F};
 
         for (const auto& titem : tank_items) {
+            if (!registry.valid(titem.entity) || !registry.all_of<TankComponent>(titem.entity)) {
+                continue;
+            }
             auto& tank = registry.get<TankComponent>(titem.entity);
             if (!tank.alive || tank.is_player == b.from_player) {
                 continue;
@@ -1212,30 +2122,17 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
 
             --tank.hp;
             if (tank.hp <= 0) {
-                tank.alive = false;
                 const wope::Vec2 center{ttf.position.x + 8.0F, ttf.position.y + 8.0F};
-                spawn_explosion(registry, *state, center, true);
-                emit_event(*state, sim_events_,
-                           SimEvent{.kind = SimEventKind::TankDestroyed,
-                                    .sim_pos = center,
-                                    .tank_sim_id = tank.sim_id,
-                                    .is_player = tank.is_player});
                 if (tank.is_player) {
-                    const wope::u32 p_idx = tank.player_index % kMaxPlayers;
-                    --state->player_lives[p_idx];
-                    wope::i32 total_lives = 0;
-                    for (wope::u32 i = 0U; i < kMaxPlayers; ++i) {
-                        if (state->player_joined[i]) {
-                            total_lives += std::max(0, state->player_lives[i]);
-                        }
-                    }
-                    state->lives = total_lives;
-                    if (state->player_lives[p_idx] > 0) {
-                        queue_player_spawn(registry, *state, p_idx);
-                    } else if (total_lives <= 0) {
-                        trigger_game_over(*state, sim_events_);
-                    }
+                    destroy_player_tank(registry, *state, titem.entity, tank, center, sim_events_);
                 } else {
+                    tank.alive = false;
+                    spawn_explosion(registry, *state, center, true);
+                    emit_event(*state, sim_events_,
+                               SimEvent{.kind = SimEventKind::TankDestroyed,
+                                        .sim_pos = center,
+                                        .tank_sim_id = tank.sim_id,
+                                        .is_player = false});
                     if (const auto* enemy = registry.try_get<EnemyTankComponent>(titem.entity)) {
                         state->score += enemy->points;
                         if (b.from_player) {
@@ -1265,6 +2162,9 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
 
     // 4. Destroy dead bullets and tanks after iteration completes.
     for (const auto& bitem : bullet_items) {
+        if (!registry.valid(bitem.entity)) {
+            continue;
+        }
         const auto& b = registry.get<BulletComponent>(bitem.entity);
         if (b.alive) {
             continue;
@@ -1285,6 +2185,9 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     for (const auto& titem : tank_items) {
+        if (!registry.valid(titem.entity) || !registry.all_of<TankComponent>(titem.entity)) {
+            continue;
+        }
         if (registry.get<TankComponent>(titem.entity).alive) {
             continue;
         }
@@ -1435,6 +2338,10 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
                     emit_event(*state, sim_events_,
                                SimEvent{.kind = SimEventKind::TankDestroyed, .sim_pos = ec});
                     registry.destroy(ee);
+                }
+                if (state->giant.active && state->giant.alive && !state->giant.dying) {
+                    damage_giant_enemy(registry, *state, 4, 0.70F, state->giant.sim_pos,
+                                       {0.0F, -1.0F}, p_idx, true, sim_events_);
                 }
                 check_stage_clear(*state, sim_events_);
                 break;

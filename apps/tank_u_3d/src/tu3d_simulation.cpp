@@ -61,6 +61,7 @@ TankU3DSimulation::TankU3DSimulation(entt::registry& registry)
       player_sys_(presentation_events_),
       enemy_ai_sys_(registry_, sim_events_bus_, presentation_events_),
       collision_sys_(sim_events_bus_),
+      giant_sys_(presentation_events_),
       bullet_sys_(presentation_events_),
       powerup_sys_(presentation_events_) {}
 
@@ -150,6 +151,16 @@ void TankU3DSimulation::build_stage_entities(TankU3DStateComponent& state, wope:
 
     // 3D Forest tree tiles.
     spawn_forest_entities(stage.forest_positions);
+
+    // Destructible environment props for this stage.
+    state.props.clear();
+    state.props.reserve(stage.props.size());
+    for (const auto& pp : stage.props) {
+        state.props.push_back(make_destructible_prop(state, pp.kind, pp.sim_pos));
+    }
+
+    // Giant Enemy Colossus for Stage 4 pursuit.
+    state.giant = stage.has_giant_enemy ? make_giant_enemy(state) : GiantEnemyState{};
 }
 
 void TankU3DSimulation::spawn_initial_player_spawns(TankU3DStateComponent& state) {
@@ -366,6 +377,7 @@ void TankU3DSimulation::advance_tick_with_context(
     enemy_ai_sys_.update(registry_, kFixedDt);
     blocking_sys_.update(registry_, kFixedDt);
     collision_sys_.update(registry_, kFixedDt);
+    giant_sys_.update(registry_, kFixedDt);
     bullet_sys_.update(registry_, kFixedDt);
     powerup_sys_.update(registry_, kFixedDt);
 
@@ -549,6 +561,49 @@ void TankU3DSimulation::save_state(wope::net::ByteWriter& writer) const {
         writer.write_f32(sr.anim_timer);
         writer.write_u32(sr.frame);
     }
+
+    // Destructible environment props (deterministic vector order).
+    writer.write_u32(static_cast<wope::u32>(state.props.size()));
+    for (const auto& prop : state.props) {
+        writer.write_u32(prop.sim_id);
+        writer.write_u8(static_cast<wope::u8>(prop.kind));
+        writer.write_f32(prop.sim_pos.x);
+        writer.write_f32(prop.sim_pos.y);
+        writer.write_f32(prop.half_size);
+        writer.write_i32(prop.hp);
+        writer.write_i32(prop.max_hp);
+        writer.write_f32(prop.hit_flash_timer);
+        writer.write_bool(prop.alive);
+    }
+
+    // Giant Enemy Colossus state.
+    const auto& g = state.giant;
+    writer.write_bool(g.active);
+    writer.write_bool(g.alive);
+    writer.write_bool(g.dying);
+    writer.write_u32(g.sim_id);
+    writer.write_f32(g.sim_pos.x);
+    writer.write_f32(g.sim_pos.y);
+    writer.write_f32(g.sim_vel.x);
+    writer.write_f32(g.sim_vel.y);
+    writer.write_f32(g.yaw_rad);
+    writer.write_f32(g.radius);
+    writer.write_f32(g.move_speed);
+    writer.write_i32(g.hp);
+    writer.write_i32(g.max_hp);
+    writer.write_f32(g.gait_phase);
+    writer.write_f32(g.gait_speed);
+    writer.write_i32(g.last_foot_side);
+    writer.write_f32(g.hit_flash_timer);
+    writer.write_f32(g.stagger_timer);
+    writer.write_f32(g.stomp_anim_timer);
+    writer.write_f32(g.stomp_cooldown);
+    writer.write_f32(g.stuck_timer);
+    writer.write_i32(g.steer_bias);
+    writer.write_f32(g.steer_commit_timer);
+    writer.write_f32(g.last_progress_pos.x);
+    writer.write_f32(g.last_progress_pos.y);
+    writer.write_f32(g.death_timer);
 }
 
 bool TankU3DSimulation::load_state(wope::net::ByteReader& reader) {
@@ -760,6 +815,57 @@ bool TankU3DSimulation::load_state(wope::net::ByteReader& reader) {
         item.sr.anim_timer = reader.read_f32();
         item.sr.frame = reader.read_u32();
     }
+
+    const wope::u32 prop_count = reader.read_u32();
+    if (!reader.ok() || prop_count > 128U) {
+        return false;
+    }
+    loaded_state.props.clear();
+    loaded_state.props.resize(prop_count);
+    for (wope::u32 i = 0U; i < prop_count; ++i) {
+        auto& prop = loaded_state.props[i];
+        prop.sim_id = reader.read_u32();
+        const wope::u8 raw_kind = reader.read_u8();
+        if (raw_kind >= static_cast<wope::u8>(PropKind::Count)) {
+            return false;
+        }
+        prop.kind = static_cast<PropKind>(raw_kind);
+        prop.sim_pos.x = reader.read_f32();
+        prop.sim_pos.y = reader.read_f32();
+        prop.half_size = reader.read_f32();
+        prop.hp = reader.read_i32();
+        prop.max_hp = reader.read_i32();
+        prop.hit_flash_timer = reader.read_f32();
+        prop.alive = reader.read_bool();
+    }
+
+    auto& lg = loaded_state.giant;
+    lg.active = reader.read_bool();
+    lg.alive = reader.read_bool();
+    lg.dying = reader.read_bool();
+    lg.sim_id = reader.read_u32();
+    lg.sim_pos.x = reader.read_f32();
+    lg.sim_pos.y = reader.read_f32();
+    lg.sim_vel.x = reader.read_f32();
+    lg.sim_vel.y = reader.read_f32();
+    lg.yaw_rad = reader.read_f32();
+    lg.radius = reader.read_f32();
+    lg.move_speed = reader.read_f32();
+    lg.hp = reader.read_i32();
+    lg.max_hp = reader.read_i32();
+    lg.gait_phase = reader.read_f32();
+    lg.gait_speed = reader.read_f32();
+    lg.last_foot_side = reader.read_i32();
+    lg.hit_flash_timer = reader.read_f32();
+    lg.stagger_timer = reader.read_f32();
+    lg.stomp_anim_timer = reader.read_f32();
+    lg.stomp_cooldown = reader.read_f32();
+    lg.stuck_timer = reader.read_f32();
+    lg.steer_bias = reader.read_i32();
+    lg.steer_commit_timer = reader.read_f32();
+    lg.last_progress_pos.x = reader.read_f32();
+    lg.last_progress_pos.y = reader.read_f32();
+    lg.death_timer = reader.read_f32();
 
     if (!reader.ok()) {
         return false;

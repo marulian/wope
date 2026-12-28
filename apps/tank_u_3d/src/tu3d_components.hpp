@@ -2,6 +2,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 #include <entt/entity/entity.hpp>
 
 #include "tu3d_types.hpp"
@@ -13,6 +14,43 @@ namespace tank_u_3d {
 struct ForestTileComponent {
     wope::u32 grid_x{0U};
     wope::u32 grid_y{0U};
+};
+
+struct DestructibleProp {
+    wope::u32 sim_id{0U};
+    PropKind kind{PropKind::SupplyCrate};
+    wope::Vec2 sim_pos{0.0F, 0.0F};
+    wope::f32 half_size{5.0F};
+    wope::i32 hp{1};
+    wope::i32 max_hp{1};
+    wope::f32 hit_flash_timer{0.0F};
+    bool alive{true};
+};
+
+struct GiantEnemyState {
+    bool active{false};
+    bool alive{false};
+    bool dying{false};
+    wope::u32 sim_id{0U};
+    wope::Vec2 sim_pos{104.0F, 34.0F};
+    wope::Vec2 sim_vel{0.0F, 0.0F};
+    wope::f32 yaw_rad{wope::kPi};
+    wope::f32 radius{11.0F};
+    wope::f32 move_speed{48.0F};
+    wope::i32 hp{28};
+    wope::i32 max_hp{28};
+    wope::f32 gait_phase{0.0F};
+    wope::f32 gait_speed{0.0F};
+    wope::i32 last_foot_side{0};
+    wope::f32 hit_flash_timer{0.0F};
+    wope::f32 stagger_timer{0.0F};
+    wope::f32 stomp_anim_timer{0.0F};
+    wope::f32 stomp_cooldown{0.0F};
+    wope::f32 stuck_timer{0.0F};
+    wope::i32 steer_bias{1};
+    wope::f32 steer_commit_timer{0.0F};
+    wope::Vec2 last_progress_pos{104.0F, 34.0F};
+    wope::f32 death_timer{0.0F};
 };
 
 struct TankComponent {
@@ -130,6 +168,8 @@ struct TankU3DStateComponent {
     bool request_next_stage{false};
     bool request_restart_stage{false};
     bool request_restart_game{false};
+    std::vector<DestructibleProp> props{};
+    GiantEnemyState giant{};
 
     // --- Runtime entity caches (rebuilt on load_state, never serialized) ---
     entt::entity tilemap_entity{entt::null};
