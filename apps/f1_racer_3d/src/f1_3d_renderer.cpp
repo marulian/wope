@@ -168,6 +168,8 @@ void F1Racer3DRenderer::clear_fx() noexcept {
     prev_destroyed_.fill(false);
     smooth_look_ahead_ = {0.0F, 0.0F, 0.0F};
     smooth_focus_y_ = 0.25F;
+    zoom_ = f1_racer::kSpeedZoomStartZoom;
+    camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
     camera_rig_.clear_trauma();
     snap_all();
 }
@@ -782,7 +784,7 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
         }
         camera_fixed_stepped_ = false;
     } else if (paused) {
-        // Keep camera focus anchored at the frozen pause position while still allowing F preset/zoom transitions.
+        // Keep camera focus anchored at the frozen pause position while still allowing F preset transitions.
         if (snap_camera_next_) {
             snap_camera_to_state(registry, track, state, local_car);
         } else {

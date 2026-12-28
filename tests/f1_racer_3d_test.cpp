@@ -840,7 +840,21 @@ void test_3d_speed_based_camera_zoom() {
     CHECK(fast_zoom >= f1_racer::kMinCameraZoom);
     CHECK(fast_dist > start_dist + 4.0F);
 
-    // Coming to a stop zooms back in toward kSpeedZoomStartZoom.
+    // Pausing preserves the current speed-driven zoom instead of snapping or drifting.
+    st.phase = f1_racer::RacePhase::Paused;
+    ren.update(0.5F, fix.reg, fix.track, st, local_car);
+    CHECK(std::abs(ren.zoom() - fast_zoom) < 1.0e-5F);
+    st.phase = f1_racer::RacePhase::Racing;
+
+    // Reloading a circuit resets zoom immediately to kSpeedZoomStartZoom without needing an update tick.
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, false);
+    CHECK(std::abs(ren.zoom() - f1_racer::kSpeedZoomStartZoom) < 1.0e-4F);
+
+    // Restore fast state, then coming to a stop zooms back in toward kSpeedZoomStartZoom.
+    ren.set_zoom(fast_zoom);
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, local_car);
+    const wope::f32 post_snap_fast_zoom = ren.zoom();
+    CHECK(post_snap_fast_zoom < 0.92F);
     auto& p_phys = fix.reg.get<f1_racer::CarPhysicsComponent>(local_car);
     p_phys.velocity = {0.0F, 0.0F};
     p_phys.forward_speed = 0.0F;
@@ -848,7 +862,7 @@ void test_3d_speed_based_camera_zoom() {
         ren.capture_previous_state(fix.reg);
         ren.update(1.0F / 60.0F, fix.reg, fix.track, st, local_car);
     }
-    CHECK(ren.zoom() > fast_zoom + 0.15F);
+    CHECK(ren.zoom() > post_snap_fast_zoom + 0.15F);
     CHECK(ren.zoom() <= f1_racer::kSpeedZoomStartZoom + 1.0e-4F);
 }
 
