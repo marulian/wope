@@ -167,9 +167,7 @@ void F1Racer3DRenderer::clear_fx() noexcept {
     last_skid_valid_.fill(false);
     prev_destroyed_.fill(false);
     smooth_look_ahead_ = {0.0F, 0.0F, 0.0F};
-    prev_look_ahead_ = {0.0F, 0.0F, 0.0F};
     smooth_focus_y_ = 0.25F;
-    prev_focus_y_ = 0.25F;
     camera_rig_.clear_trauma();
     snap_all();
 }
@@ -182,8 +180,6 @@ void F1Racer3DRenderer::snap_all() noexcept {
     curr_visual_y_.fill(0.0F);
     curr_visual_y_pos_.fill({0.0F, 0.0F});
     curr_visual_y_valid_.fill(false);
-    prev_look_ahead_ = smooth_look_ahead_;
-    prev_focus_y_ = smooth_focus_y_;
     snap_camera_next_ = true;
     camera_fixed_stepped_ = false;
     camera_rig_.capture_previous();
@@ -191,8 +187,6 @@ void F1Racer3DRenderer::snap_all() noexcept {
 
 void F1Racer3DRenderer::capture_previous_state(const entt::registry& registry) noexcept {
     camera_rig_.capture_previous();
-    prev_look_ahead_ = smooth_look_ahead_;
-    prev_focus_y_ = smooth_focus_y_;
 
     auto view = registry.view<const wope::components::TransformComponent,
                               const f1_racer::CarIdentityComponent,
@@ -304,8 +298,6 @@ void F1Racer3DRenderer::snap_camera_to_state(const entt::registry& registry,
             0.0F,
             std::clamp(phys.velocity.y * 0.20F * kWorldScale, -3.6F, 3.6F),
         };
-        prev_focus_y_ = smooth_focus_y_;
-        prev_look_ahead_ = smooth_look_ahead_;
         const wope::Vec3 focus = sim_to_world_pos(local_sim, smooth_focus_y_) + smooth_look_ahead_;
         camera_rig_.set_anchor_focus(focus);
         camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));

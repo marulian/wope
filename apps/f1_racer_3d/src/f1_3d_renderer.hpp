@@ -138,9 +138,7 @@ private:
     wope::f32 visual_clock_{0.0F};
     wope::f32 lightning_flash_{0.0F};
     wope::Vec3 smooth_look_ahead_{0.0F, 0.0F, 0.0F};
-    wope::Vec3 prev_look_ahead_{0.0F, 0.0F, 0.0F};
     wope::f32 smooth_focus_y_{0.25F};
-    wope::f32 prev_focus_y_{0.25F};
     bool snap_camera_next_{true};
     bool camera_fixed_stepped_{false};
 
