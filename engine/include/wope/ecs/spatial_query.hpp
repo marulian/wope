@@ -42,6 +42,71 @@ struct RaycastHit2D {
                                           bool clamp_to_map = true,
                                           Vec2 map_origin = Vec2{0.0F, 0.0F}) noexcept;
 
+/// Result of a 2D circle-circle overlap test. `normal` points from circle A toward circle B.
+struct CircleOverlap2D {
+    bool overlapping{false};
+    Vec2 normal{1.0F, 0.0F};
+    f32 penetration{0.0F};
+};
+
+/// Tests whether two 2D circles `(a, ra)` and `(b, rb)` overlap.
+/// Returns `overlapping = false` for non-finite inputs or negative/zero combined radii.
+/// Coincident centers resolve along fallback normal `(1, 0)`.
+[[nodiscard]] inline CircleOverlap2D test_circle_overlap_2d(Vec2 a, f32 ra, Vec2 b,
+                                                            f32 rb) noexcept {
+    if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y) ||
+        !std::isfinite(ra) || !std::isfinite(rb) || ra < 0.0F || rb < 0.0F) {
+        return CircleOverlap2D{};
+    }
+    const f32 min_dist = ra + rb;
+    if (!std::isfinite(min_dist) || min_dist <= 0.0F) {
+        return CircleOverlap2D{};
+    }
+    const Vec2 delta = b - a;
+    const f32 dist_sq = length_sq(delta);
+    if (!std::isfinite(dist_sq) || dist_sq >= min_dist * min_dist) {
+        return CircleOverlap2D{};
+    }
+    if (dist_sq <= 1.0e-8F) {
+        return CircleOverlap2D{
+            .overlapping = true,
+            .normal = Vec2{1.0F, 0.0F},
+            .penetration = min_dist,
+        };
+    }
+    const f32 dist = std::sqrt(dist_sq);
+    return CircleOverlap2D{
+        .overlapping = true,
+        .normal = delta / dist,
+        .penetration = min_dist - dist,
+    };
+}
+
+/// Pushes apart two overlapping 2D circles by `penetration * clamp(stiffness, 0, 1)`.
+/// Splits correction 50/50 when both are unlocked; applies the full correction to the movable
+/// circle when one side is locked. Returns `true` if either position was adjusted.
+inline bool separate_circle_pair_2d(Vec2& a, f32 ra, Vec2& b, f32 rb, f32 stiffness = 0.5F,
+                                    bool lock_a = false, bool lock_b = false) noexcept {
+    if ((lock_a && lock_b) || !std::isfinite(stiffness) || stiffness <= 0.0F) {
+        return false;
+    }
+    const CircleOverlap2D hit = test_circle_overlap_2d(a, ra, b, rb);
+    if (!hit.overlapping || hit.penetration <= 0.0F) {
+        return false;
+    }
+    const f32 corr = hit.penetration * std::clamp(stiffness, 0.0F, 1.0F);
+    if (!lock_a && !lock_b) {
+        const Vec2 half_push = hit.normal * (corr * 0.5F);
+        a -= half_push;
+        b += half_push;
+    } else if (!lock_a) {
+        a -= hit.normal * corr;
+    } else {
+        b += hit.normal * corr;
+    }
+    return true;
+}
+
 /// Lightweight fixed-cell 2D uniform spatial hash grid for fast neighborhood & crowd queries.
 /// Spans [origin, origin + size]; out-of-bounds inserts clamp to border cells, while queries
 /// strictly outside [origin, origin + size] return no results.

@@ -22,6 +22,24 @@ struct TickContext {
     u8 disconnected_mask{0U};
 };
 
+/// Tracks the highest freshly simulated tick to detect rollback resimulation ticks
+/// and suppress duplicate presentation side-effects (audio, VFX, floating popups).
+struct ResimTracker {
+    u32 highest_tick{0U};
+
+    constexpr void reset() noexcept { highest_tick = 0U; }
+
+    /// Returns `true` when `ctx` represents a resimulation or already-simulated tick.
+    /// On fresh forward ticks, advances `highest_tick` to `ctx.tick + 1U` and returns `false`.
+    [[nodiscard]] constexpr bool begin_tick(const TickContext& ctx) noexcept {
+        const bool resim = ctx.is_resimulating || (ctx.tick < highest_tick);
+        if (!resim) {
+            highest_tick = (ctx.tick < 0xFFFFFFFFU) ? (ctx.tick + 1U) : 0xFFFFFFFFU;
+        }
+        return resim;
+    }
+};
+
 class ISimulation {
 public:
     virtual ~ISimulation() = default;

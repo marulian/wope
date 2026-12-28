@@ -69,6 +69,45 @@ void ParticleBuffer::emit(const Particle& particle) {
     head_ = (head_ + 1U) % capacity_;
 }
 
+void ParticleBuffer::emit_radial_burst(Vec2 origin, Color color_a, Color color_b, u32 count,
+                                       f32 speed_min, f32 speed_max, f32 life_min, f32 life_max,
+                                       DeterministicRng& rng, u8 max_size, Vec2 base_vel) {
+    if (capacity_ == 0U || count == 0U || !std::isfinite(origin.x) || !std::isfinite(origin.y)) {
+        return;
+    }
+    const f32 safe_smin = std::isfinite(speed_min) ? std::max(0.0F, speed_min) : 0.0F;
+    const f32 safe_smax = std::isfinite(speed_max) ? std::max(0.0F, speed_max) : safe_smin;
+    const f32 lo_speed = std::min(safe_smin, safe_smax);
+    const f32 hi_speed = std::max(safe_smin, safe_smax);
+
+    const f32 safe_lmin = std::isfinite(life_min) ? std::max(0.01F, life_min) : 0.01F;
+    const f32 safe_lmax = std::isfinite(life_max) ? std::max(0.01F, life_max) : safe_lmin;
+    const f32 lo_life = std::min(safe_lmin, safe_lmax);
+    const f32 hi_life = std::max(safe_lmin, safe_lmax);
+
+    const Vec2 safe_vel = (std::isfinite(base_vel.x) && std::isfinite(base_vel.y))
+                              ? base_vel
+                              : Vec2{0.0F, 0.0F};
+    const u8 safe_max_sz = std::max<u8>(1U, max_size);
+
+    for (u32 i = 0U; i < count; ++i) {
+        const f32 ang = rng.next_unit_f32() * kTwoPi;
+        const f32 spd = lo_speed + rng.next_unit_f32() * (hi_speed - lo_speed);
+        const f32 life = lo_life + rng.next_unit_f32() * (hi_life - lo_life);
+        const Color col = ((i & 1U) == 0U) ? color_a : color_b;
+        const u8 sz = (safe_max_sz <= 1U)
+                          ? u8{1U}
+                          : static_cast<u8>(1U + rng.next_range(static_cast<u32>(safe_max_sz)));
+        emit(Particle{
+            .pos = origin,
+            .vel = Vec2{safe_vel.x + std::cos(ang) * spd, safe_vel.y + std::sin(ang) * spd},
+            .color = col,
+            .life = life,
+            .size = sz,
+        });
+    }
+}
+
 void ParticleBuffer::update(f32 dt, f32 drag_rate) {
     if (count_ == 0U || dt <= 0.0F) {
         return;
@@ -358,6 +397,321 @@ void draw_multi_lobe_fireball(Renderer& renderer, Vec2 center, i32 radius, f32 l
         const i32 core_r = std::max(2, static_cast<i32>(static_cast<f32>(radius) * 0.36F));
         renderer.draw_circle_filled(center, core_r, colors.core);
     }
+}
+
+void render_pulse_rings(Renderer& renderer, const TimedFxBuffer<PulseRing2D>& buffer,
+                        Vec2 world_origin, Vec2 canvas_size, f32 pixels_per_unit) {
+    if (buffer.empty() || canvas_size.x <= 0.0F || canvas_size.y <= 0.0F ||
+        !std::isfinite(world_origin.x) || !std::isfinite(world_origin.y) ||
+        !std::isfinite(canvas_size.x) || !std::isfinite(canvas_size.y)) {
+        return;
+    }
+    const f32 ppu =
+        (std::isfinite(pixels_per_unit) && pixels_per_unit > 0.0F) ? pixels_per_unit : 1.0F;
+    buffer.for_each([&](const PulseRing2D& pr) {
+        if (!std::isfinite(pr.center.x) || !std::isfinite(pr.center.y) ||
+            !std::isfinite(pr.max_radius) || pr.max_radius <= 0.0F) {
+            return;
+        }
+        const f32 denom = (std::isfinite(pr.max_life) && pr.max_life > 0.001F) ? pr.max_life : 0.001F;
+        const f32 progress = 1.0F - std::clamp(pr.life / denom, 0.0F, 1.0F);
+        const f32 scaled_r = pr.max_radius * ppu;
+        const Vec2 c = components::snap_to_canvas_grid(pr.center * ppu, world_origin);
+        if (!components::is_visible_on_canvas({c.x - scaled_r, c.y - scaled_r},
+                                              {scaled_r * 2.0F, scaled_r * 2.0F}, canvas_size,
+                                              4.0F)) {
+            return;
+        }
+        draw_pulse_ring(renderer, c, scaled_r, progress, pr.outer, pr.inner);
+    });
+}
+
+void render_radial_bursts(Renderer& renderer, const TimedFxBuffer<RadialBurst2D>& buffer,
+                          Vec2 world_origin, Vec2 canvas_size, f32 pixels_per_unit) {
+    if (buffer.empty() || canvas_size.x <= 0.0F || canvas_size.y <= 0.0F ||
+        !std::isfinite(world_origin.x) || !std::isfinite(world_origin.y) ||
+        !std::isfinite(canvas_size.x) || !std::isfinite(canvas_size.y)) {
+        return;
+    }
+    const f32 ppu =
+        (std::isfinite(pixels_per_unit) && pixels_per_unit > 0.0F) ? pixels_per_unit : 1.0F;
+    buffer.for_each([&](const RadialBurst2D& rb) {
+        if (rb.ray_count == 0U || !std::isfinite(rb.center.x) || !std::isfinite(rb.center.y) ||
+            !std::isfinite(rb.inner_r) || !std::isfinite(rb.outer_r) ||
+            !std::isfinite(rb.phase)) {
+            return;
+        }
+        const f32 denom = (std::isfinite(rb.max_life) && rb.max_life > 0.001F) ? rb.max_life : 0.001F;
+        const f32 progress = 1.0F - std::clamp(rb.life / denom, 0.0F, 1.0F);
+        const f32 scaled_in = rb.inner_r * ppu;
+        const f32 scaled_out = rb.outer_r * ppu;
+        const f32 bound_r = std::max(0.0F, std::max(scaled_in, scaled_out));
+        const Vec2 c = components::snap_to_canvas_grid(rb.center * ppu, world_origin);
+        if (!components::is_visible_on_canvas({c.x - bound_r, c.y - bound_r},
+                                              {bound_r * 2.0F, bound_r * 2.0F}, canvas_size,
+                                              4.0F)) {
+            return;
+        }
+        const f32 inner = scaled_in + (scaled_out - scaled_in) * (progress * 0.55F);
+        const f32 outer = scaled_in + (scaled_out - scaled_in) * (0.45F + 0.55F * progress);
+        draw_radial_burst(renderer, c, inner, outer, rb.ray_count, rb.phase, rb.color);
+    });
+}
+
+void render_fireballs(Renderer& renderer, const TimedFxBuffer<Fireball2D>& buffer,
+                      Vec2 world_origin, Vec2 canvas_size, f32 pixels_per_unit) {
+    if (buffer.empty() || canvas_size.x <= 0.0F || canvas_size.y <= 0.0F ||
+        !std::isfinite(world_origin.x) || !std::isfinite(world_origin.y) ||
+        !std::isfinite(canvas_size.x) || !std::isfinite(canvas_size.y)) {
+        return;
+    }
+    const f32 ppu =
+        (std::isfinite(pixels_per_unit) && pixels_per_unit > 0.0F) ? pixels_per_unit : 1.0F;
+    buffer.for_each([&](const Fireball2D& fb) {
+        if (!std::isfinite(fb.center.x) || !std::isfinite(fb.center.y) ||
+            !std::isfinite(fb.max_radius) || fb.max_radius <= 0.0F || !std::isfinite(fb.spin)) {
+            return;
+        }
+        const f32 denom = (std::isfinite(fb.max_life) && fb.max_life > 0.001F) ? fb.max_life : 0.001F;
+        const f32 progress = 1.0F - std::clamp(fb.life / denom, 0.0F, 1.0F);
+        const f32 scaled_r = fb.max_radius * ppu;
+        const Vec2 c = components::snap_to_canvas_grid(fb.center * ppu, world_origin);
+        const f32 cull_r = scaled_r * 1.65F + 6.0F;
+        if (!components::is_visible_on_canvas({c.x - cull_r, c.y - cull_r},
+                                              {cull_r * 2.0F, cull_r * 2.0F}, canvas_size, 2.0F)) {
+            return;
+        }
+        const i32 radius_px = std::max<i32>(1, static_cast<i32>(std::round(scaled_r)));
+        draw_multi_lobe_fireball(renderer, c, radius_px, scaled_r * 0.45F, fb.spin, progress,
+                                 fb.colors);
+    });
+}
+
+SmokePuffBuffer2D::SmokePuffBuffer2D(usize max_count) : capacity_(max_count) {
+    if (capacity_ > 0U) {
+        items_.reserve(capacity_);
+    }
+}
+
+void SmokePuffBuffer2D::set_capacity(usize max_count) {
+    if (max_count == 0U) {
+        clear();
+        capacity_ = 0U;
+        items_.clear();
+        return;
+    }
+    if (count_ == 0U) {
+        capacity_ = max_count;
+        head_ = 0U;
+        items_.clear();
+        items_.reserve(capacity_);
+        return;
+    }
+    std::vector<SmokePuff2D> ordered{};
+    const usize keep = std::min(count_, max_count);
+    const usize skip = count_ - keep;
+    ordered.reserve(max_count);
+    const usize cap = items_.size();
+    for (usize i = skip; i < count_; ++i) {
+        ordered.push_back(items_[(head_ + i) % cap]);
+    }
+    items_ = std::move(ordered);
+    capacity_ = max_count;
+    head_ = 0U;
+    count_ = items_.size();
+}
+
+void SmokePuffBuffer2D::clear() noexcept {
+    head_ = 0U;
+    count_ = 0U;
+    items_.clear();
+}
+
+void SmokePuffBuffer2D::emit(const SmokePuff2D& puff) {
+    if (capacity_ == 0U || !std::isfinite(puff.pos.x) || !std::isfinite(puff.pos.y) ||
+        !std::isfinite(puff.max_life) || puff.max_life <= 0.0F || !std::isfinite(puff.age) ||
+        puff.age >= puff.max_life) {
+        return;
+    }
+    SmokePuff2D safe = puff;
+    if (!std::isfinite(safe.vel.x) || !std::isfinite(safe.vel.y)) {
+        safe.vel = Vec2{0.0F, 0.0F};
+    }
+    if (!std::isfinite(safe.sway_phase)) {
+        safe.sway_phase = 0.0F;
+    }
+    if (!std::isfinite(safe.sway_amp)) {
+        safe.sway_amp = 0.0F;
+    }
+    if (!std::isfinite(safe.radius) || safe.radius < 1.0F) {
+        safe.radius = 1.0F;
+    }
+    if (items_.size() < capacity_) {
+        items_.push_back(safe);
+        count_ = items_.size();
+        return;
+    }
+    items_[head_] = safe;
+    head_ = (head_ + 1U) % capacity_;
+}
+
+void SmokePuffBuffer2D::emit_plume(const SmokePlumeParams2D& params, DeterministicRng& rng) {
+    if (capacity_ == 0U || params.count == 0U || !std::isfinite(params.origin.x) ||
+        !std::isfinite(params.origin.y)) {
+        return;
+    }
+    const f32 spread_x = std::isfinite(params.spread.x) ? std::max(0.0F, params.spread.x) : 0.0F;
+    const f32 spread_y = std::isfinite(params.spread.y) ? std::max(0.0F, params.spread.y) : 0.0F;
+    const f32 horiz_spd =
+        std::isfinite(params.horizontal_speed) ? std::max(0.0F, params.horizontal_speed) : 0.0F;
+
+    const f32 rmin = std::isfinite(params.rise_min) ? std::max(0.0F, params.rise_min) : 0.0F;
+    const f32 rmax = std::isfinite(params.rise_max) ? std::max(0.0F, params.rise_max) : rmin;
+    const f32 rise_lo = std::min(rmin, rmax);
+    const f32 rise_hi = std::max(rmin, rmax);
+
+    const f32 lmin = std::isfinite(params.life_min) ? std::max(0.05F, params.life_min) : 0.05F;
+    const f32 lmax = std::isfinite(params.life_max) ? std::max(0.05F, params.life_max) : lmin;
+    const f32 life_lo = std::min(lmin, lmax);
+    const f32 life_hi = std::max(lmin, lmax);
+
+    const f32 smin =
+        std::isfinite(params.sway_amp_min) ? std::max(0.0F, params.sway_amp_min) : 0.0F;
+    const f32 smax =
+        std::isfinite(params.sway_amp_max) ? std::max(0.0F, params.sway_amp_max) : smin;
+    const f32 sway_lo = std::min(smin, smax);
+    const f32 sway_hi = std::max(smin, smax);
+
+    const f32 base_radius =
+        (std::isfinite(params.radius) && params.radius > 1.0F) ? params.radius : 1.0F;
+
+    for (u32 i = 0U; i < params.count; ++i) {
+        const f32 ox = (rng.next_unit_f32() - 0.5F) * 2.0F * spread_x;
+        const f32 oy = (rng.next_unit_f32() - 0.5F) * 2.0F * spread_y;
+        const f32 vx = (rng.next_unit_f32() - 0.5F) * 2.0F * horiz_spd;
+        const f32 vy = -(rise_lo + rng.next_unit_f32() * (rise_hi - rise_lo));
+        const f32 life = life_lo + rng.next_unit_f32() * (life_hi - life_lo);
+        const f32 sway_phase = rng.next_unit_f32() * kTwoPi;
+        const f32 sway_amp = sway_lo + rng.next_unit_f32() * (sway_hi - sway_lo);
+        const f32 radius = base_radius * (0.85F + rng.next_unit_f32() * 0.35F);
+        emit(SmokePuff2D{
+            .pos = Vec2{params.origin.x + ox, params.origin.y + oy},
+            .vel = Vec2{vx, vy},
+            .age = 0.0F,
+            .max_life = life,
+            .sway_phase = sway_phase,
+            .sway_amp = sway_amp,
+            .radius = radius,
+            .palette_row = params.palette_row,
+            .flip_x = (rng.next_range(2U) != 0U),
+            .fallback_dark = params.fallback_dark,
+            .fallback_mid = params.fallback_mid,
+            .fallback_light = params.fallback_light,
+        });
+    }
+}
+
+void SmokePuffBuffer2D::update(f32 dt, f32 horizontal_drag, f32 sway_freq) noexcept {
+    if (count_ == 0U || !std::isfinite(dt) || dt <= 0.0F) {
+        return;
+    }
+    if (head_ != 0U) {
+        std::rotate(items_.begin(), items_.begin() + static_cast<std::ptrdiff_t>(head_),
+                    items_.end());
+        head_ = 0U;
+    }
+
+    const bool apply_drag = std::isfinite(horizontal_drag) && horizontal_drag > 0.0F;
+    const f32 damp = apply_drag ? std::exp(-horizontal_drag * dt) : 1.0F;
+    const f32 safe_sway_freq = std::isfinite(sway_freq) ? sway_freq : 0.0F;
+
+    usize write = 0U;
+    for (usize read = 0U; read < count_; ++read) {
+        SmokePuff2D puff = items_[read];
+        puff.age += dt;
+        if (puff.age < puff.max_life) {
+            const f32 sway = std::cos(puff.age * safe_sway_freq + puff.sway_phase) * puff.sway_amp;
+            puff.pos.x += (puff.vel.x + sway) * dt;
+            puff.pos.y += puff.vel.y * dt;
+            if (apply_drag) {
+                puff.vel.x *= damp;
+            }
+            items_[write++] = puff;
+        }
+    }
+    items_.resize(write);
+    count_ = write;
+}
+
+u32 SmokePuffBuffer2D::stage_index(const SmokePuff2D& puff, u32 stage_count) noexcept {
+    if (stage_count <= 1U) {
+        return 0U;
+    }
+    const f32 denom =
+        (std::isfinite(puff.max_life) && puff.max_life > 0.05F) ? puff.max_life : 0.05F;
+    const f32 age = std::isfinite(puff.age) ? puff.age : 0.0F;
+    const f32 t = std::clamp(age / denom, 0.0F, 1.0F);
+    const u32 idx = static_cast<u32>(std::floor(t * static_cast<f32>(stage_count)));
+    return std::min(idx, stage_count - 1U);
+}
+
+void SmokePuffBuffer2D::render(Renderer& renderer, Vec2 world_origin, Vec2 canvas_size,
+                               TextureHandle atlas_tex, Vec2 strip_origin_px, u32 cell_size,
+                               u32 stage_count, f32 pixels_per_unit) const {
+    if (count_ == 0U || canvas_size.x <= 0.0F || canvas_size.y <= 0.0F ||
+        !std::isfinite(world_origin.x) || !std::isfinite(world_origin.y) ||
+        !std::isfinite(canvas_size.x) || !std::isfinite(canvas_size.y)) {
+        return;
+    }
+    const f32 ppu =
+        (std::isfinite(pixels_per_unit) && pixels_per_unit > 0.0F) ? pixels_per_unit : 1.0F;
+    const u32 safe_cell = std::max<u32>(1U, cell_size);
+    const f32 cell_f = static_cast<f32>(safe_cell);
+    const u32 safe_stages = std::max<u32>(1U, stage_count);
+    const f32 draw_sz = std::max(1.0F, std::round(cell_f * ppu));
+    const f32 half_sz = std::round(draw_sz * 0.5F);
+    const bool valid_origin = std::isfinite(strip_origin_px.x) && std::isfinite(strip_origin_px.y);
+
+    const usize cap = items_.size();
+    for (usize i = 0U; i < count_; ++i) {
+        const SmokePuff2D& puff = items_[(head_ + i) % cap];
+        const Vec2 c = components::snap_to_canvas_grid(puff.pos * ppu, world_origin);
+        const RectF dst{c.x - half_sz, c.y - half_sz, draw_sz, draw_sz};
+        if (!components::is_visible_on_canvas({dst.x, dst.y}, {dst.w, dst.h}, canvas_size, 4.0F)) {
+            continue;
+        }
+        const u32 st = stage_index(puff, safe_stages);
+        if (atlas_tex.valid() && valid_origin) {
+            const RectF src{
+                strip_origin_px.x + static_cast<f32>(st) * cell_f,
+                strip_origin_px.y + static_cast<f32>(puff.palette_row) * cell_f,
+                cell_f,
+                cell_f,
+            };
+            const FlipMode flip = puff.flip_x ? FlipMode::Horizontal : FlipMode::None;
+            renderer.draw_texture(atlas_tex, src, dst, flip);
+            continue;
+        }
+
+        // Single-primitive headless / no-atlas fallback (zero per-pixel draw_point loops).
+        const f32 denom =
+            (std::isfinite(puff.max_life) && puff.max_life > 0.05F) ? puff.max_life : 0.05F;
+        const f32 t = std::clamp(puff.age / denom, 0.0F, 1.0F);
+        const Color col = (st == 0U) ? puff.fallback_dark
+                                     : ((st == 1U) ? puff.fallback_mid : puff.fallback_light);
+        const i32 r = std::max<i32>(
+            1, static_cast<i32>(std::round(puff.radius * ppu * (0.78F + 0.40F * t))));
+        if (st * 2U < safe_stages) {
+            renderer.draw_circle_filled(c, r, col);
+        } else {
+            renderer.draw_circle_outline(c, r, col);
+        }
+    }
+}
+
+const SmokePuff2D& SmokePuffBuffer2D::at_oldest(usize index) const noexcept {
+    WOPE_ASSERT(index < count_, "SmokePuffBuffer2D::at_oldest index out of range");
+    return items_[(head_ + index) % items_.size()];
 }
 
 }  // namespace wope::fx

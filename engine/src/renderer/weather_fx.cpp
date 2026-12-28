@@ -283,13 +283,17 @@ void draw_screen_haze_fringe(Renderer& renderer, const RectF& area, f32 clock_se
 }
 
 void draw_screen_rain(Renderer& renderer, const RectF& area, f32 clock_sec, u32 drop_count,
-                      f32 scale, Color color) {
+                      f32 scale, Color color, Color secondary_color) {
     if (area.w <= 0.0F || area.h <= 0.0F || drop_count == 0U) {
         return;
     }
     const f32 kS = scale > 0.0F ? scale : 1.0F;
     const u32 w_u = static_cast<u32>(std::max(1.0F, std::round(area.w)));
     const u32 h_u = static_cast<u32>(std::max(1.0F, std::round(area.h)));
+    const bool use_secondary = (secondary_color.a > 0U);
+    const Color alt_color =
+        use_secondary ? Color{secondary_color.r, secondary_color.g, secondary_color.b, 255U}
+                      : color;
 
     for (u32 i = 0U; i < drop_count; ++i) {
         const u32 h = hash_2d(i, 9973U, 41U);
@@ -298,7 +302,7 @@ void draw_screen_rain(Renderer& renderer, const RectF& area, f32 clock_sec, u32 
             wrap_positive(static_cast<f32>((h >> 9U) % h_u) + clock_sec * 320.0F * kS, area.h);
         const Vec2 p0{area.x + rx, area.y + ry};
         const Vec2 p1{p0.x - 3.0F * kS, std::min(area.y + area.h - 1.0F, p0.y + 10.0F * kS)};
-        renderer.draw_line(p0, p1, color);
+        renderer.draw_line(p0, p1, ((i & 1U) != 0U && use_secondary) ? alt_color : color);
     }
 }
 

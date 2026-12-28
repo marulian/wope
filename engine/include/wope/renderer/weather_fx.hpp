@@ -5,6 +5,8 @@
  * @brief Reusable cutout-safe 2D weather, atmosphere, cloud shadow, and screen-flash visual helpers.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "wope/core/types.hpp"
@@ -16,6 +18,94 @@ class Renderer;
 }
 
 namespace wope::fx {
+
+/// Pure-data state driver for timed radial action speedline bursts (parallels `wope::ui::BannerState`).
+struct SpeedlinesState {
+    f32 timer{0.0F};
+    f32 max_timer{0.4F};
+    f32 peak_intensity{0.0F};
+    Color color{235U, 246U, 255U, 255U};
+
+    void trigger(f32 duration, f32 peak, Color accent) noexcept {
+        if (!std::isfinite(duration) || !std::isfinite(peak) || duration <= 0.0F) {
+            return;
+        }
+        const f32 clamped_peak = std::clamp(peak, 0.0F, 1.0F);
+        if (clamped_peak <= 0.0F) {
+            return;
+        }
+        if (timer <= 0.0F || clamped_peak >= peak_intensity) {
+            timer = std::max(timer, duration);
+            max_timer = std::max(timer, 0.05F);
+            peak_intensity = clamped_peak;
+            color = accent;
+        }
+    }
+
+    void update(f32 dt) noexcept {
+        if (!std::isfinite(dt) || dt <= 0.0F || timer <= 0.0F) {
+            return;
+        }
+        timer = (timer > dt) ? (timer - dt) : 0.0F;
+        if (timer <= 0.0F) {
+            peak_intensity = 0.0F;
+        }
+    }
+
+    void clear() noexcept {
+        timer = 0.0F;
+        max_timer = 0.4F;
+        peak_intensity = 0.0F;
+    }
+
+    [[nodiscard]] bool active() const noexcept { return timer > 0.0F && peak_intensity > 0.0F; }
+
+    [[nodiscard]] f32 intensity(f32 min_tail_ratio = 0.35F) const noexcept {
+        if (timer <= 0.0F || peak_intensity <= 0.0F) {
+            return 0.0F;
+        }
+        const f32 tail =
+            std::isfinite(min_tail_ratio) ? std::clamp(min_tail_ratio, 0.0F, 1.0F) : 0.35F;
+        const f32 denom = (std::isfinite(max_timer) && max_timer > 0.05F) ? max_timer : 0.05F;
+        const f32 decay = std::clamp(timer / denom, 0.0F, 1.0F);
+        return std::clamp(peak_intensity * (tail + (1.0F - tail) * decay), 0.0F, 1.0F);
+    }
+};
+
+/// Pure-data state driver for framerate-independent danger/vignette level smoothing and pulsing.
+struct DangerPulseState {
+    f32 level{0.0F};
+
+    void update(f32 target_01, f32 dt, f32 blend_rate = 8.0F) noexcept {
+        if (!std::isfinite(target_01) || !std::isfinite(dt) || dt <= 0.0F) {
+            return;
+        }
+        const f32 target = std::clamp(target_01, 0.0F, 1.0F);
+        const f32 blend = exp_decay_factor(blend_rate, dt);
+        level = std::clamp(level + (target - level) * blend, 0.0F, 1.0F);
+        if (level < 0.005F && target <= 0.0F) {
+            level = 0.0F;
+        }
+    }
+
+    void clear() noexcept { level = 0.0F; }
+
+    [[nodiscard]] bool active() const noexcept { return level > 0.0F; }
+
+    [[nodiscard]] f32 pulsed(f32 time_sec, f32 base_freq = 7.0F,
+                             f32 boost_freq = 6.0F) const noexcept {
+        if (!std::isfinite(level) || level <= 0.0F) {
+            return 0.0F;
+        }
+        const f32 clamped = std::clamp(level, 0.0F, 1.0F);
+        if (!std::isfinite(time_sec) || !std::isfinite(base_freq) || !std::isfinite(boost_freq)) {
+            return clamped;
+        }
+        const f32 freq = std::max(0.0F, base_freq + clamped * boost_freq);
+        const f32 wave = 0.65F + 0.35F * std::sin(time_sec * freq);
+        return std::clamp(clamped * wave, 0.0F, 1.0F);
+    }
+};
 
 struct ParallaxRainConfig {
     u32 drop_count{104U};
@@ -103,8 +193,11 @@ void draw_screen_haze_fringe(Renderer& renderer, const RectF& area, f32 clock_se
                              Color color = Color{96U, 114U, 134U, 255U});
 
 /// Draws foreground screen-space falling rain streaks clipped to `area`.
+/// When `secondary_color.a > 0`, odd-indexed rain streaks alternate to `secondary_color`
+/// (enabling two-tone rain); otherwise all streaks use `color`.
 void draw_screen_rain(Renderer& renderer, const RectF& area, f32 clock_sec, u32 drop_count = 32U,
-                      f32 scale = 1.0F, Color color = Color{210U, 238U, 255U, 255U});
+                      f32 scale = 1.0F, Color color = Color{210U, 238U, 255U, 255U},
+                      Color secondary_color = Color{0U, 0U, 0U, 0U});
 
 /// Draws a non-blinding cutout-safe lightning sky-edge flash + upper dithered bolt glow.
 void draw_screen_lightning_flash(Renderer& renderer, const RectF& area, f32 remaining_sec,
