@@ -15,44 +15,20 @@ namespace tank_u {
 
 namespace {
 
-template <typename T>
-struct SnapItem {
-    wope::u32 sim_id{0U};
-    entt::entity entity{entt::null};
-    T comp{};
-};
-
-template <typename T>
-[[nodiscard]] std::vector<SnapItem<T>> collect_sorted(const entt::registry& registry) {
-    std::vector<SnapItem<T>> out{};
-    auto view = registry.view<const T, const wope::components::TransformComponent>();
-    for (auto e : view) {
-        const auto& c = view.template get<const T>(e);
-        out.push_back(SnapItem<T>{.sim_id = c.sim_id, .entity = e, .comp = c});
-    }
-    std::sort(out.begin(), out.end(), [](const SnapItem<T>& a, const SnapItem<T>& b) {
-        return a.sim_id < b.sim_id;
-    });
-    return out;
-}
-
-template <typename Component>
-void destroy_all_with(entt::registry& registry) {
-    std::vector<entt::entity> list{};
-    for (auto e : registry.view<Component>()) {
-        list.push_back(e);
-    }
-    for (auto e : list) {
-        if (registry.valid(e)) {
-            registry.destroy(e);
-        }
-    }
-}
-
 [[nodiscard]] wope::u32 derive_match_rng(wope::u64 match_seed) noexcept {
     const wope::u32 mixed = static_cast<wope::u32>(
         (match_seed ^ (match_seed >> 32U) ^ 0x7A198509ULL) & 0xFFFFFFFFULL);
     return mixed != 0U ? mixed : 0x19850909U;
+}
+
+template <typename T>
+void collect_sorted_by_sim_id(const entt::registry& registry,
+                              std::vector<wope::ecs::SortedEntity<wope::u32>>& scratch) {
+    wope::ecs::collect_sorted_entities<T, wope::components::TransformComponent>(
+        registry, scratch,
+        [](entt::entity, const T& comp, const wope::components::TransformComponent&) noexcept {
+            return comp.sim_id;
+        });
 }
 
 }  // namespace
@@ -77,7 +53,7 @@ void TankUSimulation::set_render_assets(const TankUTextures& textures,
 }
 
 void TankUSimulation::destroy_stage_and_dynamic_entities() {
-    std::vector<entt::entity> to_destroy{};
+    destroy_scratch_.clear();
     for (auto entity : registry_.view<entt::entity>()) {
         if (entity == state_entity_) {
             continue;
@@ -85,9 +61,9 @@ void TankUSimulation::destroy_stage_and_dynamic_entities() {
         if (registry_.all_of<wope::components::CameraComponent>(entity)) {
             continue;
         }
-        to_destroy.push_back(entity);
+        destroy_scratch_.push_back(entity);
     }
-    for (auto entity : to_destroy) {
+    for (auto entity : destroy_scratch_) {
         if (registry_.valid(entity)) {
             registry_.destroy(entity);
         }
@@ -95,16 +71,16 @@ void TankUSimulation::destroy_stage_and_dynamic_entities() {
 }
 
 void TankUSimulation::destroy_dynamic_entities() {
-    destroy_all_with<TankComponent>(registry_);
-    destroy_all_with<BulletComponent>(registry_);
-    destroy_all_with<SpawnEffectComponent>(registry_);
-    destroy_all_with<PowerUpComponent>(registry_);
-    destroy_all_with<ExplosionComponent>(registry_);
-    destroy_all_with<ShieldRingComponent>(registry_);
+    wope::ecs::destroy_all_with<TankComponent>(registry_, &destroy_scratch_);
+    wope::ecs::destroy_all_with<BulletComponent>(registry_, &destroy_scratch_);
+    wope::ecs::destroy_all_with<SpawnEffectComponent>(registry_, &destroy_scratch_);
+    wope::ecs::destroy_all_with<PowerUpComponent>(registry_, &destroy_scratch_);
+    wope::ecs::destroy_all_with<ExplosionComponent>(registry_, &destroy_scratch_);
+    wope::ecs::destroy_all_with<ShieldRingComponent>(registry_, &destroy_scratch_);
 }
 
 void TankUSimulation::destroy_forest_entities() {
-    destroy_all_with<ForestTileComponent>(registry_);
+    wope::ecs::destroy_all_with<ForestTileComponent>(registry_, &destroy_scratch_);
 }
 
 void TankUSimulation::spawn_forest_entities(const std::vector<wope::Vec2>& positions) {
@@ -190,7 +166,7 @@ void TankUSimulation::spawn_initial_player_spawns(TankUStateComponent& state) {
 
 void TankUSimulation::reset_match(const TankUSimConfig& cfg, entt::entity state_entity) {
     state_entity_ = state_entity;
-    highest_tick_ = 0U;
+    resim_tracker_.reset();
     destroy_stage_and_dynamic_entities();
 
     auto& state = registry_.get<TankUStateComponent>(state_entity_);
@@ -354,11 +330,7 @@ void TankUSimulation::advance_tick_with_context(
     }
 
     auto& state = registry_.get<TankUStateComponent>(state_entity_);
-    const bool is_resim = ctx.is_resimulating || (ctx.tick < highest_tick_);
-    state.suppress_side_effects = is_resim;
-    if (!is_resim) {
-        highest_tick_ = ctx.tick + 1U;
-    }
+    state.suppress_side_effects = resim_tracker_.begin_tick(ctx);
 
     if (state.phase == GamePhase::Paused || state.phase == GamePhase::MultiplayerLobby) {
         state.suppress_side_effects = false;
@@ -449,11 +421,11 @@ void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 
     // 1. Tanks sorted by sim_id.
-    const auto tanks = collect_sorted<TankComponent>(registry_);
-    writer.write_u32(static_cast<wope::u32>(tanks.size()));
-    for (const auto& item : tanks) {
+    collect_sorted_by_sim_id<TankComponent>(registry_, snap_scratch_);
+    writer.write_u32(static_cast<wope::u32>(snap_scratch_.size()));
+    for (const auto& item : snap_scratch_) {
         const auto& tf = registry_.get<wope::components::TransformComponent>(item.entity);
-        const auto& tc = item.comp;
+        const auto& tc = registry_.get<TankComponent>(item.entity);
         writer.write_vec3(tf.position);
         writer.write_u32(tc.sim_id);
         writer.write_u8(static_cast<wope::u8>(tc.kind));
@@ -495,11 +467,11 @@ void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 
     // 2. Bullets sorted by sim_id.
-    const auto bullets = collect_sorted<BulletComponent>(registry_);
-    writer.write_u32(static_cast<wope::u32>(bullets.size()));
-    for (const auto& item : bullets) {
+    collect_sorted_by_sim_id<BulletComponent>(registry_, snap_scratch_);
+    writer.write_u32(static_cast<wope::u32>(snap_scratch_.size()));
+    for (const auto& item : snap_scratch_) {
         const auto& tf = registry_.get<wope::components::TransformComponent>(item.entity);
-        const auto& b = item.comp;
+        const auto& b = registry_.get<BulletComponent>(item.entity);
         writer.write_vec3(tf.position);
         writer.write_u32(b.sim_id);
         writer.write_u8(static_cast<wope::u8>(b.dir));
@@ -512,11 +484,11 @@ void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 
     // 3. SpawnEffects sorted by sim_id.
-    const auto spawns = collect_sorted<SpawnEffectComponent>(registry_);
-    writer.write_u32(static_cast<wope::u32>(spawns.size()));
-    for (const auto& item : spawns) {
+    collect_sorted_by_sim_id<SpawnEffectComponent>(registry_, snap_scratch_);
+    writer.write_u32(static_cast<wope::u32>(snap_scratch_.size()));
+    for (const auto& item : snap_scratch_) {
         const auto& tf = registry_.get<wope::components::TransformComponent>(item.entity);
-        const auto& sp = item.comp;
+        const auto& sp = registry_.get<SpawnEffectComponent>(item.entity);
         writer.write_vec3(tf.position);
         writer.write_u32(sp.sim_id);
         writer.write_u8(static_cast<wope::u8>(sp.kind));
@@ -529,11 +501,11 @@ void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 
     // 4. PowerUps sorted by sim_id.
-    const auto powerups = collect_sorted<PowerUpComponent>(registry_);
-    writer.write_u32(static_cast<wope::u32>(powerups.size()));
-    for (const auto& item : powerups) {
+    collect_sorted_by_sim_id<PowerUpComponent>(registry_, snap_scratch_);
+    writer.write_u32(static_cast<wope::u32>(snap_scratch_.size()));
+    for (const auto& item : snap_scratch_) {
         const auto& tf = registry_.get<wope::components::TransformComponent>(item.entity);
-        const auto& pu = item.comp;
+        const auto& pu = registry_.get<PowerUpComponent>(item.entity);
         writer.write_vec3(tf.position);
         writer.write_u32(pu.sim_id);
         writer.write_u8(static_cast<wope::u8>(pu.kind));
@@ -542,11 +514,11 @@ void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 
     // 5. Explosions sorted by sim_id.
-    const auto explosions = collect_sorted<ExplosionComponent>(registry_);
-    writer.write_u32(static_cast<wope::u32>(explosions.size()));
-    for (const auto& item : explosions) {
+    collect_sorted_by_sim_id<ExplosionComponent>(registry_, snap_scratch_);
+    writer.write_u32(static_cast<wope::u32>(snap_scratch_.size()));
+    for (const auto& item : snap_scratch_) {
         const auto& tf = registry_.get<wope::components::TransformComponent>(item.entity);
-        const auto& ex = item.comp;
+        const auto& ex = registry_.get<ExplosionComponent>(item.entity);
         writer.write_vec3(tf.position);
         writer.write_u32(ex.sim_id);
         writer.write_bool(ex.large);
@@ -556,11 +528,11 @@ void TankUSimulation::save_state(wope::net::ByteWriter& writer) const {
     }
 
     // 6. ShieldRings sorted by sim_id.
-    const auto rings = collect_sorted<ShieldRingComponent>(registry_);
-    writer.write_u32(static_cast<wope::u32>(rings.size()));
-    for (const auto& item : rings) {
+    collect_sorted_by_sim_id<ShieldRingComponent>(registry_, snap_scratch_);
+    writer.write_u32(static_cast<wope::u32>(snap_scratch_.size()));
+    for (const auto& item : snap_scratch_) {
         const auto& tf = registry_.get<wope::components::TransformComponent>(item.entity);
-        const auto& sr = item.comp;
+        const auto& sr = registry_.get<ShieldRingComponent>(item.entity);
         writer.write_vec3(tf.position);
         writer.write_u32(sr.sim_id);
         writer.write_u32(sr.owner_sim_id);

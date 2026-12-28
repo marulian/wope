@@ -11,6 +11,7 @@
 #include "tu3d_types.hpp"
 #include "wope/core/events.hpp"
 #include "wope/core/types.hpp"
+#include "wope/ecs/registry_utils.hpp"
 #include "wope/ecs/systems/collision_system.hpp"
 #include "wope/net/simulation.hpp"
 
@@ -71,7 +72,9 @@ private:
     BulletSystem bullet_sys_;
     PowerUpSystem powerup_sys_;
 
-    wope::u32 highest_tick_{0U};
+    wope::net::ResimTracker resim_tracker_{};
+    std::vector<entt::entity> destroy_scratch_{};
+    mutable std::vector<wope::ecs::SortedEntity<wope::u32>> snap_scratch_{};
 };
 
 }  // namespace tank_u_3d

@@ -16,6 +16,15 @@ inline constexpr wope::usize kMaxParticles3D = 420U;
 inline constexpr wope::usize kMaxDestructions3D = 48U;
 inline constexpr wope::usize kMaxTransientLights3D = 12U;
 
+inline constexpr wope::ChassisSpringParams3D kTankChassisParams{
+    .pitch_k = 95.0F,
+    .pitch_c = 12.0F,
+    .max_pitch_rad = 0.24F,
+    .roll_k = 85.0F,
+    .roll_c = 11.0F,
+    .max_roll_rad = 0.20F,
+};
+
 [[nodiscard]] constexpr wope::OrbitCameraPreset3D preset_params(CameraPreset preset) noexcept {
     switch (preset) {
         case CameraPreset::Tactical3D:
@@ -102,10 +111,11 @@ void TankU3DRenderer::initialize(wope::u32 viewport_width, wope::u32 viewport_he
     stage_cached_ = false;
     cached_map_revision_ = 0U;
     cached_stage_index_ = 0U;
-    particles_.set_capacity(kMaxParticles3D);
-    shockwaves_.set_capacity(36U);
-    decals_.set_capacity(128U);
-    spark_streaks_.set_capacity(112U);
+    vfx_.particles.set_capacity(kMaxParticles3D);
+    vfx_.shockwaves.set_capacity(36U);
+    vfx_.decals.set_capacity(128U);
+    vfx_.spark_streaks.set_capacity(112U);
+    vfx_.lights.set_capacity(kMaxTransientLights3D);
     clear_fx();
     tank_world_positions_.clear();
     tank_world_positions_.reserve(16U);
@@ -130,34 +140,15 @@ void TankU3DRenderer::cycle_camera_preset() noexcept {
 }
 
 void TankU3DRenderer::clear_fx() noexcept {
-    particles_.clear();
-    shockwaves_.clear();
-    decals_.clear();
-    spark_streaks_.clear();
+    vfx_.clear();
     destructions_.clear();
-    transient_lights_.clear();
     tank_anims_.clear();
     giant_hit_spring_.reset(0.0F);
     giant_death_anim_.reset();
     giant_stack_smoke_acc_ = 0.0F;
-    pursuit_danger_01_ = 0.0F;
-    flash_strength_ = 0.0F;
+    pursuit_danger_.clear();
+    color_flash_.clear();
     camera_rig_.clear_trauma();
-}
-
-void TankU3DRenderer::spawn_transient_light(wope::Vec3 pos, wope::Color color, wope::f32 radius,
-                                            wope::f32 intensity, wope::f32 duration) {
-    if (transient_lights_.size() >= kMaxTransientLights3D) {
-        transient_lights_.erase(transient_lights_.begin());
-    }
-    transient_lights_.push_back(TransientLight3D{
-        .pos = pos,
-        .color = color,
-        .radius = radius,
-        .intensity = intensity,
-        .life = 0.0F,
-        .max_life = std::max(0.04F, duration),
-    });
 }
 
 TankU3DRenderer::TankAnimState3D& TankU3DRenderer::find_or_create_tank_anim(
@@ -214,10 +205,10 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                 // Spring pitch-back kick + muzzle flash + barrel smoke puff + transient light.
                 if (ev.tank_sim_id != 0U) {
                     auto& ta = find_or_create_tank_anim(ev.tank_sim_id, ev.dir, ev.sim_pos);
-                    ta.pitch_spring.impulse(2.4F);
+                    ta.chassis_rig.impulse(2.4F * 0.24F, 0.0F);
                     ta.muzzle_flash_timer = 0.075F;
                 }
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = {wpos.x, 0.72F, wpos.z},
                     .bias_dir = {hdir.x * 0.9F, 0.25F, hdir.y * 0.9F},
                     .start_color = kColGoldLight,
@@ -230,7 +221,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .min_life = 0.12F,
                     .max_life = 0.24F,
                 });
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = {wpos.x, 0.74F, wpos.z},
                     .start_color = {184U, 180U, 174U, 255U},
                     .end_color = {112U, 114U, 120U, 255U},
@@ -243,12 +234,18 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .max_life = 0.65F,
                     .spread_xz = 0.12F,
                 });
-                spawn_transient_light({wpos.x, 0.95F, wpos.z}, kColGoldLight, 5.0F, 0.95F, 0.08F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 0.95F, wpos.z},
+                    .color = kColGoldLight,
+                    .radius = 5.0F,
+                    .intensity = 0.95F,
+                    .max_life = 0.08F,
+                });
                 break;
             }
             case SimEventKind::BrickDestroyed: {
                 push_destruction(true, PropKind::SupplyCrate, gpos, hdir, 0.36F, 2.1F, 0.24F);
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = wpos,
                     .impact_dir = impact3,
                     .debris_color_a = {198U, 82U, 42U, 255U},
@@ -261,7 +258,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = 4U,
                     .scale = 0.85F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.025F, wpos.z},
                     .half_extents = {0.58F, 0.58F},
                     .yaw_rad = std::atan2(hdir.x, hdir.y),
@@ -274,9 +271,9 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                 break;
             }
             case SimEventKind::SteelHit: {
-                spark_streaks_.emit_burst(wpos, {-hdir.x, 0.6F, -hdir.y}, 7U, 9.5F, kColCyan,
-                                          0.22F);
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.spark_streaks.emit_burst(wpos, {-hdir.x, 0.6F, -hdir.y}, 7U, 9.5F, kColCyan,
+                                              0.22F);
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = wpos,
                     .bias_dir = {-hdir.x * 0.6F, 0.5F, -hdir.y * 0.6F},
                     .start_color = kColWhite,
@@ -285,11 +282,17 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .min_speed = 4.5F,
                     .max_speed = 9.0F,
                 });
-                spawn_transient_light(wpos, kColCyan, 4.2F, 0.75F, 0.09F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = wpos,
+                    .color = kColCyan,
+                    .radius = 4.2F,
+                    .intensity = 0.75F,
+                    .max_life = 0.09F,
+                });
                 break;
             }
             case SimEventKind::SteelDestroyed: {
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = wpos,
                     .impact_dir = impact3,
                     .debris_color_a = kColSilver,
@@ -302,7 +305,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = 10U,
                     .scale = 1.0F,
                 });
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.05F, wpos.z},
                     .color = kColCyan,
                     .end_color = kColSilver,
@@ -310,8 +313,9 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .end_radius = 2.0F,
                     .max_life = 0.32F,
                 });
-                spark_streaks_.emit_burst(wpos, {0.0F, 0.8F, 0.0F}, 12U, 11.0F, kColCyan, 0.28F);
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.spark_streaks.emit_burst(wpos, {0.0F, 0.8F, 0.0F}, 12U, 11.0F, kColCyan,
+                                              0.28F);
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.025F, wpos.z},
                     .half_extents = {0.66F, 0.66F},
                     .color = {32U, 36U, 46U, 255U},
@@ -328,7 +332,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                 const wope::Color c0 = (pkind == PropKind::SandbagBarricade)
                                            ? wope::Color{198U, 178U, 134U, 255U}
                                            : wope::Color{188U, 144U, 88U, 255U};
-                particles_.emit_burst(wope::fx::ParticleBurstParams3D{
+                vfx_.particles.emit_burst(wope::fx::ParticleBurstParams3D{
                     .origin = wpos,
                     .color_a = c0,
                     .color_b = {112U, 96U, 72U, 255U},
@@ -336,8 +340,8 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .speed = 3.8F,
                     .size = 0.18F,
                 });
-                spark_streaks_.emit_burst(wpos, {-hdir.x, 0.5F, -hdir.y}, 4U, 7.0F, kColGoldLight,
-                                          0.18F);
+                vfx_.spark_streaks.emit_burst(wpos, {-hdir.x, 0.5F, -hdir.y}, 4U, 7.0F,
+                                              kColGoldLight, 0.18F);
                 break;
             }
             case SimEventKind::PropDestroyed: {
@@ -382,7 +386,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                 }
 
                 push_destruction(false, pkind, gpos, hdir, collapse_dur, smoke_dur, smoke_interval);
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = {wpos.x, pkind == PropKind::WatchTower ? 1.15F : 0.55F, wpos.z},
                     .impact_dir = impact3,
                     .debris_color_a = deb_a,
@@ -395,7 +399,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = (pkind == PropKind::ExplosiveBarrel) ? 14U : 6U,
                     .scale = scale,
                 });
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.05F, wpos.z},
                     .color = (pkind == PropKind::SandbagBarricade) ? deb_a : kColOrange,
                     .end_color = smk_b,
@@ -403,7 +407,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .end_radius = (pkind == PropKind::WatchTower) ? 2.8F : 1.9F,
                     .max_life = 0.40F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.025F, wpos.z},
                     .half_extents = {0.72F * scale, 0.72F * scale},
                     .yaw_rad = std::atan2(hdir.x, hdir.y),
@@ -414,12 +418,12 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 12U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                spark_streaks_.emit_burst(wpos, impact3, 8U, 9.5F, kColGoldLight, 0.26F);
+                vfx_.spark_streaks.emit_burst(wpos, impact3, 8U, 9.5F, kColGoldLight, 0.26F);
                 camera_rig_.add_trauma((pkind == PropKind::WatchTower) ? 0.40F : 0.20F);
                 break;
             }
             case SimEventKind::BarrelExplosion: {
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.06F, wpos.z},
                     .color = kColGoldLight,
                     .end_color = kColRed,
@@ -428,7 +432,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .max_life = 0.46F,
                     .emissive = 1.0F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.03F, wpos.z},
                     .half_extents = {1.55F, 1.55F},
                     .color = {20U, 18U, 22U, 255U},
@@ -436,9 +440,9 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 14U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                spark_streaks_.emit_burst({wpos.x, 0.70F, wpos.z}, {0.0F, 0.85F, 0.0F}, 20U,
-                                          13.5F, kColGoldLight, 0.34F);
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.spark_streaks.emit_burst({wpos.x, 0.70F, wpos.z}, {0.0F, 0.85F, 0.0F}, 20U,
+                                              13.5F, kColGoldLight, 0.34F);
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = {wpos.x, 0.65F, wpos.z},
                     .start_color = {238U, 114U, 34U, 255U},
                     .end_color = {46U, 46U, 54U, 255U},
@@ -452,30 +456,41 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spread_xz = 0.65F,
                     .buoyancy = 1.6F,
                 });
-                spawn_transient_light({wpos.x, 1.35F, wpos.z}, kColOrange, 11.0F, 1.85F, 0.34F);
-                flash_color_ = {255U, 196U, 118U, 255U};
-                flash_strength_ = std::max(flash_strength_, 0.28F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 1.35F, wpos.z},
+                    .color = kColOrange,
+                    .radius = 11.0F,
+                    .intensity = 1.85F,
+                    .max_life = 0.34F,
+                });
+                color_flash_.trigger(0.28F, {255U, 196U, 118U, 255U});
                 camera_rig_.add_trauma(0.58F);
                 break;
             }
             case SimEventKind::TankHit: {
                 if (ev.tank_sim_id != 0U) {
                     auto& ta = find_or_create_tank_anim(ev.tank_sim_id, ev.dir, ev.sim_pos);
-                    ta.roll_spring.impulse(3.8F);
-                    ta.pitch_spring.impulse(-2.2F);
+                    ta.chassis_rig.impulse(-2.2F * 0.24F, 3.8F * 0.16F);
                     ta.hit_flash_timer = 0.12F;
                 }
-                spark_streaks_.emit_burst(wpos, {0.0F, 0.7F, 0.0F}, 9U, 9.5F, kColOrange, 0.24F);
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.spark_streaks.emit_burst(wpos, {0.0F, 0.7F, 0.0F}, 9U, 9.5F, kColOrange,
+                                              0.24F);
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = wpos,
                     .count = 8U,
                 });
-                spawn_transient_light(wpos, kColOrange, 5.5F, 1.1F, 0.14F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = wpos,
+                    .color = kColOrange,
+                    .radius = 5.5F,
+                    .intensity = 1.1F,
+                    .max_life = 0.14F,
+                });
                 camera_rig_.add_trauma(0.18F);
                 break;
             }
             case SimEventKind::TankDestroyed: {
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = wpos,
                     .impact_dir = {0.0F, 0.6F, 0.0F},
                     .debris_color_a = kColOrange,
@@ -488,7 +503,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = 14U,
                     .scale = 1.25F,
                 });
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.06F, wpos.z},
                     .color = kColOrange,
                     .end_color = kColRed,
@@ -496,7 +511,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .end_radius = 3.2F,
                     .max_life = 0.42F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.025F, wpos.z},
                     .half_extents = {1.10F, 1.10F},
                     .color = {22U, 20U, 24U, 255U},
@@ -504,18 +519,23 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 13U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                spark_streaks_.emit_burst(wpos, {0.0F, 0.85F, 0.0F}, 14U, 11.5F, kColGoldLight,
-                                          0.32F);
-                spawn_transient_light({wpos.x, 1.2F, wpos.z}, kColOrange, 9.0F, 1.6F, 0.26F);
+                vfx_.spark_streaks.emit_burst(wpos, {0.0F, 0.85F, 0.0F}, 14U, 11.5F, kColGoldLight,
+                                              0.32F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 1.2F, wpos.z},
+                    .color = kColOrange,
+                    .radius = 9.0F,
+                    .intensity = 1.6F,
+                    .max_life = 0.26F,
+                });
                 if (ev.is_player) {
-                    flash_color_ = {240U, 64U, 48U, 255U};
-                    flash_strength_ = std::max(flash_strength_, 0.40F);
+                    color_flash_.trigger(0.40F, {240U, 64U, 48U, 255U});
                 }
                 camera_rig_.add_trauma(ev.is_player ? 0.65F : 0.42F);
                 break;
             }
             case SimEventKind::EagleDestroyed: {
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = wpos,
                     .debris_color_a = kColGold,
                     .debris_color_b = kColRed,
@@ -524,7 +544,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = 20U,
                     .scale = 1.6F,
                 });
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.06F, wpos.z},
                     .color = kColGoldLight,
                     .end_color = kColRed,
@@ -532,7 +552,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .end_radius = 5.5F,
                     .max_life = 0.55F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.03F, wpos.z},
                     .half_extents = {1.6F, 1.6F},
                     .color = {18U, 16U, 20U, 255U},
@@ -540,14 +560,19 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 14U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                spawn_transient_light({wpos.x, 1.5F, wpos.z}, kColGoldLight, 12.0F, 2.0F, 0.45F);
-                flash_color_ = {255U, 96U, 48U, 255U};
-                flash_strength_ = std::max(flash_strength_, 0.52F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 1.5F, wpos.z},
+                    .color = kColGoldLight,
+                    .radius = 12.0F,
+                    .intensity = 2.0F,
+                    .max_life = 0.45F,
+                });
+                color_flash_.trigger(0.52F, {255U, 96U, 48U, 255U});
                 camera_rig_.add_trauma(1.0F);
                 break;
             }
             case SimEventKind::PowerUpCollected: {
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = wpos,
                     .bias_dir = {0.0F, 0.9F, 0.0F},
                     .start_color = kColGoldLight,
@@ -556,7 +581,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .min_speed = 3.5F,
                     .max_speed = 7.0F,
                 });
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.05F, wpos.z},
                     .color = kColGoldLight,
                     .end_color = kColCyan,
@@ -564,11 +589,17 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .end_radius = 2.1F,
                     .max_life = 0.35F,
                 });
-                spawn_transient_light({wpos.x, 1.0F, wpos.z}, kColCyan, 6.0F, 1.1F, 0.22F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 1.0F, wpos.z},
+                    .color = kColCyan,
+                    .radius = 6.0F,
+                    .intensity = 1.1F,
+                    .max_life = 0.22F,
+                });
                 break;
             }
             case SimEventKind::GiantFootstep: {
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.05F, wpos.z},
                     .color = {186U, 166U, 148U, 255U},
                     .end_color = {96U, 88U, 86U, 255U},
@@ -577,7 +608,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .max_life = 0.34F,
                     .emissive = 0.25F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.025F, wpos.z},
                     .half_extents = {0.42F, 0.52F},
                     .yaw_rad = std::atan2(-hdir.x, -hdir.y),
@@ -586,7 +617,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 11U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = {wpos.x, 0.14F, wpos.z},
                     .start_color = {152U, 138U, 126U, 255U},
                     .end_color = {92U, 88U, 94U, 255U},
@@ -611,22 +642,28 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
             case SimEventKind::GiantHit: {
                 const wope::f32 dmg_f = static_cast<wope::f32>(std::max(1U, ev.value));
                 giant_hit_spring_.impulse(-2.8F - 1.1F * dmg_f);
-                spark_streaks_.emit_burst({wpos.x, 1.35F, wpos.z},
-                                          {-hdir.x, 0.55F, -hdir.y}, 10U, 11.5F, kColGoldLight,
-                                          0.26F);
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.spark_streaks.emit_burst({wpos.x, 1.35F, wpos.z},
+                                              {-hdir.x, 0.55F, -hdir.y}, 10U, 11.5F, kColGoldLight,
+                                              0.26F);
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = {wpos.x, 1.35F, wpos.z},
                     .bias_dir = {-hdir.x * 0.5F, 0.6F, -hdir.y * 0.5F},
                     .start_color = kColGoldLight,
                     .end_color = kColRed,
                     .count = 10U,
                 });
-                spawn_transient_light({wpos.x, 1.55F, wpos.z}, kColOrange, 7.5F, 1.4F, 0.16F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 1.55F, wpos.z},
+                    .color = kColOrange,
+                    .radius = 7.5F,
+                    .intensity = 1.4F,
+                    .max_life = 0.16F,
+                });
                 camera_rig_.add_trauma(ev.value >= 3U ? 0.42F : 0.20F);
                 break;
             }
             case SimEventKind::GiantStomp: {
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.06F, wpos.z},
                     .color = kColRed,
                     .end_color = kColOrange,
@@ -635,7 +672,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .max_life = 0.46F,
                     .emissive = 0.95F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.03F, wpos.z},
                     .half_extents = {1.35F, 1.35F},
                     .color = {24U, 16U, 18U, 255U},
@@ -643,9 +680,9 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 13U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                spark_streaks_.emit_burst({wpos.x, 0.65F, wpos.z}, {0.0F, 0.85F, 0.0F}, 18U,
-                                          12.5F, kColRed, 0.34F);
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.spark_streaks.emit_burst({wpos.x, 0.65F, wpos.z}, {0.0F, 0.85F, 0.0F}, 18U,
+                                              12.5F, kColRed, 0.34F);
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = {wpos.x, 0.55F, wpos.z},
                     .debris_color_a = {144U, 128U, 118U, 255U},
                     .debris_color_b = {78U, 66U, 62U, 255U},
@@ -656,9 +693,14 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = 12U,
                     .scale = 1.35F,
                 });
-                spawn_transient_light({wpos.x, 1.3F, wpos.z}, kColRed, 10.5F, 1.8F, 0.30F);
-                flash_color_ = {232U, 36U, 38U, 255U};
-                flash_strength_ = std::max(flash_strength_, 0.46F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 1.3F, wpos.z},
+                    .color = kColRed,
+                    .radius = 10.5F,
+                    .intensity = 1.8F,
+                    .max_life = 0.30F,
+                });
+                color_flash_.trigger(0.46F, {232U, 36U, 38U, 255U});
                 camera_rig_.add_trauma(0.80F);
                 break;
             }
@@ -666,7 +708,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                 giant_death_anim_.collapse_duration = 1.25F;
                 giant_death_anim_.smoke_interval = 0.11F;
                 giant_death_anim_.trigger(hdir.x, hdir.y, 6.0F);
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.07F, wpos.z},
                     .color = kColGoldLight,
                     .end_color = kColRed,
@@ -675,7 +717,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .max_life = 0.65F,
                     .emissive = 1.0F,
                 });
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = {wpos.x, 0.09F, wpos.z},
                     .color = kColOrange,
                     .end_color = {88U, 34U, 28U, 255U},
@@ -684,7 +726,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .max_life = 0.50F,
                     .emissive = 0.9F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = {wpos.x, 0.03F, wpos.z},
                     .half_extents = {2.1F, 2.1F},
                     .color = {18U, 16U, 20U, 255U},
@@ -692,7 +734,7 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .base_dither_level = 15U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                particles_.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+                vfx_.particles.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
                     .origin = {wpos.x, 1.35F, wpos.z},
                     .debris_color_a = kColRed,
                     .debris_color_b = {68U, 72U, 86U, 255U},
@@ -704,11 +746,16 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                     .spark_count = 24U,
                     .scale = 1.8F,
                 });
-                spark_streaks_.emit_burst({wpos.x, 1.4F, wpos.z}, {0.0F, 0.95F, 0.0F}, 26U,
-                                          14.0F, kColGoldLight, 0.42F);
-                spawn_transient_light({wpos.x, 2.0F, wpos.z}, kColGoldLight, 14.0F, 2.2F, 0.55F);
-                flash_color_ = {255U, 214U, 142U, 255U};
-                flash_strength_ = std::max(flash_strength_, 0.48F);
+                vfx_.spark_streaks.emit_burst({wpos.x, 1.4F, wpos.z}, {0.0F, 0.95F, 0.0F}, 26U,
+                                              14.0F, kColGoldLight, 0.42F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = {wpos.x, 2.0F, wpos.z},
+                    .color = kColGoldLight,
+                    .radius = 14.0F,
+                    .intensity = 2.2F,
+                    .max_life = 0.55F,
+                });
+                color_flash_.trigger(0.48F, {255U, 214U, 142U, 255U});
                 camera_rig_.add_trauma(1.0F);
                 break;
             }
@@ -752,25 +799,8 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
     }
 
     camera_rig_.update(safe_dt, follow_ptr);
-    particles_.update(safe_dt);
-    shockwaves_.update(safe_dt);
-    decals_.update(safe_dt);
-    spark_streaks_.update(safe_dt);
-
-    // Decay screen flash.
-    if (flash_strength_ > 0.0F) {
-        flash_strength_ = std::max(0.0F, flash_strength_ - safe_dt * 1.85F);
-    }
-
-    // Update transient point lights.
-    for (auto it = transient_lights_.begin(); it != transient_lights_.end();) {
-        it->life += safe_dt;
-        if (it->life >= it->max_life) {
-            it = transient_lights_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    vfx_.update(safe_dt);
+    color_flash_.update(safe_dt);
 
     // Advance per-prop / per-brick multi-stage destruction animations & lingering smoke plumes!
     for (auto it = destructions_.begin(); it != destructions_.end();) {
@@ -798,7 +828,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                 sc1 = {138U, 132U, 122U, 255U};
                 rise = 1.5F;
             }
-            particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+            vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                 .origin = {it->world_pos.x, 0.26F, it->world_pos.z},
                 .start_color = sc0,
                 .end_color = sc1,
@@ -840,7 +870,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
             const wope::f32 sign = (static_cast<int>(tank.facing) > static_cast<int>(ta.last_facing))
                                        ? 1.0F
                                        : -1.0F;
-            ta.roll_spring.impulse(sign * 1.45F);
+            ta.chassis_rig.impulse(0.0F, sign * 1.45F * 0.16F);
             ta.last_facing = tank.facing;
         }
 
@@ -849,8 +879,8 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
         ta.last_sim_pos = cur_pos;
         const bool is_moving = moved_sq > 0.01F;
 
-        (void)ta.pitch_spring.step(is_moving ? -0.035F : 0.0F, 95.0F, 12.0F, safe_dt);
-        (void)ta.roll_spring.step(0.0F, 85.0F, 11.0F, safe_dt);
+        ta.chassis_rig.step(is_moving ? (-0.035F * 0.24F) : 0.0F, 0.0F, 0.0F, kTankChassisParams,
+                            safe_dt);
         if (ta.muzzle_flash_timer > 0.0F) {
             ta.muzzle_flash_timer = std::max(0.0F, ta.muzzle_flash_timer - safe_dt);
         }
@@ -866,7 +896,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                 ta.exhaust_acc -= 0.22F;
                 const wope::Vec2 fdir = direction_to_vec(tank.facing);
                 const wope::Vec3 rear{wpos.x - fdir.x * 0.72F, 0.48F, wpos.z - fdir.y * 0.72F};
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = rear,
                     .start_color = {118U, 122U, 130U, 255U},
                     .end_color = {166U, 170U, 178U, 255U},
@@ -887,7 +917,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
             ta.damage_smoke_acc += safe_dt;
             if (ta.damage_smoke_acc >= 0.14F) {
                 ta.damage_smoke_acc -= 0.14F;
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = {wpos.x, 0.85F, wpos.z},
                     .start_color = {64U, 58U, 58U, 255U},
                     .end_color = {118U, 118U, 124U, 255U},
@@ -900,7 +930,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                     .max_life = 0.95F,
                     .spread_xz = 0.18F,
                 });
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = {wpos.x, 0.82F, wpos.z},
                     .count = 2U,
                     .min_speed = 2.4F,
@@ -931,7 +961,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
             const wope::f32 sy = std::sin(state.giant.yaw_rad);
             const wope::f32 cy = std::cos(state.giant.yaw_rad);
             const wope::Vec3 stack_pos{gworld.x + sy * 0.45F, 2.38F, gworld.z + cy * 0.45F};
-            particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+            vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                 .origin = stack_pos,
                 .start_color = {76U, 54U, 58U, 255U},
                 .end_color = {124U, 122U, 130U, 255U},
@@ -971,7 +1001,7 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
         if (giant_death_anim_.update(safe_dt)) {
             const wope::Vec3 gworld =
                 sim_to_world_pos(state.giant.sim_pos.x, state.giant.sim_pos.y);
-            particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+            vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                 .origin = {gworld.x, 0.75F, gworld.z},
                 .start_color = {236U, 108U, 34U, 255U},
                 .end_color = {42U, 42U, 50U, 255U},
@@ -985,15 +1015,14 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                 .spread_xz = 0.85F,
                 .buoyancy = 1.5F,
             });
-            spark_streaks_.emit_burst({gworld.x, 0.9F, gworld.z}, {0.0F, 0.9F, 0.0F}, 6U, 10.0F,
-                                      kColOrange, 0.28F);
+            vfx_.spark_streaks.emit_burst({gworld.x, 0.9F, gworld.z}, {0.0F, 0.9F, 0.0F}, 6U, 10.0F,
+                                          kColOrange, 0.28F);
         }
     } else {
         giant_death_anim_.reset();
     }
 
-    const wope::f32 blend = std::min(1.0F, safe_dt * 6.0F);
-    pursuit_danger_01_ += (target_danger - pursuit_danger_01_) * blend;
+    pursuit_danger_.update(target_danger, safe_dt, 6.0F);
 }
 
 void TankU3DRenderer::rebuild_terrain_if_needed(const entt::registry& registry,
@@ -1053,22 +1082,13 @@ void TankU3DRenderer::render_active_destructions() {
         if (!entry.anim.active || entry.anim.collapse_t >= 1.0F) {
             continue;
         }
-        const wope::f32 t = entry.anim.collapse_t;
-        const wope::f32 tilt = entry.anim.tilt_angle();
-        const wope::f32 squash_y = entry.anim.squash_y();
-        const wope::f32 off_y = std::max(0.0F, entry.anim.offset_y());
-        const wope::f32 fall_yaw = entry.anim.fall_yaw();
-
-        const wope::Mat4 m =
-            wope::mat4_translation({entry.world_pos.x, off_y, entry.world_pos.z}) *
-            wope::mat4_rotation_y(fall_yaw) * wope::mat4_rotation_x(tilt) *
-            wope::mat4_scale({1.0F + 0.14F * t, squash_y, 1.0F + 0.14F * t});
-
-        const bool fade_out = (t > 0.68F);
-        const wope::u8 dither_lvl =
-            fade_out ? static_cast<wope::u8>(
-                           std::clamp(static_cast<int>((1.0F - (t - 0.68F) / 0.32F) * 14.0F), 2, 14))
-                     : 16U;
+        wope::DrawParams3D dp{
+            .model = entry.anim.compose_collapse_matrix(entry.world_pos, 0.14F, 0.18F),
+            .tint = {224U, 206U, 198U, 255U},
+        };
+        if (!wope::apply_bayer_fade(dp, entry.anim.collapse_t, 0.68F, 16U, 2U)) {
+            continue;
+        }
 
         const wope::Mesh3D& mesh =
             entry.is_brick
@@ -1076,12 +1096,7 @@ void TankU3DRenderer::render_active_destructions() {
                 : assets_.prop_meshes[std::min<wope::usize>(
                       static_cast<wope::usize>(entry.prop_kind),
                       static_cast<wope::usize>(PropKind::Count) - 1U)];
-        rasterizer_.draw_mesh(mesh, wope::DrawParams3D{
-                                        .model = m,
-                                        .tint = {224U, 206U, 198U, 255U},
-                                        .dither_stipple = fade_out,
-                                        .dither_level = dither_lvl,
-                                    });
+        rasterizer_.draw_mesh(mesh, dp);
     }
 }
 
@@ -1136,8 +1151,9 @@ void TankU3DRenderer::render_giant_enemy(const GiantEnemyState& giant) {
 
     // Root transform (includes dramatic topple collapse during death sequence!).
     wope::Mat4 root_m = wope::mat4_translation(gpos) * wope::mat4_rotation_y(giant.yaw_rad);
-    bool death_dither = false;
-    wope::u8 death_dither_lvl = 16U;
+    wope::DrawParams3D death_fade{};
+    death_fade.dither_stipple = false;
+    death_fade.dither_level = 16U;
     if (giant.dying) {
         const wope::f32 dt_t =
             giant_death_anim_.active ? giant_death_anim_.collapse_t
@@ -1147,11 +1163,7 @@ void TankU3DRenderer::render_giant_enemy(const GiantEnemyState& giant) {
         root_m = wope::mat4_translation({gpos.x, std::max(0.0F, 0.25F * (1.0F - dt_t)), gpos.z}) *
                  wope::mat4_rotation_y(giant.yaw_rad) * wope::mat4_rotation_x(-collapse_tilt) *
                  wope::mat4_scale({1.0F, collapse_squash, 1.0F});
-        if (dt_t > 0.68F) {
-            death_dither = true;
-            death_dither_lvl = static_cast<wope::u8>(
-                std::clamp(static_cast<int>((1.0F - (dt_t - 0.68F) / 0.32F) * 14.0F), 2, 14));
-        }
+        (void)wope::apply_bayer_fade(death_fade, dt_t, 0.68F, 16U, 2U);
     }
 
     const bool hit_flash = giant.hit_flash_timer > 0.0F;
@@ -1166,8 +1178,8 @@ void TankU3DRenderer::render_giant_enemy(const GiantEnemyState& giant) {
                                         .tint = body_tint,
                                         .specular_strength = spec,
                                         .shininess = 18.0F,
-                                        .dither_stipple = death_dither,
-                                        .dither_level = death_dither_lvl,
+                                        .dither_stipple = death_fade.dither_stipple,
+                                        .dither_level = death_fade.dither_level,
                                         .emissive = hit_flash ? 0.55F : 0.0F,
                                         .rim_strength = 0.48F,
                                         .rim_color = giant_rim,
@@ -1207,18 +1219,14 @@ void TankU3DRenderer::render_giant_enemy(const GiantEnemyState& giant) {
     draw_part(gm.head, head_m, 0.36F);
 
     const wope::f32 visor_pulse = 0.85F + 0.15F * std::sin(anim_time_ * 10.0F);
-    const wope::Color visor_tint{
-        255U,
-        static_cast<wope::u8>(std::clamp(static_cast<int>(70.0F * visor_pulse), 30, 140)),
-        static_cast<wope::u8>(std::clamp(static_cast<int>(56.0F * visor_pulse), 24, 120)),
-        255U,
-    };
+    const wope::Color visor_tint =
+        wope::scale_color_rgb(wope::Color{255U, 70U, 56U, 255U}, 1.0F, visor_pulse, visor_pulse);
     rasterizer_.draw_mesh(gm.visor, wope::DrawParams3D{
                                         .model = head_m,
                                         .tint = visor_tint,
                                         .unlit = true,
-                                        .dither_stipple = death_dither,
-                                        .dither_level = death_dither_lvl,
+                                        .dither_stipple = death_fade.dither_stipple,
+                                        .dither_level = death_fade.dither_level,
                                         .emissive = 1.0F,
                                     });
 
@@ -1257,7 +1265,6 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
 
     const StageTheme3D theme = stage_theme(state.stage_index);
     rasterizer_.set_camera(camera_rig_.build_camera());
-    rasterizer_.set_light(theme.light);
     rasterizer_.clear_point_lights();
 
     // Register Giant Enemy's glowing crimson visor point light first (highest priority).
@@ -1274,20 +1281,9 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     }
 
     // Register transient explosion & muzzle flash dynamic point lights.
-    for (const auto& tl : transient_lights_) {
-        const wope::f32 remain = std::clamp(1.0F - tl.life / tl.max_life, 0.0F, 1.0F);
-        if (remain <= 0.02F) {
-            continue;
-        }
-        (void)rasterizer_.add_point_light(wope::PointLight3D{
-            .position = tl.pos,
-            .color = tl.color,
-            .radius = tl.radius,
-            .intensity = tl.intensity * remain,
-        });
-    }
+    vfx_.submit_lights(rasterizer_, has_local_player_world_ ? &local_player_world_pos_ : nullptr);
 
-    rasterizer_.clear_vertical_gradient(theme.sky_top, theme.sky_bottom);
+    rasterizer_.apply_atmosphere(theme.atmosphere);
 
     // 1. Battlefield terrain layers.
     if (!terrain_meshes_.floor.empty()) {
@@ -1346,8 +1342,7 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     }
 
     // 1.5. Ground Scorch Decals, Rubble, Footprints & Expanding Blast Shockwave Rings.
-    decals_.render(rasterizer_);
-    shockwaves_.render(rasterizer_);
+    vfx_.render_ground(rasterizer_);
 
     // 1.6. Alive Destructible Props & Multi-Stage Collapsing Props/Bricks!
     render_destructible_props(state);
@@ -1391,16 +1386,13 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         const wope::f32 bob_y = (tank.anim_frame & 1U) != 0U ? 0.025F : 0.0F;
 
         const TankAnimState3D* ta = find_tank_anim(tank.sim_id);
-        const wope::f32 pitch_rad =
-            (ta != nullptr) ? std::clamp(ta->pitch_spring.value * 0.24F, -0.22F, 0.26F) : 0.0F;
-        const wope::f32 roll_rad =
-            (ta != nullptr) ? std::clamp(ta->roll_spring.value * 0.16F, -0.20F, 0.20F) : 0.0F;
         const bool hit_flash = (ta != nullptr && ta->hit_flash_timer > 0.0F);
 
         const wope::Mat4 tread_mat =
             wope::mat4_translation({wpos.x, bob_y, wpos.z}) * wope::mat4_rotation_y(yaw);
-        const wope::Mat4 body_mat = tread_mat * wope::mat4_rotation_x(pitch_rad) *
-                                    wope::mat4_rotation_z(roll_rad);
+        const wope::Mat4 body_mat =
+            (ta != nullptr) ? (tread_mat * ta->chassis_rig.local_matrix(kTankChassisParams, false))
+                            : tread_mat;
         const wope::Color rim_col = tank_rim_color(tank);
 
         // Animated treads (stay grounded while upper hull pitches/leans).
@@ -1559,40 +1551,24 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
         const wope::Vec3 wpos =
             sim_to_world_pos(tf.position.x + half, tf.position.y + half, 0.70F);
         const wope::f32 t = std::clamp(exp.timer / std::max(0.01F, exp.duration), 0.0F, 1.0F);
-        const wope::f32 max_r = exp.large ? 1.55F : 0.85F;
-        const wope::f32 s = max_r * (0.40F + 0.78F * std::sin(t * wope::kPi));
-
-        const wope::Mat4 outer_m = wope::mat4_translation(wpos) *
-                                   wope::mat4_rotation_y(t * 4.5F) *
-                                   wope::mat4_scale({s, s, s});
         const wope::Color outer_tint =
             (t < 0.60F) ? wope::Color{255U, 245U, 232U, 255U}
                         : wope::Color{226U, 150U, 128U, 255U};
-        rasterizer_.draw_mesh(assets_.explosion_outer, wope::DrawParams3D{
-                                                           .model = outer_m,
-                                                           .tint = outer_tint,
-                                                           .unlit = false,
-                                                           .dither_stipple = (t > 0.62F),
-                                                           .dither_level = 9U,
-                                                           .emissive = (t < 0.55F) ? 0.65F : 0.20F,
-                                                       });
-        if (t < 0.75F) {
-            const wope::f32 cs = s * 0.82F;
-            const wope::Mat4 core_m =
-                wope::mat4_translation(wpos + wope::Vec3{0.0F, 0.34F * s, 0.0F}) *
-                wope::mat4_rotation_y(-t * 6.5F) * wope::mat4_scale({cs, cs, cs});
-            rasterizer_.draw_mesh(assets_.explosion_core, wope::DrawParams3D{
-                                                              .model = core_m,
-                                                              .tint = kColWhite,
-                                                              .unlit = true,
-                                                              .emissive = 1.0F,
-                                                          });
-        }
+        fireball_renderer_.draw(rasterizer_, wope::fx::Fireball3DParams{
+                                                 .position = wpos,
+                                                 .radius = exp.large ? 1.55F : 0.85F,
+                                                 .progress_01 = t,
+                                                 .spin_rad = 0.0F,
+                                                 .core_cutoff = 0.75F,
+                                                 .fade_start = 0.62F,
+                                                 .core_y_offset_scale = 0.34F,
+                                                 .outer_tint = outer_tint,
+                                                 .core_tint = kColWhite,
+                                             });
     }
 
     // 8. 3D Presentation Particles (debris, rising Bayer-fading smoke plumes, embers) & Spark Streaks.
-    particles_.render(rasterizer_);
-    spark_streaks_.render(rasterizer_);
+    vfx_.render_airborne(rasterizer_);
 
     // 9. 3D Forest Trees (trunks + elevated canopies; dither peek-through when a tank is underneath).
     auto forest_view =
@@ -1647,16 +1623,13 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     rasterizer_.apply_bayer_vignette((state.stage_index == 3U) ? 0.26F : 0.14F,
                                      wope::Color{10U, 10U, 16U, 255U}, 0.56F);
 
-    if (state.phase == GamePhase::Playing && pursuit_danger_01_ > 0.05F &&
+    if (state.phase == GamePhase::Playing && pursuit_danger_.level > 0.05F &&
         state.giant.active && state.giant.alive) {
-        const wope::f32 pulse = 0.65F + 0.35F * std::sin(anim_time_ * (7.0F + 6.0F * pursuit_danger_01_));
-        rasterizer_.apply_bayer_vignette(pursuit_danger_01_ * 0.40F * pulse,
+        rasterizer_.apply_bayer_vignette(pursuit_danger_.pulsed(anim_time_) * 0.40F,
                                          wope::Color{165U, 22U, 28U, 255U}, 0.74F);
     }
 
-    if (flash_strength_ > 0.01F) {
-        rasterizer_.apply_color_flash(flash_color_, flash_strength_);
-    }
+    color_flash_.apply(rasterizer_);
 }
 
 }  // namespace tank_u_3d

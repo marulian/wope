@@ -10,13 +10,15 @@
 namespace tank_u_3d {
 
 struct StageTheme3D {
-    wope::Color sky_top{18U, 24U, 36U, 255U};
-    wope::Color sky_bottom{42U, 48U, 64U, 255U};
+    wope::Atmosphere3D atmosphere{
+        .sky_top = {18U, 24U, 36U, 255U},
+        .sky_bottom = {42U, 48U, 64U, 255U},
+        .light = {},
+    };
     wope::Color ground_tint{182U, 186U, 196U, 255U};
     wope::Color border_tint{132U, 140U, 154U, 255U};
     wope::Color brick_tint{255U, 255U, 255U, 255U};
     wope::Color steel_tint{244U, 248U, 255U, 255U};
-    wope::DirectionalLight3D light{};
 };
 
 struct PropPlacement {
