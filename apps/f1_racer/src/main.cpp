@@ -1338,60 +1338,13 @@ private:
         constexpr wope::f32 kMapY = static_cast<wope::f32>(f1_racer::kScreenHeight) - kMapH - 6.0F;
 
         draw_panel(renderer(), {kMapX, kMapY, kMapW, kMapH}, {14U, 18U, 24U, 255U}, kPanelBorder);
+        render_track_spline_outline(
+            kMapX, kMapY, kMapW, kMapH, 3.0F, 4U,
+            [](const f1_racer::SplineSample&) { return wope::Color{118U, 128U, 142U, 255U}; },
+            {10U, 12U, 18U, 255U}, {236U, 206U, 94U, 255U}, kTextWhite);
 
         const wope::f32 sx = (kMapW - 6.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
         const wope::f32 sy = (kMapH - 6.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
-        const wope::usize n = track_.samples.size();
-        // Pass 1: Layer 0 ground track.
-        for (wope::usize i = 0U; i < n; i += 4U) {
-            const auto& sa = track_.samples[i];
-            const auto& sb = track_.samples[(i + 4U) % n];
-            if (sa.layer != f1_racer::kTrackLayerGround &&
-                sb.layer != f1_racer::kTrackLayerGround) {
-                continue;
-            }
-            renderer().draw_line(
-                {kMapX + 3.0F + sa.pos.x * sx, kMapY + 3.0F + sa.pos.y * sy},
-                {kMapX + 3.0F + sb.pos.x * sx, kMapY + 3.0F + sb.pos.y * sy},
-                {118U, 128U, 142U, 255U});
-        }
-        // Pass 2: Layer 1 elevated overpass with dark casing so crossings read clearly.
-        if (track_.has_overpass) {
-            for (wope::usize i = 0U; i < n; i += 4U) {
-                const auto& sa = track_.samples[i];
-                const auto& sb = track_.samples[(i + 4U) % n];
-                if (sa.layer != f1_racer::kTrackLayerOverpass &&
-                    sb.layer != f1_racer::kTrackLayerOverpass) {
-                    continue;
-                }
-                const wope::Vec2 pa{kMapX + 3.0F + sa.pos.x * sx, kMapY + 3.0F + sa.pos.y * sy};
-                const wope::Vec2 pb{kMapX + 3.0F + sb.pos.x * sx, kMapY + 3.0F + sb.pos.y * sy};
-                renderer().draw_line(pa + wope::Vec2{1.0F, 1.0F}, pb + wope::Vec2{1.0F, 1.0F},
-                                     {10U, 12U, 18U, 255U});
-                renderer().draw_line(pa + wope::Vec2{-1.0F, 0.0F}, pb + wope::Vec2{-1.0F, 0.0F},
-                                     {10U, 12U, 18U, 255U});
-                renderer().draw_line(pa + wope::Vec2{0.0F, -1.0F}, pb + wope::Vec2{0.0F, -1.0F},
-                                     {10U, 12U, 18U, 255U});
-            }
-            for (wope::usize i = 0U; i < n; i += 4U) {
-                const auto& sa = track_.samples[i];
-                const auto& sb = track_.samples[(i + 4U) % n];
-                if (sa.layer != f1_racer::kTrackLayerOverpass &&
-                    sb.layer != f1_racer::kTrackLayerOverpass) {
-                    continue;
-                }
-                renderer().draw_line(
-                    {kMapX + 3.0F + sa.pos.x * sx, kMapY + 3.0F + sa.pos.y * sy},
-                    {kMapX + 3.0F + sb.pos.x * sx, kMapY + 3.0F + sb.pos.y * sy},
-                    {236U, 206U, 94U, 255U});
-            }
-        }
-        if (!track_.samples.empty()) {
-            const auto& s0 = track_.samples.front().pos;
-            renderer().draw_rect_filled({kMapX + 2.0F + s0.x * sx, kMapY + 2.0F + s0.y * sy, 3.0F, 3.0F},
-                                        kTextWhite);
-        }
-
         const auto& roster = f1_racer::get_driver_roster();
         auto view = reg.view<const wope::components::TransformComponent,
                              const f1_racer::CarIdentityComponent,
@@ -1414,6 +1367,65 @@ private:
                 }
             }
         }
+    }
+
+    template <typename GroundColorFn>
+    void render_track_spline_outline(wope::f32 x, wope::f32 y, wope::f32 w, wope::f32 h,
+                                     wope::f32 pad, wope::usize stride,
+                                     GroundColorFn&& ground_color_fn, wope::Color casing_col,
+                                     wope::Color overpass_col, wope::Color start_col) {
+        const wope::usize n = track_.samples.size();
+        if (n < 4U) {
+            return;
+        }
+        const wope::f32 sx = (w - pad * 2.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
+        const wope::f32 sy = (h - pad * 2.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
+        auto to_map = [&](const wope::Vec2& p) -> wope::Vec2 {
+            return {x + pad + p.x * sx, y + pad + p.y * sy};
+        };
+
+        // Pass 1: Layer 0 ground track.
+        for (wope::usize i = 0U; i < n; i += stride) {
+            const auto& sa = track_.samples[i];
+            const auto& sb = track_.samples[(i + stride) % n];
+            if (sa.layer != f1_racer::kTrackLayerGround &&
+                sb.layer != f1_racer::kTrackLayerGround) {
+                continue;
+            }
+            renderer().draw_line(to_map(sa.pos), to_map(sb.pos), ground_color_fn(sa));
+        }
+
+        // Pass 2: Layer 1 elevated overpass with dark casing so crossings read clearly.
+        if (track_.has_overpass) {
+            for (wope::usize i = 0U; i < n; i += stride) {
+                const auto& sa = track_.samples[i];
+                const auto& sb = track_.samples[(i + stride) % n];
+                if (sa.layer != f1_racer::kTrackLayerOverpass &&
+                    sb.layer != f1_racer::kTrackLayerOverpass) {
+                    continue;
+                }
+                const wope::Vec2 pa = to_map(sa.pos);
+                const wope::Vec2 pb = to_map(sb.pos);
+                renderer().draw_line(pa + wope::Vec2{1.0F, 1.0F}, pb + wope::Vec2{1.0F, 1.0F},
+                                     casing_col);
+                renderer().draw_line(pa + wope::Vec2{-1.0F, 0.0F}, pb + wope::Vec2{-1.0F, 0.0F},
+                                     casing_col);
+                renderer().draw_line(pa + wope::Vec2{0.0F, -1.0F}, pb + wope::Vec2{0.0F, -1.0F},
+                                     casing_col);
+            }
+            for (wope::usize i = 0U; i < n; i += stride) {
+                const auto& sa = track_.samples[i];
+                const auto& sb = track_.samples[(i + stride) % n];
+                if (sa.layer != f1_racer::kTrackLayerOverpass &&
+                    sb.layer != f1_racer::kTrackLayerOverpass) {
+                    continue;
+                }
+                renderer().draw_line(to_map(sa.pos), to_map(sb.pos), overpass_col);
+            }
+        }
+
+        const wope::Vec2 s0 = to_map(track_.samples.front().pos);
+        renderer().draw_rect_filled({s0.x - 1.5F, s0.y - 1.5F, 3.0F, 3.0F}, start_col);
     }
 
     void render_lap_feed(const f1_racer::RaceStateComponent& state) {
@@ -1582,63 +1594,15 @@ private:
     void render_track_preview(wope::f32 x, wope::f32 y, wope::f32 w, wope::f32 h,
                               wope::Color border_col) {
         draw_panel(renderer(), {x, y, w, h}, {10U, 13U, 19U, 255U}, border_col);
-        const wope::usize n = track_.samples.size();
-        if (n < 4U) {
-            return;
-        }
-        const wope::f32 sx = (w - 8.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
-        const wope::f32 sy = (h - 8.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
-        // Pass 1: Ground layer (including low water bridges on Islands).
-        for (wope::usize i = 0U; i < n; i += 3U) {
-            const auto& a = track_.samples[i];
-            const auto& b = track_.samples[(i + 3U) % n];
-            if (a.layer != f1_racer::kTrackLayerGround &&
-                b.layer != f1_racer::kTrackLayerGround) {
-                continue;
-            }
-            const wope::Color seg_col =
-                a.is_bridge ? wope::Color{176U, 152U, 88U, 255U}
-                            : (track_.palette.is_ice_track
-                                   ? wope::Color{124U, 222U, 255U, 255U}
-                                   : wope::Color{198U, 210U, 224U, 255U});
-            renderer().draw_line(
-                {x + 4.0F + a.pos.x * sx, y + 4.0F + a.pos.y * sy},
-                {x + 4.0F + b.pos.x * sx, y + 4.0F + b.pos.y * sy}, seg_col);
-        }
-        // Pass 2: Elevated overpass layer on top with dark bridge casing.
-        if (track_.has_overpass) {
-            for (wope::usize i = 0U; i < n; i += 3U) {
-                const auto& a = track_.samples[i];
-                const auto& b = track_.samples[(i + 3U) % n];
-                if (a.layer != f1_racer::kTrackLayerOverpass &&
-                    b.layer != f1_racer::kTrackLayerOverpass) {
-                    continue;
-                }
-                const wope::Vec2 pa{x + 4.0F + a.pos.x * sx, y + 4.0F + a.pos.y * sy};
-                const wope::Vec2 pb{x + 4.0F + b.pos.x * sx, y + 4.0F + b.pos.y * sy};
-                renderer().draw_line(pa + wope::Vec2{1.0F, 1.0F}, pb + wope::Vec2{1.0F, 1.0F},
-                                     {10U, 13U, 19U, 255U});
-                renderer().draw_line(pa + wope::Vec2{-1.0F, 0.0F}, pb + wope::Vec2{-1.0F, 0.0F},
-                                     {10U, 13U, 19U, 255U});
-                renderer().draw_line(pa + wope::Vec2{0.0F, -1.0F}, pb + wope::Vec2{0.0F, -1.0F},
-                                     {10U, 13U, 19U, 255U});
-            }
-            for (wope::usize i = 0U; i < n; i += 3U) {
-                const auto& a = track_.samples[i];
-                const auto& b = track_.samples[(i + 3U) % n];
-                if (a.layer != f1_racer::kTrackLayerOverpass &&
-                    b.layer != f1_racer::kTrackLayerOverpass) {
-                    continue;
-                }
-                renderer().draw_line(
-                    {x + 4.0F + a.pos.x * sx, y + 4.0F + a.pos.y * sy},
-                    {x + 4.0F + b.pos.x * sx, y + 4.0F + b.pos.y * sy},
-                    {250U, 206U, 64U, 255U});
-            }
-        }
-        const auto& s0 = track_.samples.front().pos;
-        renderer().draw_rect_filled({x + 2.5F + s0.x * sx, y + 2.5F + s0.y * sy, 3.0F, 3.0F},
-                                    kF1Red);
+        render_track_spline_outline(
+            x, y, w, h, 4.0F, 3U,
+            [this](const f1_racer::SplineSample& a) {
+                return a.is_bridge ? wope::Color{176U, 152U, 88U, 255U}
+                                   : (track_.palette.is_ice_track
+                                          ? wope::Color{124U, 222U, 255U, 255U}
+                                          : wope::Color{198U, 210U, 224U, 255U});
+            },
+            {10U, 13U, 19U, 255U}, {250U, 206U, 64U, 255U}, kF1Red);
     }
 
     void render_circuit_select(const f1_racer::RaceStateComponent& state) {

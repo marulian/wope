@@ -7,6 +7,7 @@
 #include "wope/core/types.hpp"
 #include "wope/math/math.hpp"
 #include "wope/math/sdf2d.hpp"
+#include "wope/math/spline2d.hpp"
 #include "wope/renderer/render_types.hpp"
 
 namespace f1_racer {
@@ -133,6 +134,7 @@ struct TrackData {
     wope::f32 corridor_half_width{48.0F};
     wope::f32 total_length{0.0F};
     bool has_overpass{false};
+    wope::ClosedSpline2D spline{};
     std::vector<SplineSample> samples{};
     std::array<GridSlot, kCarCount> grid_slots{};
     std::vector<IslandZone> land_zones{};
