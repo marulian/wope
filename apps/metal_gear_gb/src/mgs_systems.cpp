@@ -24,14 +24,6 @@ namespace metal_gear {
 
 namespace {
 
-[[nodiscard]] entt::entity find_snake(const entt::registry& registry) {
-    auto view = registry.view<const SnakeComponent>();
-    for (auto e : view) {
-        return e;
-    }
-    return entt::null;
-}
-
 [[nodiscard]] entt::entity find_base_tilemap(const entt::registry& registry) {
     auto view = registry.view<const wope::components::TilemapComponent>();
     for (auto e : view) {
@@ -781,7 +773,7 @@ void StealthAISystem::update(entt::registry& registry, wope::f32 dt) {
         return;
     }
 
-    const entt::entity snake_ent = find_snake(registry);
+    const entt::entity snake_ent = wope::ecs::find_singleton_entity<SnakeComponent>(registry);
     if (snake_ent == entt::null) {
         return;
     }
@@ -1105,7 +1097,9 @@ void ProjectileAndInteractionSystem::on_hit(const wope::HitEvent& event) {
                 events_.enqueue<SfxEvent>(SfxEvent{SfxId::Takedown});
             } else {
                 guard->state = GuardState::AlertChase;
-                if (const auto snake_ent = find_snake(registry_); snake_ent != entt::null) {
+                if (const auto snake_ent =
+                        wope::ecs::find_singleton_entity<SnakeComponent>(registry_);
+                    snake_ent != entt::null) {
                     const auto& s_tf =
                         registry_.get<wope::components::TransformComponent>(snake_ent);
                     trigger_alert(*state, entity_center(s_tf), events_, registry_);

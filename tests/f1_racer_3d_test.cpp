@@ -1290,6 +1290,208 @@ void test_destructible_animations_smoke_and_vfx() {
     }
 }
 
+void test_review_fix_regressions() {
+    // 1. Tumbling broken destructible prop renders cleanly mid-collapse with strictly orthogonal
+    //    local-space squash scale (zero shear from right-multiplying tumble rotations onto scale).
+    {
+        HeadlessRaceFixture fix{};
+        fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+                  f1_racer::RacePhase::Racing, false, 1U, 0U);
+        f1_racer_3d::F1Racer3DRenderer ren{};
+        ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        const entt::entity car = fix.cars[0];
+        auto& tf = fix.reg.get<wope::components::TransformComponent>(car);
+        auto& phys = fix.reg.get<f1_racer::CarPhysicsComponent>(car);
+
+        wope::usize idx_drum = fix.track.destructibles.size();
+        for (wope::usize i = 0U; i < fix.track.destructibles.size(); ++i) {
+            if (fix.track.destructibles[i].kind == f1_racer::kDestructibleFuelDrum) {
+                idx_drum = i;
+                break;
+            }
+        }
+        CHECK(idx_drum < fix.track.destructibles.size());
+
+        const auto& drum = fix.track.destructibles[idx_drum];
+        tf.position = {drum.pos.x, drum.pos.y, 0.0F};
+        phys.velocity = {135.0F, 0.0F};
+        phys.forward_speed = 135.0F;
+        ren.snap_all();
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+
+        st.destructibles_broken[idx_drum] = 1U;
+        for (int tick = 0; tick < 14; ++tick) {
+            ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+            if (tick == 4 || tick == 9 || tick == 13) {
+                ren.render(fix.reg, fix.track, st, car);
+                CHECK(ren.rasterizer().stats().triangles_rasterized > 300U);
+                const auto& cbuf = ren.rasterizer().color_buffer();
+                bool all_opaque = true;
+                for (wope::usize p = 3U; p < cbuf.bytes().size(); p += 4U) {
+                    if (cbuf.bytes()[p] != 255U) {
+                        all_opaque = false;
+                        break;
+                    }
+                }
+                CHECK(all_opaque);
+            }
+        }
+
+        // Verify live mid-collapse tumbling state has both squash (sy < 0.95) and significant tumble
+        // rotation, and that keeping S(1, sy, 1) rightmost yields strictly orthogonal basis axes.
+        const auto& inst = ren.destructible_anims()[idx_drum];
+        CHECK(inst.anim.active);
+        CHECK(inst.anim.collapse_t > 0.30F && inst.anim.collapse_t < 0.95F);
+        CHECK(wope::length(inst.ballistic.rot) > 1.0F);
+        const wope::f32 sy = std::max(0.20F, inst.anim.squash_y());
+        CHECK(sy < 0.95F);
+        const wope::Mat4 m =
+            wope::mat4_translation(inst.origin + inst.ballistic.offset +
+                                   wope::Vec3{0.0F, std::max(0.0F, inst.anim.offset_y()), 0.0F}) *
+            wope::mat4_rotation_y(inst.anim.fall_yaw() + inst.ballistic.rot.y) *
+            wope::mat4_rotation_x(inst.anim.tilt_angle() + inst.ballistic.rot.x * 0.45F) *
+            wope::mat4_rotation_z(inst.ballistic.rot.z * 0.45F) *
+            wope::mat4_scale({1.0F, sy, 1.0F});
+        const wope::Vec3 col_x{m.elements[0], m.elements[1], m.elements[2]};
+        const wope::Vec3 col_y{m.elements[4], m.elements[5], m.elements[6]};
+        const wope::Vec3 col_z{m.elements[8], m.elements[9], m.elements[10]};
+        CHECK(std::abs(wope::length(col_x) - 1.0F) < 1.0e-4F);
+        CHECK(std::abs(wope::length(col_y) - sy) < 1.0e-4F);
+        CHECK(std::abs(wope::length(col_z) - 1.0F) < 1.0e-4F);
+        CHECK(std::abs(wope::dot(col_x, col_y)) < 1.0e-4F);
+        CHECK(std::abs(wope::dot(col_y, col_z)) < 1.0e-4F);
+        CHECK(std::abs(wope::dot(col_z, col_x)) < 1.0e-4F);
+    }
+
+    // 2. Single car wreck must not double-count point lights (0 duplicate transient lights in
+    //    vfx_.lights, exactly 1 rasterizer point light for the destroyed car).
+    {
+        HeadlessRaceFixture fix{};
+        fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+                  f1_racer::RacePhase::Racing, false, 1U, 0U);
+        f1_racer_3d::F1Racer3DRenderer ren{};
+        ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        const entt::entity player = fix.cars[0];
+        ren.snap_all();
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, player);
+        ren.render(fix.reg, fix.track, st, player);
+        CHECK(ren.active_light_count() == 0U);
+        CHECK(ren.rasterizer().point_light_count() == 0U);
+
+        auto& p_phys = fix.reg.get<f1_racer::CarPhysicsComponent>(player);
+        p_phys.destroyed = true;
+        p_phys.explosion_timer = f1_racer::kExplosionDuration * 0.9F;
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, player);
+        ren.render(fix.reg, fix.track, st, player);
+        CHECK(ren.active_light_count() == 0U);
+        CHECK(ren.rasterizer().point_light_count() == 1U);
+    }
+
+    // 3. Player car ERS/brake illumination is submitted before generic transient collision sparks
+    //    so multi-car pileups (>= kMaxPointLights) cannot crowd out the player's own light.
+    {
+        HeadlessRaceFixture fix{};
+        fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+                  f1_racer::RacePhase::Racing, false, 1U, 0U);
+        f1_racer_3d::F1Racer3DRenderer ren{};
+        ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+        ren.set_camera_preset(f1_racer_3d::CameraViewPreset3D::DynamicChase, true);
+
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        const entt::entity player = fix.cars[0];
+        auto& p_tf = fix.reg.get<wope::components::TransformComponent>(player);
+        auto& p_phys = fix.reg.get<f1_racer::CarPhysicsComponent>(player);
+        p_phys.ers_active = false;
+        p_phys.forward_speed = 0.0F;
+        p_phys.velocity = {0.0F, 0.0F};
+
+        // Place all 5 rivals 22 world units away (inside cull_radius, outside 6.2F light radius).
+        for (wope::usize i = 1U; i < f1_racer::kCarCount; ++i) {
+            auto& r_tf = fix.reg.get<wope::components::TransformComponent>(fix.cars[i]);
+            r_tf.position = {p_tf.position.x + 176.0F, p_tf.position.y, 0.0F};
+        }
+
+        ren.snap_all();
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, player);
+        p_phys.ers_active = true;
+        ren.render(fix.reg, fix.track, st, player);
+        CHECK(ren.active_light_count() == 0U);
+        CHECK(ren.rasterizer().point_light_count() == 1U);
+        const std::vector<wope::u8> clean_ers_frame = ren.rasterizer().color_buffer().bytes();
+
+        // Emit >= kMaxPointLights transient collision spark lights from the distant rival pileup
+        // via fixed_update while player ERS is toggled off (no player particles or clock advance).
+        p_phys.ers_active = false;
+        for (int wave = 0; wave < 2; ++wave) {
+            for (wope::usize i = 1U; i < f1_racer::kCarCount; ++i) {
+                auto& r_phys = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[i]);
+                r_phys.health -= 10.0F;
+                r_phys.hit_cooldown = 0.40F + static_cast<wope::f32>(wave) * 0.20F;
+            }
+            ren.fixed_update(1.0F / 60.0F, fix.reg, fix.track, st, player);
+        }
+        CHECK(ren.active_light_count() >= wope::Rasterizer3D::kMaxPointLights);
+
+        p_phys.ers_active = true;
+        ren.render(fix.reg, fix.track, st, player);
+        CHECK(ren.rasterizer().point_light_count() == wope::Rasterizer3D::kMaxPointLights);
+        const std::vector<wope::u8> pileup_ers_frame = ren.rasterizer().color_buffer().bytes();
+
+        // Also capture the same scene with player ERS turned off to verify the cyan ERS light
+        // visibly illuminates the local patch around the player car.
+        p_phys.ers_active = false;
+        ren.render(fix.reg, fix.track, st, player);
+        const std::vector<wope::u8> no_ers_frame = ren.rasterizer().color_buffer().bytes();
+
+        const auto cam = ren.camera_rig().build_camera(1.0F);
+        const wope::f32 py =
+            f1_racer_3d::world_deck_y(fix.track, {p_tf.position.x, p_tf.position.y}, p_phys.layer);
+        const wope::Vec3 pw = f1_racer_3d::sim_to_world_pos({p_tf.position.x, p_tf.position.y}, py);
+        wope::Vec2 screen_pt{};
+        CHECK(cam.project_to_screen(pw, f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight,
+                                    screen_pt));
+
+        const wope::i32 cx = static_cast<wope::i32>(screen_pt.x);
+        const wope::i32 cy = static_cast<wope::i32>(screen_pt.y);
+        const wope::i32 x0 = std::max<wope::i32>(0, cx - 24);
+        const wope::i32 x1 =
+            std::min<wope::i32>(static_cast<wope::i32>(f1_racer_3d::kViewportWidth) - 1, cx + 24);
+        const wope::i32 y0 = std::max<wope::i32>(0, cy - 24);
+        const wope::i32 y1 =
+            std::min<wope::i32>(static_cast<wope::i32>(f1_racer_3d::kViewportHeight) - 1, cy + 24);
+
+        wope::usize diff_clean_vs_pileup = 0U;
+        wope::usize diff_pileup_vs_no_ers = 0U;
+        for (wope::i32 y = y0; y <= y1; ++y) {
+            for (wope::i32 x = x0; x <= x1; ++x) {
+                const wope::usize idx =
+                    (static_cast<wope::usize>(y) * f1_racer_3d::kViewportWidth +
+                     static_cast<wope::usize>(x)) *
+                    4U;
+                if (clean_ers_frame[idx] != pileup_ers_frame[idx] ||
+                    clean_ers_frame[idx + 1U] != pileup_ers_frame[idx + 1U] ||
+                    clean_ers_frame[idx + 2U] != pileup_ers_frame[idx + 2U]) {
+                    ++diff_clean_vs_pileup;
+                }
+                if (pileup_ers_frame[idx] != no_ers_frame[idx] ||
+                    pileup_ers_frame[idx + 1U] != no_ers_frame[idx + 1U] ||
+                    pileup_ers_frame[idx + 2U] != no_ers_frame[idx + 2U]) {
+                    ++diff_pileup_vs_no_ers;
+                }
+            }
+        }
+        CHECK(diff_clean_vs_pileup == 0U);
+        CHECK(diff_pileup_vs_no_ers > 80U);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1304,6 +1506,7 @@ int main() {
     test_articulated_car_animations_and_visual_diff();
     test_high_fps_coasting_brake_heat_invariance();
     test_destructible_animations_smoke_and_vfx();
+    test_review_fix_regressions();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
