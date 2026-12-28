@@ -228,8 +228,10 @@ protected:
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
         sync_weather_ambience(state);
 
-        // Global controls: minimap (M), mute (K), debug wireframes (B/F1), 3D camera preset (F) & zoom.
-        // TODO(F7): wire KeyCode::F7 -> cycle_frame_pacing_mode() once engine adds KeyCode::F7.
+        // Global controls: minimap (M), mute (K), debug wireframes (B/F1), framepacing (F7), 3D camera preset (F) & zoom.
+        if (input().is_key_pressed(wope::KeyCode::F7)) {
+            cycle_frame_pacing_mode();
+        }
         if (input().is_key_pressed(wope::KeyCode::M)) {
             state.show_minimap = !state.show_minimap;
         }
