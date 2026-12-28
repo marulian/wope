@@ -31,6 +31,7 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] u32 width() const noexcept { return config_.width; }
     [[nodiscard]] u32 height() const noexcept { return config_.height; }
+    [[nodiscard]] f32 display_refresh_rate() const noexcept;
     [[nodiscard]] void* native_handle() const noexcept;
 
     void poll_events();

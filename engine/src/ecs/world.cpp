@@ -2,6 +2,24 @@
 
 namespace wope::ecs {
 
+World::World() {
+    registry_.ctx().emplace<TimeStep>();
+}
+
+void World::set_time(const TimeStep& time) noexcept {
+    if (auto* existing = registry_.ctx().find<TimeStep>(); existing != nullptr) {
+        *existing = time;
+    }
+}
+
+const TimeStep& World::time() const noexcept {
+    if (const auto* existing = registry_.ctx().find<TimeStep>(); existing != nullptr) {
+        return *existing;
+    }
+    static const TimeStep kDefault{};
+    return kDefault;
+}
+
 Entity World::create_entity() {
     return registry_.create();
 }

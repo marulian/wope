@@ -26,10 +26,24 @@ struct Renderer::Impl {
     SDL_Renderer* renderer{nullptr};
     std::unordered_map<u32, TextureRecord> textures{};
     u32 next_texture_id{1};
+    VSyncMode vsync_mode{VSyncMode::Enabled};
 };
 
+namespace {
+
+[[nodiscard]] VSyncMode initial_vsync_mode_from_config(const RendererConfig& config) noexcept {
+    if (config.adaptive_vsync) {
+        return VSyncMode::Adaptive;
+    }
+    return config.vsync ? VSyncMode::Enabled : VSyncMode::Disabled;
+}
+
+}  // namespace
+
 Renderer::Renderer(RendererConfig config)
-    : impl_(std::make_unique<Impl>()), config_(config) {}
+    : impl_(std::make_unique<Impl>()), config_(config) {
+    impl_->vsync_mode = initial_vsync_mode_from_config(config_);
+}
 
 Renderer::~Renderer() {
     shutdown();
@@ -38,6 +52,7 @@ Renderer::~Renderer() {
 bool Renderer::initialize(Window& window) {
     if (impl_ == nullptr) {
         impl_ = std::make_unique<Impl>();
+        impl_->vsync_mode = initial_vsync_mode_from_config(config_);
     }
 
     auto* sdl_window = static_cast<SDL_Window*>(window.native_handle());
@@ -52,11 +67,7 @@ bool Renderer::initialize(Window& window) {
         return false;
     }
 
-    if (config_.vsync) {
-        if (!SDL_SetRenderVSync(impl_->renderer, 1)) {
-            Log::write(LogLevel::Warn, "Renderer", SDL_GetError());
-        }
-    }
+    (void)set_vsync(impl_->vsync_mode);
 
     if (config_.logical_width > 0U && config_.logical_height > 0U) {
         const SDL_RendererLogicalPresentation mode = config_.integer_scale
@@ -92,6 +103,53 @@ void Renderer::shutdown() {
         SDL_DestroyRenderer(impl_->renderer);
         impl_->renderer = nullptr;
     }
+}
+
+bool Renderer::set_vsync(VSyncMode mode) noexcept {
+    const int requested = static_cast<int>(mode);
+    if (impl_ == nullptr) {
+        config_.vsync = (mode != VSyncMode::Disabled);
+        config_.adaptive_vsync = (mode == VSyncMode::Adaptive);
+        return false;
+    }
+
+    if (impl_->renderer == nullptr) {
+        impl_->vsync_mode = mode;
+        config_.vsync = (mode != VSyncMode::Disabled);
+        config_.adaptive_vsync = (mode == VSyncMode::Adaptive);
+        return false;
+    }
+
+    if (SDL_SetRenderVSync(impl_->renderer, requested)) {
+        impl_->vsync_mode = mode;
+        config_.vsync = (mode != VSyncMode::Disabled);
+        config_.adaptive_vsync = (mode == VSyncMode::Adaptive);
+        return true;
+    }
+
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[Renderer] SDL_SetRenderVSync(%d) failed: %s",
+                requested, SDL_GetError());
+
+    if (mode == VSyncMode::Adaptive) {
+        if (SDL_SetRenderVSync(impl_->renderer, 1)) {
+            impl_->vsync_mode = VSyncMode::Enabled;
+            config_.vsync = true;
+            config_.adaptive_vsync = false;
+            return true;
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[Renderer] Adaptive VSync fallback SDL_SetRenderVSync(1) failed: %s",
+                    SDL_GetError());
+    }
+
+    return false;
+}
+
+VSyncMode Renderer::vsync_mode() const noexcept {
+    if (impl_ != nullptr) {
+        return impl_->vsync_mode;
+    }
+    return initial_vsync_mode_from_config(config_);
 }
 
 void Renderer::set_clear_color(Color color) noexcept {

@@ -59,6 +59,12 @@ enum class ScaleMode : u8 {
     PixelArt = 1
 };
 
+enum class VSyncMode : i8 {
+    Disabled = 0,
+    Enabled = 1,
+    Adaptive = -1
+};
+
 /// Computes an aspect-preserving destination rectangle inside output_size for reference_size.
 [[nodiscard]] inline RectF compute_letterboxed_frame(Vec2 output_size, Vec2 reference_size,
                                                      bool integer_scale = false) noexcept {

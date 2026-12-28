@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 #include "wope/core/events.hpp"
@@ -273,6 +274,21 @@ Window::~Window() {
             impl_->sdl_initialized = false;
         }
     }
+}
+
+f32 Window::display_refresh_rate() const noexcept {
+    if (impl_ == nullptr || impl_->window == nullptr) {
+        return 60.0F;
+    }
+    const SDL_DisplayID display_id = SDL_GetDisplayForWindow(impl_->window);
+    if (display_id == 0U) {
+        return 60.0F;
+    }
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(display_id);
+    if (mode == nullptr || !std::isfinite(mode->refresh_rate) || mode->refresh_rate <= 0.0F) {
+        return 60.0F;
+    }
+    return mode->refresh_rate;
 }
 
 void* Window::native_handle() const noexcept {

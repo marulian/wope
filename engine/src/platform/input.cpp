@@ -44,14 +44,31 @@ void Input::begin_frame() {
     }
 }
 
+void Input::consume_fixed_tick() noexcept {
+    fixed_pressed_.fill(false);
+    fixed_released_.fill(false);
+    fixed_scroll_delta_ = 0.0F;
+    for (auto& pad : gamepads_) {
+        pad.fixed_pressed.fill(false);
+        pad.fixed_released.fill(false);
+    }
+}
+
 void Input::add_scroll_delta(f32 delta) noexcept {
     scroll_delta_ += delta;
+    fixed_scroll_delta_ += delta;
 }
 
 void Input::set_key_state(KeyCode key, bool down) noexcept {
     const usize idx = key_index(key);
     if (idx != 0U) {
+        const bool was_down = current_[idx];
         current_[idx] = down;
+        if (down && !was_down) {
+            fixed_pressed_[idx] = true;
+        } else if (!down && was_down) {
+            fixed_released_[idx] = true;
+        }
     }
 }
 
@@ -70,6 +87,16 @@ bool Input::is_key_released(KeyCode key) const noexcept {
     return idx != 0U && !current_[idx] && previous_[idx];
 }
 
+bool Input::is_key_pressed_fixed(KeyCode key) const noexcept {
+    const usize idx = key_index(key);
+    return idx != 0U && fixed_pressed_[idx];
+}
+
+bool Input::is_key_released_fixed(KeyCode key) const noexcept {
+    const usize idx = key_index(key);
+    return idx != 0U && fixed_released_[idx];
+}
+
 void Input::set_gamepad_connected(u32 slot, bool connected) noexcept {
     if (slot >= kMaxGamepads) {
         return;
@@ -79,6 +106,8 @@ void Input::set_gamepad_connected(u32 slot, bool connected) noexcept {
     if (!connected) {
         pad.current_buttons.fill(false);
         pad.previous_buttons.fill(false);
+        pad.fixed_pressed.fill(false);
+        pad.fixed_released.fill(false);
         pad.axes.fill(0.0F);
     }
 }
@@ -89,7 +118,14 @@ void Input::set_gamepad_button(u32 slot, GamepadButton button, bool down) noexce
     }
     const usize idx = gamepad_button_index(button);
     if (idx != 0U) {
-        gamepads_[slot].current_buttons[idx] = down;
+        auto& pad = gamepads_[slot];
+        const bool was_down = pad.current_buttons[idx];
+        pad.current_buttons[idx] = down;
+        if (down && !was_down) {
+            pad.fixed_pressed[idx] = true;
+        } else if (!down && was_down) {
+            pad.fixed_released[idx] = true;
+        }
     }
 }
 
@@ -141,6 +177,22 @@ bool Input::is_gamepad_released(u32 slot, GamepadButton button) const noexcept {
     }
     const usize idx = gamepad_button_index(button);
     return idx != 0U && !gamepads_[slot].current_buttons[idx] && gamepads_[slot].previous_buttons[idx];
+}
+
+bool Input::is_gamepad_pressed_fixed(u32 slot, GamepadButton button) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return false;
+    }
+    const usize idx = gamepad_button_index(button);
+    return idx != 0U && gamepads_[slot].fixed_pressed[idx];
+}
+
+bool Input::is_gamepad_released_fixed(u32 slot, GamepadButton button) const noexcept {
+    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
+        return false;
+    }
+    const usize idx = gamepad_button_index(button);
+    return idx != 0U && gamepads_[slot].fixed_released[idx];
 }
 
 f32 Input::gamepad_axis_raw(u32 slot, GamepadAxis axis) const noexcept {

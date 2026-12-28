@@ -207,6 +207,19 @@ inline constexpr f32 kTwoPi = 6.28318530F;
     return std::abs(wrapped_delta(a, b, period));
 }
 
+/// Framerate-independent exponential smoothing factor `1 - exp(-rate * dt)` clamped to `[0, 1]`.
+/// Returns `0` for non-finite or non-positive inputs.
+[[nodiscard]] inline f32 exp_decay_factor(f32 rate, f32 dt) noexcept {
+    if (!std::isfinite(rate) || !std::isfinite(dt) || rate <= 0.0F || dt <= 0.0F) {
+        return 0.0F;
+    }
+    const f32 exponent = rate * dt;
+    if (!std::isfinite(exponent)) {
+        return 1.0F;
+    }
+    return std::clamp(-std::expm1(-exponent), 0.0F, 1.0F);
+}
+
 // --- 3D Vector & Matrix Math (right-handed, column-major Mat4) ---
 
 [[nodiscard]] constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept {

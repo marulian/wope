@@ -158,8 +158,11 @@ public:
         trauma_decay_ = decay_rate;
     }
 
-    /// Immediately snaps current pitch, yaw, distance, FOV, and focus to target values.
+    /// Immediately snaps current and previous pitch, yaw, distance, FOV, and focus to target values.
     void snap_to_target() noexcept;
+
+    /// Snapshots current camera state as the previous tick pose for sub-tick render interpolation.
+    void capture_previous() noexcept;
 
     void add_trauma(f32 amount) noexcept;
     void clear_trauma() noexcept { trauma_ = 0.0F; }
@@ -169,7 +172,8 @@ public:
     /// Pass `follow_pos = nullptr` when no dynamic subject should bias focus away from `anchor_focus`.
     void update(f32 dt, const Vec3* follow_pos = nullptr) noexcept;
 
-    [[nodiscard]] Camera3D build_camera() const noexcept;
+    /// Builds a Camera3D interpolated between the previous snapshot and current state using `alpha` in `[0, 1]`.
+    [[nodiscard]] Camera3D build_camera(f32 alpha = 1.0F) const noexcept;
     [[nodiscard]] Vec3 current_focus() const noexcept { return current_focus_; }
 
 private:
@@ -180,6 +184,11 @@ private:
     f32 fov_deg_{40.0F};
     Vec3 anchor_focus_{0.0F, 0.0F, 0.0F};
     Vec3 current_focus_{0.0F, 0.0F, 0.0F};
+    f32 prev_pitch_deg_{60.0F};
+    f32 prev_yaw_deg_{0.0F};
+    f32 prev_distance_{40.0F};
+    f32 prev_fov_deg_{40.0F};
+    Vec3 prev_focus_{0.0F, 0.0F, 0.0F};
     f32 blend_speed_{7.5F};
     f32 trauma_{0.0F};
     f32 trauma_decay_{1.9F};

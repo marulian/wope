@@ -6,6 +6,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "wope/core/log.hpp"
@@ -15,6 +16,28 @@
 
 namespace wope {
 
+namespace {
+
+constexpr f64 kNanosecondsPerSecond = 1'000'000'000.0;
+
+/// Converts an `f32` fixed timestep to high-precision nanoseconds.
+/// Snaps common reciprocal integer tick rates (e.g. `1.0F / 60.0F`) to exact `1e9 / hz`
+/// so float32 rounding (`0.0166666675s`) cannot drift against exact display clocks.
+[[nodiscard]] f64 compute_fixed_step_ns(f32 fixed_dt) noexcept {
+    if (!std::isfinite(fixed_dt) || fixed_dt <= 0.0F) {
+        return 0.0;
+    }
+    const f64 approx_hz = 1.0 / static_cast<f64>(fixed_dt);
+    const f64 rounded_hz = std::round(approx_hz);
+    if (rounded_hz >= 1.0 &&
+        std::abs(fixed_dt - static_cast<f32>(1.0 / rounded_hz)) <= 1.0e-7F) {
+        return kNanosecondsPerSecond / rounded_hz;
+    }
+    return static_cast<f64>(fixed_dt) * kNanosecondsPerSecond;
+}
+
+}  // namespace
+
 Application::Application(ApplicationConfig config) : config_(std::move(config)) {}
 
 Application::~Application() = default;
@@ -22,6 +45,45 @@ Application::~Application() = default;
 void Application::quit() noexcept {
     if (window_ != nullptr) {
         window_->close();
+    }
+}
+
+void Application::set_target_fps(u32 fps) noexcept {
+    config_.target_fps = fps;
+    next_frame_deadline_ns_ = 0ULL;
+}
+
+bool Application::set_vsync(VSyncMode mode) noexcept {
+    config_.vsync = (mode != VSyncMode::Disabled);
+    config_.adaptive_vsync = (mode == VSyncMode::Adaptive);
+    if (renderer_ == nullptr) {
+        return true;
+    }
+    const bool ok = renderer_->set_vsync(mode);
+    const VSyncMode applied = renderer_->vsync_mode();
+    config_.vsync = (applied != VSyncMode::Disabled);
+    config_.adaptive_vsync = (applied == VSyncMode::Adaptive);
+    return ok;
+}
+
+VSyncMode Application::vsync_mode() const noexcept {
+    if (renderer_ != nullptr) {
+        return renderer_->vsync_mode();
+    }
+    if (config_.adaptive_vsync) {
+        return VSyncMode::Adaptive;
+    }
+    return config_.vsync ? VSyncMode::Enabled : VSyncMode::Disabled;
+}
+
+void Application::set_fixed_timestep(f32 dt) noexcept {
+    const f32 safe_dt = (std::isfinite(dt) && dt > 0.0F) ? dt : 0.0F;
+    config_.fixed_timestep = safe_dt;
+    time_.fixed_delta_seconds = safe_dt;
+    if (safe_dt <= 0.0F) {
+        accumulator_ns_ = 0.0;
+        time_.accumulator_seconds = 0.0;
+        time_.interpolation_alpha = 1.0F;
     }
 }
 
@@ -46,6 +108,7 @@ int Application::run() {
         .logical_width = config_.logical_width,
         .logical_height = config_.logical_height,
         .integer_scale = config_.integer_scale,
+        .adaptive_vsync = config_.adaptive_vsync,
     });
 
     if (!renderer_->initialize(*window_)) {
@@ -56,34 +119,37 @@ int Application::run() {
         return 1;
     }
 
+    const VSyncMode applied_vsync = renderer_->vsync_mode();
+    config_.vsync = (applied_vsync != VSyncMode::Disabled);
+    config_.adaptive_vsync = (applied_vsync == VSyncMode::Adaptive);
+
     time_ = TimeStep{};
-    time_.fixed_delta_seconds = config_.fixed_timestep;
+    time_.fixed_delta_seconds =
+        (std::isfinite(config_.fixed_timestep) && config_.fixed_timestep > 0.0F)
+            ? config_.fixed_timestep
+            : 0.0F;
+    config_.fixed_timestep = time_.fixed_delta_seconds;
 
     on_init();
 
-    u64 prev_ns = SDL_GetTicksNS();
-    f32 accumulator = 0.0F;
+    prev_ns_ = SDL_GetTicksNS();
+    accumulator_ns_ = 0.0;
+    next_frame_deadline_ns_ = 0ULL;
 
 #ifdef __EMSCRIPTEN__
-    struct EmscriptenLoopContext {
-        Application* app{nullptr};
-        u64 prev_ns{0ULL};
-        f32 accumulator{0.0F};
-    };
-    EmscriptenLoopContext loop_ctx{this, prev_ns, accumulator};
     emscripten_set_main_loop_arg(
         +[](void* user_data) {
-            auto* ctx = static_cast<EmscriptenLoopContext*>(user_data);
-            if (!ctx->app->step_frame(ctx->prev_ns, ctx->accumulator)) {
+            auto* app = static_cast<Application*>(user_data);
+            if (!app->step_frame()) {
                 emscripten_cancel_main_loop();
-                ctx->app->shutdown_runtime();
+                app->shutdown_runtime();
             }
         },
-        &loop_ctx, 0, 1);
+        this, 0, 1);
     return 0;
 #else
     while (window_->is_open()) {
-        if (!step_frame(prev_ns, accumulator)) {
+        if (!step_frame()) {
             break;
         }
     }
@@ -93,18 +159,24 @@ int Application::run() {
 #endif
 }
 
-bool Application::step_frame(u64& prev_ns, f32& accumulator) {
+bool Application::step_frame() {
     if (window_ == nullptr || !window_->is_open()) {
         return false;
     }
 
     const u64 now_ns = SDL_GetTicksNS();
-    const u64 elapsed_ns = now_ns >= prev_ns ? (now_ns - prev_ns) : 0ULL;
-    prev_ns = now_ns;
+    const u64 elapsed_ns = now_ns >= prev_ns_ ? (now_ns - prev_ns_) : 0ULL;
+    prev_ns_ = now_ns;
 
-    const f32 raw_dt = static_cast<f32>(static_cast<f64>(elapsed_ns) / 1'000'000'000.0);
-    const f32 dt = std::min(raw_dt, 0.1F);
+    const f32 raw_dt = static_cast<f32>(static_cast<f64>(elapsed_ns) / kNanosecondsPerSecond);
+    const f32 max_dt = (std::isfinite(config_.max_frame_delta) && config_.max_frame_delta > 0.0F)
+                           ? config_.max_frame_delta
+                           : 0.1F;
+    const f64 max_dt_ns = static_cast<f64>(max_dt) * kNanosecondsPerSecond;
+    const f64 clamped_ns = std::min(static_cast<f64>(elapsed_ns), max_dt_ns);
+    const f32 dt = static_cast<f32>(clamped_ns / kNanosecondsPerSecond);
 
+    time_.raw_delta_seconds = raw_dt;
     time_.delta_seconds = dt;
     time_.elapsed_seconds += static_cast<f64>(dt);
     ++time_.frame_count;
@@ -115,12 +187,35 @@ bool Application::step_frame(u64& prev_ns, f32& accumulator) {
         return false;
     }
 
-    if (config_.fixed_timestep > 0.0F) {
-        accumulator += dt;
-        while (accumulator >= config_.fixed_timestep) {
+    const f64 fixed_step_ns = compute_fixed_step_ns(config_.fixed_timestep);
+    u32 steps = 0U;
+    if (fixed_step_ns > 0.0) {
+        const u32 max_steps =
+            config_.max_fixed_steps_per_frame > 0U ? config_.max_fixed_steps_per_frame : 1U;
+        accumulator_ns_ += clamped_ns;
+        while (accumulator_ns_ >= fixed_step_ns && steps < max_steps) {
+            on_pre_fixed_update();
             on_fixed_update(config_.fixed_timestep);
-            accumulator -= config_.fixed_timestep;
+            input_->consume_fixed_tick();
+            accumulator_ns_ -= fixed_step_ns;
+            ++steps;
+            ++time_.fixed_tick_count;
         }
+        if (accumulator_ns_ >= fixed_step_ns) {
+            accumulator_ns_ = std::fmod(accumulator_ns_, fixed_step_ns);
+        }
+        if (accumulator_ns_ < 0.0) {
+            accumulator_ns_ = 0.0;
+        }
+        time_.fixed_steps_this_frame = steps;
+        time_.accumulator_seconds = accumulator_ns_ / kNanosecondsPerSecond;
+        time_.interpolation_alpha =
+            static_cast<f32>(std::clamp(accumulator_ns_ / fixed_step_ns, 0.0, 1.0));
+    } else {
+        accumulator_ns_ = 0.0;
+        time_.fixed_steps_this_frame = 0U;
+        time_.accumulator_seconds = 0.0;
+        time_.interpolation_alpha = 1.0F;
     }
 
     on_update(dt);
@@ -129,6 +224,26 @@ bool Application::step_frame(u64& prev_ns, f32& accumulator) {
     renderer_->begin_frame();
     on_render();
     renderer_->end_frame();
+
+#ifndef __EMSCRIPTEN__
+    if (config_.target_fps > 0U && window_->is_open()) {
+        const u64 frame_budget_ns = std::max<u64>(
+            1ULL, static_cast<u64>(
+                      std::llround(kNanosecondsPerSecond / static_cast<f64>(config_.target_fps))));
+        const u64 now_after_present = SDL_GetTicksNS();
+        if (next_frame_deadline_ns_ == 0ULL) {
+            next_frame_deadline_ns_ = now_ns + frame_budget_ns;
+        } else {
+            next_frame_deadline_ns_ += frame_budget_ns;
+        }
+        if (now_after_present > next_frame_deadline_ns_ + frame_budget_ns) {
+            next_frame_deadline_ns_ = now_after_present;
+        }
+        if (next_frame_deadline_ns_ > now_after_present) {
+            SDL_DelayPrecise(next_frame_deadline_ns_ - now_after_present);
+        }
+    }
+#endif
 
     return window_->is_open();
 }

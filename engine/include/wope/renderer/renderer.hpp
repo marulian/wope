@@ -22,6 +22,7 @@ struct RendererConfig {
     u32 logical_height{0};
     bool integer_scale{true};
     Color clear_color{8, 24, 32, 255};
+    bool adaptive_vsync{false};
 };
 
 class Renderer : NonCopyable {
@@ -31,6 +32,9 @@ public:
 
     bool initialize(Window& window);
     void shutdown();
+
+    bool set_vsync(VSyncMode mode) noexcept;
+    [[nodiscard]] VSyncMode vsync_mode() const noexcept;
 
     void set_clear_color(Color color) noexcept;
     void clear(Color color);
