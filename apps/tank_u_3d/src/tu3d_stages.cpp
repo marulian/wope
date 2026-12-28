@@ -111,9 +111,144 @@ constexpr StageAscii kStage3Layout = {
     "...........BEEB...........",  // 25
 };
 
+// Stage 4: Colossus Pursuit (open chase lanes, steel kiting pillars, destructible brick cover).
+constexpr StageAscii kStage4Layout = {
+    "....BB..............BB....",  // 0
+    "....BB..............BB....",  // 1
+    "..........................",  // 2
+    "..........................",  // 3
+    "..........................",  // 4
+    ".....SS............SS.....",  // 5
+    ".....SS............SS.....",  // 6
+    "........BBBB..BBBB........",  // 7
+    "........BBBB..BBBB........",  // 8
+    "..........................",  // 9
+    "FF..BB..............BB..FF",  // 10
+    "FF..BB....BB..BB....BB..FF",  // 11
+    "FF........BBIIBB........FF",  // 12
+    "..........BBIIBB..........",  // 13
+    "..........................",  // 14
+    ".....SS............SS.....",  // 15
+    ".....SS............SS.....",  // 16
+    "........BBBB..BBBB........",  // 17
+    "........BBBB..BBBB........",  // 18
+    "..........................",  // 19
+    "..BB..................BB..",  // 20
+    "..BB..................BB..",  // 21
+    "..........................",  // 22
+    "...........BBBB...........",  // 23
+    "...........BEEB...........",  // 24
+    "...........BEEB...........",  // 25
+};
+
 static_assert(is_valid_stage(kStage1Layout), "kStage1Layout must be 26x26");
 static_assert(is_valid_stage(kStage2Layout), "kStage2Layout must be 26x26");
 static_assert(is_valid_stage(kStage3Layout), "kStage3Layout must be 26x26");
+static_assert(is_valid_stage(kStage4Layout), "kStage4Layout must be 26x26");
+
+[[nodiscard]] constexpr wope::Vec2 cell_center(wope::u32 tx, wope::u32 ty) noexcept {
+    return wope::Vec2{
+        static_cast<wope::f32>(tx * kSubTileSize) + 4.0F,
+        static_cast<wope::f32>(ty * kSubTileSize) + 4.0F,
+    };
+}
+
+[[nodiscard]] std::vector<PropPlacement> build_stage_props(wope::u32 stage_index) {
+    if (stage_index == 0U) {
+        // Stage 1: Classic Arena — tactical barrels near bricks, crates, sandbags, flank towers.
+        return {
+            {PropKind::ExplosiveBarrel, cell_center(5U, 5U)},
+            {PropKind::ExplosiveBarrel, cell_center(20U, 5U)},
+            {PropKind::ExplosiveBarrel, cell_center(8U, 9U)},
+            {PropKind::ExplosiveBarrel, cell_center(17U, 9U)},
+            {PropKind::ExplosiveBarrel, cell_center(6U, 16U)},
+            {PropKind::ExplosiveBarrel, cell_center(19U, 16U)},
+            {PropKind::SupplyCrate, cell_center(1U, 5U)},
+            {PropKind::SupplyCrate, cell_center(24U, 5U)},
+            {PropKind::SupplyCrate, cell_center(7U, 12U)},
+            {PropKind::SupplyCrate, cell_center(18U, 12U)},
+            {PropKind::SupplyCrate, cell_center(12U, 19U)},
+            {PropKind::SandbagBarricade, cell_center(4U, 9U)},
+            {PropKind::SandbagBarricade, cell_center(21U, 9U)},
+            {PropKind::SandbagBarricade, cell_center(9U, 19U)},
+            {PropKind::SandbagBarricade, cell_center(16U, 19U)},
+            {PropKind::WatchTower, cell_center(1U, 12U)},
+            {PropKind::WatchTower, cell_center(24U, 12U)},
+        };
+    }
+    if (stage_index == 1U) {
+        // Stage 2: River Crossing — bridgehead barrels, riverside sandbags, crates, lookout towers.
+        return {
+            {PropKind::ExplosiveBarrel, cell_center(8U, 4U)},
+            {PropKind::ExplosiveBarrel, cell_center(17U, 4U)},
+            {PropKind::ExplosiveBarrel, cell_center(7U, 10U)},
+            {PropKind::ExplosiveBarrel, cell_center(18U, 10U)},
+            {PropKind::ExplosiveBarrel, cell_center(7U, 16U)},
+            {PropKind::ExplosiveBarrel, cell_center(18U, 16U)},
+            {PropKind::SupplyCrate, cell_center(11U, 10U)},
+            {PropKind::SupplyCrate, cell_center(14U, 10U)},
+            {PropKind::SupplyCrate, cell_center(7U, 13U)},
+            {PropKind::SupplyCrate, cell_center(18U, 13U)},
+            {PropKind::SandbagBarricade, cell_center(11U, 13U)},
+            {PropKind::SandbagBarricade, cell_center(14U, 13U)},
+            {PropKind::SandbagBarricade, cell_center(7U, 19U)},
+            {PropKind::SandbagBarricade, cell_center(18U, 19U)},
+            {PropKind::WatchTower, cell_center(1U, 10U)},
+            {PropKind::WatchTower, cell_center(24U, 10U)},
+        };
+    }
+    if (stage_index == 2U) {
+        // Stage 3: Iron Fortress — bastion barrels, courtyard crates, sandbags, outpost towers.
+        return {
+            {PropKind::ExplosiveBarrel, cell_center(7U, 5U)},
+            {PropKind::ExplosiveBarrel, cell_center(18U, 5U)},
+            {PropKind::ExplosiveBarrel, cell_center(8U, 11U)},
+            {PropKind::ExplosiveBarrel, cell_center(17U, 11U)},
+            {PropKind::ExplosiveBarrel, cell_center(8U, 17U)},
+            {PropKind::ExplosiveBarrel, cell_center(17U, 17U)},
+            {PropKind::SupplyCrate, cell_center(4U, 8U)},
+            {PropKind::SupplyCrate, cell_center(21U, 8U)},
+            {PropKind::SupplyCrate, cell_center(11U, 12U)},
+            {PropKind::SupplyCrate, cell_center(14U, 12U)},
+            {PropKind::SandbagBarricade, cell_center(11U, 9U)},
+            {PropKind::SandbagBarricade, cell_center(14U, 9U)},
+            {PropKind::SandbagBarricade, cell_center(11U, 15U)},
+            {PropKind::SandbagBarricade, cell_center(14U, 15U)},
+            {PropKind::WatchTower, cell_center(4U, 14U)},
+            {PropKind::WatchTower, cell_center(21U, 14U)},
+        };
+    }
+    // Stage 4: Colossus Pursuit — paired chain-reaction barrels along kiting lanes,
+    // smashable crates/sandbags across midfield, and 5 dramatic watchtowers!
+    return {
+        // Paired barrels on West and East kiting lanes (distance 16 <= 30 blast radius for chain blasts!)
+        {PropKind::ExplosiveBarrel, cell_center(3U, 6U)},
+        {PropKind::ExplosiveBarrel, cell_center(3U, 8U)},
+        {PropKind::ExplosiveBarrel, cell_center(22U, 6U)},
+        {PropKind::ExplosiveBarrel, cell_center(22U, 8U)},
+        {PropKind::ExplosiveBarrel, cell_center(3U, 16U)},
+        {PropKind::ExplosiveBarrel, cell_center(22U, 16U)},
+        {PropKind::ExplosiveBarrel, cell_center(8U, 14U)},
+        {PropKind::ExplosiveBarrel, cell_center(17U, 14U)},
+        // Smashable supply crates along central chase corridors.
+        {PropKind::SupplyCrate, cell_center(12U, 9U)},
+        {PropKind::SupplyCrate, cell_center(13U, 14U)},
+        {PropKind::SupplyCrate, cell_center(8U, 20U)},
+        {PropKind::SupplyCrate, cell_center(17U, 20U)},
+        {PropKind::SupplyCrate, cell_center(12U, 19U)},
+        // Sandbag barricades across midfield lanes.
+        {PropKind::SandbagBarricade, cell_center(10U, 9U)},
+        {PropKind::SandbagBarricade, cell_center(15U, 9U)},
+        {PropKind::SandbagBarricade, cell_center(6U, 12U)},
+        {PropKind::SandbagBarricade, cell_center(19U, 12U)},
+        // Tall tactical watchtowers framing the pursuit yard (+ one midfield tower).
+        {PropKind::WatchTower, cell_center(2U, 3U)},
+        {PropKind::WatchTower, cell_center(23U, 3U)},
+        {PropKind::WatchTower, cell_center(2U, 18U)},
+        {PropKind::WatchTower, cell_center(23U, 18U)},
+        {PropKind::WatchTower, cell_center(10U, 15U)},
+    };
+}
 
 [[nodiscard]] std::vector<TankKind> build_wave(wope::u32 stage_index) {
     std::vector<TankKind> wave{};
@@ -130,13 +265,21 @@ static_assert(is_valid_stage(kStage3Layout), "kStage3Layout must be 26x26");
             TankKind::Basic, TankKind::Power, TankKind::Fast,  TankKind::Basic,
             TankKind::Power, TankKind::Fast,  TankKind::Basic, TankKind::Armor,
         };
-    } else {
+    } else if (stage_index == 2U) {
         wave = {
             TankKind::Fast,  TankKind::Power, TankKind::Armor, TankKind::Fast,
             TankKind::Power, TankKind::Armor, TankKind::Fast,  TankKind::Power,
             TankKind::Basic, TankKind::Armor, TankKind::Fast,  TankKind::Power,
             TankKind::Armor, TankKind::Fast,  TankKind::Power, TankKind::Armor,
             TankKind::Fast,  TankKind::Power, TankKind::Armor, TankKind::Power,
+        };
+    } else {
+        // Stage 4: Colossus Pursuit — small fast escort alongside the Giant Colossus!
+        wave = {
+            TankKind::Fast,
+            TankKind::Basic,
+            TankKind::Fast,
+            TankKind::Power,
         };
     }
     return wave;
@@ -194,6 +337,30 @@ StageTheme3D stage_theme(wope::u32 stage_index) noexcept {
                 },
         };
     }
+    if (idx == 3U) {
+        // Stage 4: Colossus Pursuit — stormy industrial crimson-twilight siege yard.
+        return StageTheme3D{
+            .sky_top = {18U, 12U, 24U, 255U},
+            .sky_bottom = {58U, 30U, 38U, 255U},
+            .ground_tint = {172U, 162U, 170U, 255U},
+            .border_tint = {132U, 114U, 124U, 255U},
+            .brick_tint = {246U, 214U, 198U, 255U},
+            .steel_tint = {216U, 224U, 242U, 255U},
+            .light =
+                wope::DirectionalLight3D{
+                    .direction = {-0.46F, 0.74F, 0.48F},
+                    .sun_color = {255U, 210U, 178U, 255U},
+                    .sky_ambient = {114U, 118U, 164U, 255U},
+                    .ground_ambient = {78U, 44U, 48U, 255U},
+                    .ambient_strength = 0.44F,
+                    .diffuse_strength = 0.78F,
+                    .fog_color = {42U, 24U, 34U, 255U},
+                    .fog_start = 42.0F,
+                    .fog_end = 88.0F,
+                    .enable_fog = true,
+                },
+        };
+    }
 
     // Stage 1: Classic Arena — warm golden-hour military courtyard.
     return StageTheme3D{
@@ -229,6 +396,9 @@ StageDefinition load_stage(wope::u32 stage_index) {
     } else if (idx == 2U) {
         layout = &kStage3Layout;
         name = "IRON FORTRESS";
+    } else if (idx == 3U) {
+        layout = &kStage4Layout;
+        name = "COLOSSUS PURSUIT";
     }
 
     StageDefinition def{};
@@ -236,6 +406,7 @@ StageDefinition load_stage(wope::u32 stage_index) {
     def.tiles.reserve(static_cast<wope::usize>(kGridSize) * kGridSize);
     def.enemy_wave = build_wave(idx);
     def.theme = stage_theme(idx);
+    def.has_giant_enemy = (idx == 3U);
 
     for (wope::u32 ty = 0U; ty < kGridSize; ++ty) {
         const char* row = (*layout)[ty];
@@ -269,6 +440,19 @@ StageDefinition load_stage(wope::u32 stage_index) {
                     break;
             }
             def.tiles.push_back(static_cast<wope::u16>(tile));
+        }
+    }
+
+    // Add destructible environment props, guarding against accidental tile overlap.
+    const auto solid = build_tank_u_solid_flags();
+    for (const auto& pp : build_stage_props(idx)) {
+        const wope::u32 tx = static_cast<wope::u32>(pp.sim_pos.x / static_cast<wope::f32>(kSubTileSize));
+        const wope::u32 ty = static_cast<wope::u32>(pp.sim_pos.y / static_cast<wope::f32>(kSubTileSize));
+        if (tx < kGridSize && ty < kGridSize) {
+            const wope::u16 t = def.tiles[static_cast<wope::usize>(ty) * kGridSize + tx];
+            if (t < solid.size() && solid[t] == 0U) {
+                def.props.push_back(pp);
+            }
         }
     }
 

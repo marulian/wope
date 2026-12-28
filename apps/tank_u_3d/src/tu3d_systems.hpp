@@ -38,6 +38,10 @@ entt::entity create_explosion_entity(entt::registry& registry, const ExplosionCo
 entt::entity create_shield_ring_entity(entt::registry& registry, const ShieldRingComponent& ring,
                                        const wope::Vec3& pos);
 
+[[nodiscard]] DestructibleProp make_destructible_prop(TankU3DStateComponent& state, PropKind kind,
+                                                      wope::Vec2 sim_pos) noexcept;
+[[nodiscard]] GiantEnemyState make_giant_enemy(TankU3DStateComponent& state) noexcept;
+
 class SpawnAndEffectsSystem final : public wope::ecs::ISystem {
 public:
     SpawnAndEffectsSystem(const std::vector<TankKind>& wave_queue,
@@ -80,6 +84,15 @@ private:
 class TankBlockingSystem final : public wope::ecs::ISystem {
 public:
     void update(entt::registry& registry, wope::f32 dt) override;
+};
+
+class GiantEnemySystem final : public wope::ecs::ISystem {
+public:
+    explicit GiantEnemySystem(std::vector<SimEvent>& sim_events);
+    void update(entt::registry& registry, wope::f32 dt) override;
+
+private:
+    std::vector<SimEvent>& sim_events_;
 };
 
 class BulletSystem final : public wope::ecs::ISystem {

@@ -29,6 +29,20 @@ struct TankMeshParts {
     wope::Mesh3D barrel{};
 };
 
+/// Articulated towering Giant Colossus 3D mesh parts (all limbs pivoted at joint origin).
+struct GiantMeshParts {
+    wope::Mesh3D pelvis{};
+    wope::Mesh3D torso{};
+    wope::Mesh3D head{};
+    wope::Mesh3D visor{};
+    wope::Mesh3D shoulder_l{};
+    wope::Mesh3D shoulder_r{};
+    wope::Mesh3D upper_arm{};
+    wope::Mesh3D forearm{};
+    wope::Mesh3D thigh{};
+    wope::Mesh3D shin_foot{};
+};
+
 /// Neighbor-culled static/dynamic 3D meshes for a 26x26 battlefield stage.
 struct TerrainMeshSet {
     wope::Mesh3D floor{};
@@ -60,6 +74,14 @@ struct Assets3D {
     TankMeshParts fast_enemy{};
     TankMeshParts power_enemy{};
     TankMeshParts armor_enemy{};
+
+    // Towering articulated Giant Enemy Colossus (Stage 4).
+    GiantMeshParts giant_enemy{};
+
+    // Destructible environment props (ExplosiveBarrel, SupplyCrate, SandbagBarricade, WatchTower).
+    std::array<wope::Mesh3D, static_cast<wope::usize>(PropKind::Count)> prop_meshes{};
+    wope::Mesh3D brick_collapse_mesh{};
+    wope::Mesh3D muzzle_flash_mesh{};
 
     // Monument, foliage, projectiles, power-ups, and FX meshes.
     wope::Mesh3D eagle_alive{};

@@ -485,6 +485,282 @@ constexpr wope::Color kTransparent{0U, 0U, 0U, 0U};
     return m;
 }
 
+[[nodiscard]] wope::Mesh3D build_explosive_barrel_mesh() {
+    wope::Mesh3D m{};
+    const wope::Color drum_red{214U, 46U, 36U, 255U};
+    const wope::Color drum_dark{146U, 26U, 22U, 255U};
+    const wope::Color hazard_yellow{248U, 204U, 46U, 255U};
+    const wope::Color rim_steel{74U, 78U, 88U, 255U};
+    const wope::Color cap_dark{42U, 44U, 52U, 255U};
+
+    // Main cylindrical steel hazard drum (base at y=0, height=1.08).
+    m.append_cylinder({0.0F, 0.54F, 0.0F}, 0.42F, 1.04F, 10U, drum_red, true, false);
+    // Bold yellow warning band around midsection.
+    m.append_cylinder({0.0F, 0.54F, 0.0F}, 0.445F, 0.24F, 10U, hazard_yellow, false, false);
+    // Rolled dark steel reinforcement ribs & top/bottom collars.
+    m.append_cylinder({0.0F, 0.06F, 0.0F}, 0.45F, 0.10F, 10U, rim_steel, true, false);
+    m.append_cylinder({0.0F, 0.34F, 0.0F}, 0.455F, 0.055F, 10U, drum_dark, false, false);
+    m.append_cylinder({0.0F, 0.74F, 0.0F}, 0.455F, 0.055F, 10U, drum_dark, false, false);
+    m.append_cylinder({0.0F, 1.04F, 0.0F}, 0.45F, 0.09F, 10U, rim_steel, true, false);
+    // Top bung cap & valve plug.
+    m.append_cylinder({0.14F, 1.11F, -0.10F}, 0.08F, 0.08F, 6U, cap_dark, true, false);
+    m.append_cylinder({-0.14F, 1.10F, 0.12F}, 0.055F, 0.06F, 6U, hazard_yellow, true, false);
+    // Hazard diamond emblems on front/back.
+    m.append_octahedron({0.0F, 0.54F, 0.44F}, {0.14F, 0.14F, 0.05F}, drum_dark);
+    m.append_octahedron({0.0F, 0.54F, -0.44F}, {0.14F, 0.14F, 0.05F}, drum_dark);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_supply_crate_mesh() {
+    wope::Mesh3D m{};
+    const wope::Color plank_light{188U, 144U, 88U, 255U};
+    const wope::Color plank_mid{156U, 114U, 66U, 255U};
+    const wope::Color frame_dark{104U, 72U, 38U, 255U};
+    const wope::Color band_steel{88U, 96U, 108U, 255U};
+    const wope::Color stencil_olive{96U, 134U, 74U, 255U};
+
+    // Core wooden crate box (base at y=0, height=0.96).
+    m.append_box({0.0F, 0.48F, 0.0F}, {0.48F, 0.48F, 0.48F}, plank_mid,
+                 wope::box_face::kTopAndSides);
+    // Raised top lid & bottom skid rails.
+    m.append_box({0.0F, 0.94F, 0.0F}, {0.52F, 0.06F, 0.52F}, plank_light,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.0F, 0.06F, 0.0F}, {0.52F, 0.06F, 0.52F}, frame_dark,
+                 wope::box_face::kTopAndSides);
+    // Vertical timber corner posts.
+    for (wope::f32 sx : {-0.46F, 0.46F}) {
+        for (wope::f32 sz : {-0.46F, 0.46F}) {
+            m.append_box({sx, 0.50F, sz}, {0.075F, 0.46F, 0.075F}, frame_dark,
+                         wope::box_face::kTopAndSides);
+        }
+    }
+    // Steel reinforcement straps wrapping X & Z faces.
+    m.append_box({0.0F, 0.50F, 0.0F}, {0.525F, 0.08F, 0.10F}, band_steel,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.0F, 0.50F, 0.0F}, {0.10F, 0.08F, 0.525F}, band_steel,
+                 wope::box_face::kTopAndSides);
+    // Military supply stencil plate on lid.
+    m.append_box({0.0F, 1.01F, 0.0F}, {0.26F, 0.025F, 0.16F}, stencil_olive,
+                 wope::box_face::kTopAndSides);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_sandbag_barricade_mesh() {
+    wope::Mesh3D m{};
+    const wope::Color bag_light{198U, 178U, 134U, 255U};
+    const wope::Color bag_mid{172U, 150U, 108U, 255U};
+    const wope::Color bag_dark{142U, 122U, 86U, 255U};
+    const wope::Color stake{92U, 66U, 40U, 255U};
+
+    // Row 1 (base layer, 3 sturdy beveled burlap bags).
+    m.append_tapered_box({-0.38F, 0.14F, 0.10F}, {0.26F, 0.0F, 0.24F}, {0.21F, 0.0F, 0.18F},
+                         0.14F, bag_dark, wope::box_face::kTopAndSides);
+    m.append_tapered_box({0.0F, 0.14F, -0.06F}, {0.28F, 0.0F, 0.25F}, {0.23F, 0.0F, 0.19F},
+                         0.14F, bag_mid, wope::box_face::kTopAndSides);
+    m.append_tapered_box({0.38F, 0.14F, 0.10F}, {0.26F, 0.0F, 0.24F}, {0.21F, 0.0F, 0.18F},
+                         0.14F, bag_dark, wope::box_face::kTopAndSides);
+    // Row 2 (staggered middle course).
+    m.append_tapered_box({-0.22F, 0.39F, 0.04F}, {0.27F, 0.0F, 0.23F}, {0.22F, 0.0F, 0.17F},
+                         0.13F, bag_mid, wope::box_face::kTopAndSides);
+    m.append_tapered_box({0.24F, 0.39F, 0.02F}, {0.27F, 0.0F, 0.23F}, {0.22F, 0.0F, 0.17F},
+                         0.13F, bag_light, wope::box_face::kTopAndSides);
+    // Row 3 (crest bags).
+    m.append_tapered_box({0.0F, 0.63F, 0.02F}, {0.30F, 0.0F, 0.21F}, {0.24F, 0.0F, 0.15F},
+                         0.12F, bag_light, wope::box_face::kTopAndSides);
+    // Wooden support stakes at ends.
+    m.append_box({-0.60F, 0.34F, 0.0F}, {0.055F, 0.34F, 0.055F}, stake,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.60F, 0.34F, 0.0F}, {0.055F, 0.34F, 0.055F}, stake,
+                 wope::box_face::kTopAndSides);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_watch_tower_mesh() {
+    wope::Mesh3D m{};
+    const wope::Color timber{122U, 84U, 48U, 255U};
+    const wope::Color timber_dark{86U, 58U, 34U, 255U};
+    const wope::Color deck_wood{162U, 122U, 74U, 255U};
+    const wope::Color armor_steel{116U, 124U, 138U, 255U};
+    const wope::Color roof_steel{82U, 92U, 108U, 255U};
+    const wope::Color beacon_amber{252U, 168U, 48U, 255U};
+
+    // Four stout outpost support stilts (y = 0 .. 1.38).
+    for (wope::f32 sx : {-0.44F, 0.44F}) {
+        for (wope::f32 sz : {-0.44F, 0.44F}) {
+            m.append_box({sx, 0.69F, sz}, {0.08F, 0.69F, 0.08F}, timber,
+                         wope::box_face::kTopAndSides);
+        }
+    }
+    // Mid-height horizontal cross-braces.
+    m.append_box({0.0F, 0.68F, -0.44F}, {0.44F, 0.055F, 0.055F}, timber_dark,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.0F, 0.68F, 0.44F}, {0.44F, 0.055F, 0.055F}, timber_dark,
+                 wope::box_face::kTopAndSides);
+    m.append_box({-0.44F, 0.68F, 0.0F}, {0.055F, 0.055F, 0.44F}, timber_dark,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.44F, 0.68F, 0.0F}, {0.055F, 0.055F, 0.44F}, timber_dark,
+                 wope::box_face::kTopAndSides);
+
+    // Elevated lookout platform floor at y = 1.40.
+    m.append_box({0.0F, 1.40F, 0.0F}, {0.62F, 0.07F, 0.62F}, deck_wood,
+                 wope::box_face::kTopAndSides);
+
+    // Waist-high armored parapet walls around platform (y = 1.47 .. 1.78).
+    m.append_box({0.0F, 1.62F, -0.56F}, {0.60F, 0.15F, 0.06F}, armor_steel,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.0F, 1.62F, 0.56F}, {0.60F, 0.15F, 0.06F}, armor_steel,
+                 wope::box_face::kTopAndSides);
+    m.append_box({-0.56F, 1.62F, 0.0F}, {0.06F, 0.15F, 0.52F}, armor_steel,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.56F, 1.62F, 0.0F}, {0.06F, 0.15F, 0.52F}, armor_steel,
+                 wope::box_face::kTopAndSides);
+
+    // Corner roof posts (y = 1.74 .. 2.12).
+    for (wope::f32 sx : {-0.50F, 0.50F}) {
+        for (wope::f32 sz : {-0.50F, 0.50F}) {
+            m.append_box({sx, 1.94F, sz}, {0.055F, 0.20F, 0.055F}, timber_dark,
+                         wope::box_face::kTopAndSides);
+        }
+    }
+
+    // Sloped tactical canopy roof + beacon mast cone (total height ~2.55!).
+    m.append_tapered_box({0.0F, 2.20F, 0.0F}, {0.70F, 0.0F, 0.70F}, {0.34F, 0.0F, 0.34F}, 0.12F,
+                         roof_steel, wope::box_face::kTopAndSides);
+    m.append_cone({0.0F, 2.32F, 0.0F}, 0.16F, 0.26F, 6, beacon_amber, true);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_brick_collapse_mesh() {
+    wope::Mesh3D m{};
+    const wope::Color brick_a{196U, 78U, 38U, 255U};
+    const wope::Color brick_b{156U, 58U, 26U, 255U};
+    const wope::Color mortar{112U, 106U, 98U, 255U};
+    m.append_box({-0.16F, 0.26F, -0.10F}, {0.28F, 0.26F, 0.32F}, brick_a,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.20F, 0.24F, 0.14F}, {0.26F, 0.24F, 0.28F}, brick_b,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.02F, 0.66F, -0.02F}, {0.34F, 0.24F, 0.34F}, brick_a,
+                 wope::box_face::kTopAndSides);
+    m.append_box({0.0F, 0.48F, 0.0F}, {0.38F, 0.06F, 0.38F}, mortar, wope::box_face::kTopAndSides);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_muzzle_flash_mesh() {
+    wope::Mesh3D m{};
+    const wope::Color core{255U, 252U, 218U, 255U};
+    const wope::Color flare{255U, 168U, 48U, 255U};
+    m.append_octahedron({0.0F, 0.0F, -0.14F}, {0.24F, 0.24F, 0.42F}, flare);
+    m.append_octahedron({0.0F, 0.0F, -0.06F}, {0.16F, 0.16F, 0.24F}, core);
+    return m;
+}
+
+[[nodiscard]] GiantMeshParts build_giant_enemy_mesh() {
+    GiantMeshParts g{};
+
+    const wope::Color armor_dark{40U, 42U, 52U, 255U};
+    const wope::Color armor_mid{66U, 70U, 84U, 255U};
+    const wope::Color armor_light{104U, 112U, 128U, 255U};
+    const wope::Color steel_piston{166U, 174U, 190U, 255U};
+    const wope::Color crimson{204U, 38U, 42U, 255U};
+    const wope::Color crimson_dark{128U, 22U, 26U, 255U};
+    const wope::Color hazard_gold{244U, 176U, 42U, 255U};
+    const wope::Color visor_glow{255U, 64U, 52U, 255U};
+
+    // 1. Pelvis / heavy armored waist chassis (origin at hip joint height).
+    g.pelvis.append_tapered_box({0.0F, 0.04F, 0.0F}, {0.50F, 0.0F, 0.36F}, {0.58F, 0.0F, 0.40F},
+                                0.16F, armor_dark, wope::box_face::kTopAndSides);
+    g.pelvis.append_box({0.0F, -0.06F, -0.26F}, {0.24F, 0.16F, 0.14F}, crimson,
+                        wope::box_face::kTopAndSides);
+    g.pelvis.append_box({0.0F, 0.16F, 0.0F}, {0.56F, 0.05F, 0.38F}, hazard_gold,
+                        wope::box_face::kTopAndSides);
+
+    // 2. Massive dreadnought torso (pivot at lower spine y=0, extends up to y=1.02).
+    g.torso.append_tapered_box({0.0F, 0.48F, 0.02F}, {0.52F, 0.0F, 0.36F}, {0.78F, 0.0F, 0.48F},
+                               0.48F, armor_mid, wope::box_face::kTopAndSides);
+    // Sloped crimson chest armor plates & glowing reactor core slit.
+    g.torso.append_tapered_box({0.0F, 0.56F, -0.36F}, {0.48F, 0.0F, 0.14F}, {0.62F, 0.0F, 0.18F},
+                               0.32F, crimson, wope::box_face::kTopAndSides);
+    g.torso.append_box({0.0F, 0.54F, -0.52F}, {0.22F, 0.14F, 0.06F}, visor_glow,
+                       wope::box_face::kTopAndSides);
+    // Heavy upper cowl / neck collar.
+    g.torso.append_box({0.0F, 0.96F, 0.04F}, {0.54F, 0.10F, 0.40F}, armor_dark,
+                       wope::box_face::kTopAndSides);
+    // Twin industrial reactor exhaust smokestacks on back (+Z).
+    g.torso.append_cylinder({-0.36F, 0.84F, 0.44F}, 0.13F, 0.72F, 8U, armor_dark, true, false);
+    g.torso.append_cylinder({0.36F, 0.84F, 0.44F}, 0.13F, 0.72F, 8U, armor_dark, true, false);
+    g.torso.append_cylinder({-0.36F, 1.22F, 0.44F}, 0.15F, 0.10F, 8U, crimson_dark, true, false);
+    g.torso.append_cylinder({0.36F, 1.22F, 0.44F}, 0.15F, 0.10F, 8U, crimson_dark, true, false);
+    // Back reactor pack.
+    g.torso.append_box({0.0F, 0.48F, 0.44F}, {0.36F, 0.34F, 0.18F}, armor_light,
+                       wope::box_face::kTopAndSides);
+
+    // 3. Menacing armored dreadnought head (pivot at neck y=0, extends to y=0.46).
+    g.head.append_tapered_box({0.0F, 0.22F, 0.0F}, {0.32F, 0.0F, 0.32F}, {0.26F, 0.0F, 0.28F},
+                              0.22F, armor_dark, wope::box_face::kTopAndSides);
+    // Armored brow crest & crown ridge.
+    g.head.append_box({0.0F, 0.40F, -0.04F}, {0.14F, 0.09F, 0.30F}, crimson,
+                      wope::box_face::kTopAndSides);
+    // Twin horn fins on sides of helmet.
+    g.head.append_cone({-0.30F, 0.24F, 0.02F}, 0.08F, 0.28F, 5, hazard_gold, true);
+    g.head.append_cone({0.30F, 0.24F, 0.02F}, 0.08F, 0.28F, 5, hazard_gold, true);
+
+    // 4. Emissive crimson visor (drawn unlit/emissive at same transform as head!).
+    g.visor.append_box({0.0F, 0.22F, -0.32F}, {0.24F, 0.075F, 0.06F}, visor_glow,
+                       wope::box_face::kAll);
+    g.visor.append_octahedron({0.0F, 0.22F, -0.37F}, {0.10F, 0.06F, 0.05F},
+                              wope::Color{255U, 214U, 182U, 255U});
+
+    // 5. Left & right oversized pauldrons (pivoted at shoulder socket).
+    const auto build_pauldron = [&](wope::Mesh3D& out, wope::f32 side) {
+        out.append_tapered_box({side * 0.12F, 0.12F, 0.0F}, {0.34F, 0.0F, 0.36F},
+                               {0.26F, 0.0F, 0.28F}, 0.22F, crimson, wope::box_face::kTopAndSides);
+        out.append_box({side * 0.18F, 0.30F, 0.0F}, {0.22F, 0.06F, 0.30F}, hazard_gold,
+                       wope::box_face::kTopAndSides);
+        out.append_cone({side * 0.28F, 0.32F, 0.0F}, 0.09F, 0.22F, 5, armor_light, true);
+    };
+    build_pauldron(g.shoulder_l, -1.0F);
+    build_pauldron(g.shoulder_r, 1.0F);
+
+    // 6. Upper arm (pivot at shoulder socket, extends downward along -Y to -0.52).
+    g.upper_arm.append_box({0.0F, -0.24F, 0.0F}, {0.19F, 0.26F, 0.19F}, armor_mid,
+                           wope::box_face::kAll);
+    g.upper_arm.append_cylinder({0.0F, -0.26F, 0.16F}, 0.07F, 0.44F, 6U, steel_piston, true, true);
+    g.upper_arm.append_sphere({0.0F, -0.50F, 0.0F}, 0.18F, 4, 6, armor_dark);
+
+    // 7. Forearm / heavy siege crusher gauntlet (pivot at elbow, extends to -0.58).
+    g.forearm.append_tapered_box({0.0F, -0.26F, -0.04F}, {0.26F, 0.0F, 0.28F},
+                                 {0.20F, 0.0F, 0.21F}, 0.26F, armor_dark, wope::box_face::kAll);
+    g.forearm.append_box({0.0F, -0.34F, -0.24F}, {0.22F, 0.18F, 0.08F}, crimson,
+                         wope::box_face::kAll);
+    // Crushing fist & knuckles.
+    g.forearm.append_box({0.0F, -0.54F, -0.06F}, {0.24F, 0.13F, 0.24F}, armor_light,
+                         wope::box_face::kAll);
+    g.forearm.append_box({0.0F, -0.58F, -0.24F}, {0.20F, 0.07F, 0.08F}, hazard_gold,
+                         wope::box_face::kAll);
+
+    // 8. Heavy hydraulic thigh (pivot at hip socket, extends downward to -0.58).
+    g.thigh.append_tapered_box({0.0F, -0.28F, 0.0F}, {0.22F, 0.0F, 0.24F}, {0.26F, 0.0F, 0.28F},
+                               0.28F, armor_mid, wope::box_face::kAll);
+    g.thigh.append_box({0.0F, -0.28F, -0.24F}, {0.16F, 0.22F, 0.07F}, crimson_dark,
+                       wope::box_face::kAll);
+    g.thigh.append_sphere({0.0F, -0.56F, 0.0F}, 0.20F, 4, 6, steel_piston);
+
+    // 9. Armored shin + massive stomping mech boot (pivot at knee, bottom at y = -0.60).
+    g.shin_foot.append_tapered_box({0.0F, -0.24F, 0.02F}, {0.26F, 0.0F, 0.28F},
+                                   {0.20F, 0.0F, 0.22F}, 0.24F, armor_dark, wope::box_face::kAll);
+    g.shin_foot.append_box({0.0F, -0.14F, -0.22F}, {0.19F, 0.14F, 0.08F}, crimson,
+                           wope::box_face::kAll);
+    // Wide stomping foot sole & front armored toe claws (rests at y = -0.60).
+    g.shin_foot.append_box({0.0F, -0.52F, -0.08F}, {0.28F, 0.08F, 0.40F}, armor_light,
+                           wope::box_face::kAll);
+    g.shin_foot.append_box({-0.16F, -0.54F, -0.44F}, {0.08F, 0.06F, 0.14F}, hazard_gold,
+                           wope::box_face::kAll);
+    g.shin_foot.append_box({0.16F, -0.54F, -0.44F}, {0.08F, 0.06F, 0.14F}, hazard_gold,
+                           wope::box_face::kAll);
+
+    return g;
+}
+
 }  // namespace
 
 void Assets3D::build() {
@@ -508,6 +784,17 @@ void Assets3D::build() {
     fast_enemy = build_tank_mesh(TankKind::Fast, 0U);
     power_enemy = build_tank_mesh(TankKind::Power, 0U);
     armor_enemy = build_tank_mesh(TankKind::Armor, 0U);
+
+    giant_enemy = build_giant_enemy_mesh();
+
+    prop_meshes[static_cast<wope::usize>(PropKind::ExplosiveBarrel)] =
+        build_explosive_barrel_mesh();
+    prop_meshes[static_cast<wope::usize>(PropKind::SupplyCrate)] = build_supply_crate_mesh();
+    prop_meshes[static_cast<wope::usize>(PropKind::SandbagBarricade)] =
+        build_sandbag_barricade_mesh();
+    prop_meshes[static_cast<wope::usize>(PropKind::WatchTower)] = build_watch_tower_mesh();
+    brick_collapse_mesh = build_brick_collapse_mesh();
+    muzzle_flash_mesh = build_muzzle_flash_mesh();
 
     eagle_alive = build_eagle_alive_mesh();
     eagle_dead = build_eagle_dead_mesh();

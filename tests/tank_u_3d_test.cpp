@@ -52,13 +52,28 @@ namespace {
 }
 
 int test_stages_and_3d_assets() {
+    if (tank_u_3d::kStageCount != 4U) {
+        std::fprintf(stderr, "Expected 4 stages, got %u\n", tank_u_3d::kStageCount);
+        return 9;
+    }
+
     const auto solid = tank_u_3d::build_tank_u_solid_flags();
+    static constexpr std::array<wope::Vec2, 3> kEnemyPads = {{
+        {0.0F, 0.0F},
+        {96.0F, 0.0F},
+        {192.0F, 0.0F},
+    }};
+
     for (wope::u32 s = 0U; s < tank_u_3d::kStageCount; ++s) {
         const auto stage = tank_u_3d::load_stage(s);
         if (stage.name == nullptr ||
             stage.tiles.size() != tank_u_3d::kGridSize * tank_u_3d::kGridSize ||
             stage.enemy_wave.empty()) {
             std::fprintf(stderr, "3D Stage %u invalid dimensions/wave\n", s);
+            return 10;
+        }
+        if ((s == 3U) != stage.has_giant_enemy) {
+            std::fprintf(stderr, "Stage %u has_giant_enemy mismatch\n", s);
             return 10;
         }
         // All 4 player spawn pads must be clear of solid tiles.
@@ -77,6 +92,43 @@ int test_stages_and_3d_assets() {
                         return 11;
                     }
                 }
+            }
+        }
+
+        // Verify all 4 prop kinds exist in every stage and none block spawn pads or Eagle entrance.
+        std::array<wope::u32, static_cast<wope::usize>(tank_u_3d::PropKind::Count)> kind_counts{};
+        for (const auto& prop : stage.props) {
+            const wope::usize ki = static_cast<wope::usize>(prop.kind);
+            if (ki >= kind_counts.size()) {
+                return 11;
+            }
+            ++kind_counts[ki];
+            const wope::RectF prect{prop.sim_pos.x - 6.0F, prop.sim_pos.y - 6.0F, 12.0F, 12.0F};
+            for (wope::u32 p = 0U; p < tank_u_3d::kMaxPlayers; ++p) {
+                const wope::Vec2 pad = tank_u_3d::player_spawn_pos(p);
+                const wope::RectF pad_rect{pad.x, pad.y, 16.0F, 16.0F};
+                if (wope::components::rects_overlap(prect, pad_rect)) {
+                    std::fprintf(stderr, "Stage %u prop overlaps P%u spawn pad\n", s, p + 1U);
+                    return 11;
+                }
+            }
+            for (const auto& epad : kEnemyPads) {
+                const wope::RectF er{epad.x, epad.y, 16.0F, 16.0F};
+                if (wope::components::rects_overlap(prect, er)) {
+                    std::fprintf(stderr, "Stage %u prop overlaps enemy spawn pad\n", s);
+                    return 11;
+                }
+            }
+            const wope::RectF eagle_zone{80.0F, 176.0F, 48.0F, 32.0F};
+            if (wope::components::rects_overlap(prect, eagle_zone)) {
+                std::fprintf(stderr, "Stage %u prop overlaps Eagle fortress zone\n", s);
+                return 11;
+            }
+        }
+        for (wope::usize ki = 0U; ki < kind_counts.size(); ++ki) {
+            if (kind_counts[ki] == 0U) {
+                std::fprintf(stderr, "Stage %u missing PropKind %zu\n", s, ki);
+                return 11;
             }
         }
     }
@@ -105,13 +157,25 @@ int test_stages_and_3d_assets() {
         assets.power_enemy.hull.empty() || assets.armor_enemy.hull.empty() ||
         assets.eagle_alive.empty() || assets.eagle_dead.empty() ||
         assets.tree_canopy.empty() || assets.shield_dome.empty() ||
-        assets.player_gem.empty()) {
+        assets.player_gem.empty() || assets.brick_collapse_mesh.empty() ||
+        assets.muzzle_flash_mesh.empty()) {
         return 16;
     }
     for (const auto& pu_mesh : assets.powerup_icons) {
         if (pu_mesh.empty()) {
             return 17;
         }
+    }
+    for (const auto& prop_mesh : assets.prop_meshes) {
+        if (prop_mesh.empty()) {
+            return 18;
+        }
+    }
+    const auto& gm = assets.giant_enemy;
+    if (gm.pelvis.empty() || gm.torso.empty() || gm.head.empty() || gm.visor.empty() ||
+        gm.shoulder_l.empty() || gm.shoulder_r.empty() || gm.upper_arm.empty() ||
+        gm.forearm.empty() || gm.thigh.empty() || gm.shin_foot.empty()) {
+        return 19;
     }
     return 0;
 }
@@ -596,6 +660,367 @@ int test_multiplayer_disconnect_ai_takeover() {
     return 0;
 }
 
+int test_giant_enemy_pursuit_and_catchup_damage() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = 0ULL,
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    const auto& init_st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    if (!init_st.giant.active || !init_st.giant.alive || init_st.props.empty()) {
+        std::fprintf(stderr, "Stage 4 did not spawn Giant Enemy and props\n");
+        return 90;
+    }
+
+    const std::array<wope::PlayerInputFrame, 1> idle{};
+    wope::u32 footstep_events = 0U;
+    wope::u32 prop_destroyed_events = 0U;
+    wope::u32 brick_destroyed_events = 0U;
+    wope::u32 giant_stomp_events = 0U;
+    wope::u32 player_destroyed_events = 0U;
+
+    wope::f32 dist_at_t50 = -1.0F;
+    wope::f32 prev_sample_dist = -1.0F;
+    wope::u32 closing_samples = 0U;
+    bool player_damaged = false;
+
+    for (wope::u32 tick = 0U; tick < 540U; ++tick) {
+        sim.advance_tick(tick, idle);
+        for (const auto& ev : sim.drain_sim_events()) {
+            switch (ev.kind) {
+                case tank_u_3d::SimEventKind::GiantFootstep:
+                    ++footstep_events;
+                    break;
+                case tank_u_3d::SimEventKind::PropDestroyed:
+                    ++prop_destroyed_events;
+                    break;
+                case tank_u_3d::SimEventKind::BrickDestroyed:
+                    ++brick_destroyed_events;
+                    break;
+                case tank_u_3d::SimEventKind::GiantStomp:
+                    ++giant_stomp_events;
+                    break;
+                case tank_u_3d::SimEventKind::TankDestroyed:
+                    if (ev.is_player) {
+                        ++player_destroyed_events;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        const auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+        if (st.player_lives[0] < 3 && st.lives < 3) {
+            player_damaged = true;
+            break;
+        }
+
+        const entt::entity pe = st.player_entities[0];
+        if (pe != entt::null && reg.valid(pe) &&
+            reg.all_of<wope::components::TransformComponent>(pe)) {
+            const auto& ptf = reg.get<wope::components::TransformComponent>(pe);
+            const wope::Vec2 pcenter{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+            const wope::f32 dx = pcenter.x - st.giant.sim_pos.x;
+            const wope::f32 dy = pcenter.y - st.giant.sim_pos.y;
+            const wope::f32 dist = std::sqrt(dx * dx + dy * dy);
+            if (tick == 50U) {
+                dist_at_t50 = dist;
+                prev_sample_dist = dist;
+            } else if (tick > 50U && (tick % 20U == 0U) && prev_sample_dist > 25.0F) {
+                if (dist < prev_sample_dist - 1.0F) {
+                    ++closing_samples;
+                }
+                prev_sample_dist = dist;
+            }
+        }
+    }
+
+    if (dist_at_t50 <= 40.0F || closing_samples < 3U) {
+        std::fprintf(stderr, "Giant Enemy did not actively close distance (d50=%.1f, closing=%u)\n",
+                     dist_at_t50, closing_samples);
+        return 91;
+    }
+    if (footstep_events == 0U || prop_destroyed_events == 0U || brick_destroyed_events == 0U) {
+        std::fprintf(stderr, "Giant missing footsteps/smashes (steps=%u props=%u bricks=%u)\n",
+                     footstep_events, prop_destroyed_events, brick_destroyed_events);
+        return 92;
+    }
+    if (!player_damaged || giant_stomp_events == 0U || player_destroyed_events == 0U) {
+        std::fprintf(stderr, "Giant failed to catch up & damage stationary player (dmg=%d stomp=%u dead=%u)\n",
+                     static_cast<int>(player_damaged), giant_stomp_events, player_destroyed_events);
+        return 93;
+    }
+    return 0;
+}
+
+int test_explosive_barrel_chain_and_giant_damage() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = 0ULL,
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    // Advance until player spawns.
+    const std::array<wope::PlayerInputFrame, 1> idle{};
+    for (wope::u32 t = 0U; t < 45U; ++t) {
+        sim.advance_tick(t, idle);
+        (void)sim.drain_sim_events();
+    }
+
+    auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    // Stage 4 props[0] & props[1] are paired West-lane ExplosiveBarrels at (28,52) & (28,68).
+    if (st.props.size() < 2U || st.props[0].kind != tank_u_3d::PropKind::ExplosiveBarrel ||
+        st.props[1].kind != tank_u_3d::PropKind::ExplosiveBarrel) {
+        return 100;
+    }
+
+    // Place Giant Enemy right beside the paired barrels, and spawn a player bullet heading into barrel 0.
+    const wope::i32 giant_hp_before = st.giant.hp;
+    st.giant.sim_pos = {st.props[1].sim_pos.x + 14.0F, st.props[1].sim_pos.y + 4.0F};
+    st.giant.stagger_timer = 0.0F;
+    const wope::u32 rev_before = st.map_revision;
+
+    const tank_u_3d::BulletComponent shot{
+        .sim_id = tank_u_3d::alloc_sim_id(st),
+        .dir = tank_u_3d::Direction::Right,
+        .speed = 180.0F,
+        .from_player = true,
+        .steel_piercing = false,
+        .owner_sim_id = 0U,
+        .owner_player_index = 0U,
+        .alive = true,
+    };
+    (void)tank_u_3d::create_bullet_entity(
+        reg, shot, {st.props[0].sim_pos.x - 10.0F, st.props[0].sim_pos.y - 2.0F, 0.0F});
+
+    wope::u32 barrel_explosions = 0U;
+    wope::u32 giant_hits = 0U;
+    for (wope::u32 t = 45U; t < 55U; ++t) {
+        sim.advance_tick(t, idle);
+        for (const auto& ev : sim.drain_sim_events()) {
+            if (ev.kind == tank_u_3d::SimEventKind::BarrelExplosion) {
+                ++barrel_explosions;
+            } else if (ev.kind == tank_u_3d::SimEventKind::GiantHit) {
+                ++giant_hits;
+            }
+        }
+    }
+
+    if (st.props[0].alive || st.props[1].alive || barrel_explosions < 2U) {
+        std::fprintf(stderr, "Paired barrels failed to chain-detonate (explosions=%u)\n",
+                     barrel_explosions);
+        return 101;
+    }
+    if (st.giant.hp >= giant_hp_before || st.giant.stagger_timer <= 0.0F || giant_hits == 0U) {
+        std::fprintf(stderr, "Barrel blast did not damage/stagger Giant (hp=%d/%d stagger=%.2f)\n",
+                     st.giant.hp, giant_hp_before, st.giant.stagger_timer);
+        return 102;
+    }
+    // Also verify killing the Giant Enemy triggers Victory after collapse sequence!
+    st.giant.hp = 1;
+    st.giant.stagger_timer = 0.0F;
+    const tank_u_3d::BulletComponent kill_shot{
+        .sim_id = tank_u_3d::alloc_sim_id(st),
+        .dir = tank_u_3d::Direction::Right,
+        .speed = 200.0F,
+        .from_player = true,
+        .steel_piercing = true,
+        .owner_sim_id = 0U,
+        .owner_player_index = 0U,
+        .alive = true,
+    };
+    (void)tank_u_3d::create_bullet_entity(
+        reg, kill_shot, {st.giant.sim_pos.x - 4.0F, st.giant.sim_pos.y - 2.0F, 0.0F});
+
+    bool saw_giant_destroyed = false;
+    for (wope::u32 t = 55U; t < 180U; ++t) {
+        sim.advance_tick(t, idle);
+        for (const auto& ev : sim.drain_sim_events()) {
+            if (ev.kind == tank_u_3d::SimEventKind::GiantDestroyed) {
+                saw_giant_destroyed = true;
+            }
+        }
+        if (st.phase == tank_u_3d::GamePhase::Victory) {
+            break;
+        }
+    }
+    if (!saw_giant_destroyed || st.phase != tank_u_3d::GamePhase::Victory) {
+        std::fprintf(stderr, "Defeating Giant did not clear Stage 4 (destroyed=%d phase=%u)\n",
+                     static_cast<int>(saw_giant_destroyed), static_cast<wope::u32>(st.phase));
+        return 103;
+    }
+    (void)rev_before;
+    return 0;
+}
+
+int test_stage4_giant_and_props_snapshot_determinism() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = tank_u_3d::encode_match_seed(3U, 0x9988776655443300ULL),
+            .is_multiplayer = true,
+            .human_count = 2U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    for (wope::u32 tick = 0U; tick < 160U; ++tick) {
+        const std::array<wope::PlayerInputFrame, 2> frame = {
+            make_test_tank_input(0U, tick),
+            make_test_tank_input(1U, tick),
+        };
+        sim.advance_tick(tick, frame);
+    }
+
+    const auto& st_mid = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    if (!st_mid.giant.active || st_mid.props.empty()) {
+        return 110;
+    }
+    const wope::Vec2 giant_pos_mid = st_mid.giant.sim_pos;
+    const wope::f32 giant_gait_mid = st_mid.giant.gait_phase;
+
+    std::vector<wope::u8> snap{};
+    {
+        wope::net::ByteWriter writer{snap};
+        sim.save_state(writer);
+    }
+    const wope::u64 h1 = wope::net::compute_simulation_hash(sim);
+
+    for (wope::u32 tick = 160U; tick < 280U; ++tick) {
+        const std::array<wope::PlayerInputFrame, 2> frame = {
+            make_test_tank_input(0U, tick),
+            make_test_tank_input(1U, tick),
+        };
+        sim.advance_tick(tick, frame);
+    }
+    const wope::u64 h2 = wope::net::compute_simulation_hash(sim);
+    if (h2 == h1) {
+        return 111;
+    }
+
+    {
+        wope::net::ByteReader reader{snap};
+        if (!sim.load_state(reader) || wope::net::compute_simulation_hash(sim) != h1) {
+            return 112;
+        }
+    }
+    const auto& st_restored = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    if (st_restored.giant.sim_pos.x != giant_pos_mid.x ||
+        st_restored.giant.sim_pos.y != giant_pos_mid.y ||
+        st_restored.giant.gait_phase != giant_gait_mid) {
+        return 113;
+    }
+
+    for (wope::u32 tick = 160U; tick < 280U; ++tick) {
+        const std::array<wope::PlayerInputFrame, 2> frame = {
+            make_test_tank_input(0U, tick),
+            make_test_tank_input(1U, tick),
+        };
+        sim.advance_tick(tick, frame);
+    }
+    if (wope::net::compute_simulation_hash(sim) != h2) {
+        return 114;
+    }
+    return 0;
+}
+
+int test_stage4_headless_rendering_and_vfx() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    tank_u_3d::TankU3DRenderer ren{};
+    ren.initialize(tank_u_3d::kViewportWidth, tank_u_3d::kViewportHeight);
+
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = 0ULL,
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    wope::PlayerInputFrame fire_up{};
+    fire_up.move_y = -127;
+    fire_up.buttons = tank_u_3d::kInputBtnFire;
+    const std::array<wope::PlayerInputFrame, 1> inputs = {fire_up};
+
+    for (wope::u32 tick = 0U; tick < 180U; ++tick) {
+        sim.advance_tick(tick, inputs);
+        ren.consume_sim_events(sim.drain_sim_events());
+        ren.update(1.0F / 60.0F, reg, reg.get<tank_u_3d::TankU3DStateComponent>(state_e));
+    }
+
+    const auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    ren.render(reg, st);
+
+    if (ren.rasterizer().stats().triangles_rasterized < 600U) {
+        std::fprintf(stderr, "Stage 4 rasterized too few triangles (%u)\n",
+                     ren.rasterizer().stats().triangles_rasterized);
+        return 120;
+    }
+    if (ren.active_particle_count() == 0U || ren.active_decal_count() == 0U) {
+        std::fprintf(stderr, "Stage 4 missing smoke/debris particles or decals (p=%zu d=%zu)\n",
+                     ren.active_particle_count(), ren.active_decal_count());
+        return 121;
+    }
+    if (ren.pursuit_danger_01() <= 0.05F) {
+        std::fprintf(stderr, "Stage 4 pursuit danger did not rise as Giant closed in (%.3f)\n",
+                     ren.pursuit_danger_01());
+        return 122;
+    }
+
+    // Strict opaque RGBA invariant (a == 255) & zero NaNs in Z-buffer.
+    const auto& bytes = ren.color_buffer().bytes();
+    for (wope::usize i = 3U; i < bytes.size(); i += 4U) {
+        if (bytes[i] != 255U) {
+            return 123;
+        }
+    }
+    for (wope::f32 d : ren.rasterizer().depth_buffer()) {
+        if (!std::isfinite(d)) {
+            return 124;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -615,6 +1040,18 @@ int main() {
         return rc;
     }
     if (const int rc = test_multiplayer_disconnect_ai_takeover(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_giant_enemy_pursuit_and_catchup_damage(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_explosive_barrel_chain_and_giant_damage(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_stage4_giant_and_props_snapshot_determinism(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_stage4_headless_rendering_and_vfx(); rc != 0) {
         return rc;
     }
     return 0;

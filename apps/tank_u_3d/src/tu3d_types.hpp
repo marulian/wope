@@ -27,7 +27,7 @@ inline constexpr wope::u32 kPlayfieldSize = kSubTileSize * kGridSize;  // 208x20
 inline constexpr wope::u32 kTankSize = 16U;
 inline constexpr wope::u32 kBulletSize = 4U;
 inline constexpr wope::u32 kExplosionSize = 24U;
-inline constexpr wope::u32 kStageCount = 3U;
+inline constexpr wope::u32 kStageCount = 4U;
 inline constexpr wope::u32 kMaxPlayers = 4U;
 
 inline constexpr wope::u16 kInputBtnFire = 1U << 0U;
@@ -47,6 +47,14 @@ enum class TileType : wope::u16 {
     Ice = 4,
     EagleBase = 5,
     Count = 6,
+};
+
+enum class PropKind : wope::u8 {
+    ExplosiveBarrel = 0,
+    SupplyCrate = 1,
+    SandbagBarricade = 2,
+    WatchTower = 3,
+    Count = 4,
 };
 
 enum class TankKind : wope::u8 {
@@ -98,6 +106,13 @@ enum class SimEventKind : wope::u8 {
     StageClear = 10,
     GameOver = 11,
     Victory = 12,
+    PropHit = 13,
+    PropDestroyed = 14,
+    BarrelExplosion = 15,
+    GiantFootstep = 16,
+    GiantHit = 17,
+    GiantStomp = 18,
+    GiantDestroyed = 19,
 };
 
 struct SimEvent {
@@ -107,6 +122,7 @@ struct SimEvent {
     wope::u32 tank_sim_id{0U};
     wope::u32 value{0U};
     bool is_player{false};
+    wope::Vec2 hit_dir{0.0F, 0.0F};
 };
 
 // Palette constants shared between 3D assets and 2D HUD.
