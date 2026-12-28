@@ -427,6 +427,143 @@ void test_pause_freeze_lightning_and_ai_takeover() {
     CHECK(moved_dist > 25.0F);
 }
 
+void test_3d_overpass_bridges_and_ramps() {
+    // Non-overpass, non-bridge circuit should have empty overpass meshes.
+    {
+        const auto monza = f1_racer::build_track(f1_racer::CircuitId::Monza);
+        CHECK(!monza.has_overpass);
+        const auto scene =
+            f1_racer_3d::build_circuit_scene_3d(monza, f1_racer::WeatherType::Sunshine);
+        CHECK(scene.overpass_mesh.empty());
+        CHECK(scene.overpass_rails_mesh.empty());
+    }
+
+    const std::array<f1_racer::CircuitId, 3> overpass_circuits = {
+        f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Islands,
+        f1_racer::CircuitId::Clouds,
+    };
+
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+
+    for (const auto cid : overpass_circuits) {
+        HeadlessRaceFixture fix{};
+        fix.setup(cid, f1_racer::WeatherType::Sunshine, f1_racer::RacePhase::Racing, false, 1U,
+                  0U);
+        CHECK(fix.track.has_overpass);
+
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+        const auto& scene = ren.circuit_scene();
+        CHECK(!scene.overpass_mesh.empty());
+        CHECK(!scene.overpass_rails_mesh.empty());
+
+        wope::f32 max_deck_y = 0.0F;
+        for (const auto& v : scene.overpass_mesh.vertices) {
+            max_deck_y = std::max(max_deck_y, v.position.y);
+        }
+        CHECK(max_deck_y >= f1_racer_3d::kOverpassDeckY);
+
+        // Locate crossing, uphill ramp, and downhill ramp samples.
+        const wope::usize n = fix.track.samples.size();
+        wope::usize best_ov = 0U;
+        wope::usize best_gr = 0U;
+        wope::f32 best_d2 = 1.0e30F;
+        wope::usize ramp_up = 0U;
+        wope::usize ramp_dn = 0U;
+        bool found_up = false;
+        bool found_dn = false;
+        for (wope::usize i = 0U; i < n; ++i) {
+            const auto& a = fix.track.samples[i];
+            const auto& nxt = fix.track.samples[(i + 1U) % n];
+            if (!found_up && a.elevation > 0.20F && a.elevation < 0.75F &&
+                nxt.elevation > a.elevation) {
+                ramp_up = i;
+                found_up = true;
+            }
+            if (!found_dn && a.elevation > 0.20F && a.elevation < 0.75F &&
+                nxt.elevation < a.elevation) {
+                ramp_dn = i;
+                found_dn = true;
+            }
+            if (a.layer != f1_racer::kTrackLayerOverpass || a.elevation < 0.95F) {
+                continue;
+            }
+            for (wope::usize j = 0U; j < n; ++j) {
+                const auto& b = fix.track.samples[j];
+                if (b.layer != f1_racer::kTrackLayerGround || b.elevation > 0.05F) {
+                    continue;
+                }
+                const wope::f32 d2 = wope::distance_sq(a.pos, b.pos);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_ov = i;
+                    best_gr = j;
+                }
+            }
+        }
+        CHECK(found_up);
+        CHECK(found_dn);
+
+        const auto& ov = fix.track.samples[best_ov];
+        const auto& gr = fix.track.samples[best_gr];
+        const auto& ru = fix.track.samples[ramp_up];
+        const auto& rd = fix.track.samples[ramp_dn];
+
+        // Layer 1 overpass sits cleanly above Layer 0 underpass at the crossing.
+        const wope::f32 y_over = f1_racer_3d::world_deck_y(
+            fix.track, ov.pos, f1_racer::kTrackLayerOverpass);
+        const wope::f32 y_under = f1_racer_3d::world_deck_y(
+            fix.track, gr.pos, f1_racer::kTrackLayerGround);
+        CHECK(y_over >= f1_racer_3d::kOverpassDeckY - 0.05F);
+        CHECK(y_under <= f1_racer_3d::kBridgeDeckY + 0.05F);
+        CHECK((y_over - y_under) >= 1.90F);
+
+        // Ramp pitch tilts nose UP when climbing and DOWN when descending.
+        wope::f32 pitch_up = 0.0F;
+        wope::f32 pitch_dn = 0.0F;
+        const wope::f32 h_up = std::atan2(ru.tangent.y, ru.tangent.x);
+        const wope::f32 h_dn = std::atan2(rd.tangent.y, rd.tangent.x);
+        const wope::f32 y_ru = f1_racer_3d::world_deck_y(
+            fix.track, ru.pos, f1_racer::kTrackLayerOverpass, &pitch_up, h_up);
+        const wope::f32 y_rd = f1_racer_3d::world_deck_y(
+            fix.track, rd.pos, f1_racer::kTrackLayerOverpass, &pitch_dn, h_dn);
+        CHECK(y_ru > 0.25F && y_ru < f1_racer_3d::kOverpassDeckY);
+        CHECK(y_rd > 0.25F && y_rd < f1_racer_3d::kOverpassDeckY);
+        CHECK(pitch_up > 0.15F);
+        CHECK(pitch_dn < -0.15F);
+
+        // Place cars on overpass, ramp, and underpass simultaneously and render cleanly.
+        auto& tf0 = fix.reg.get<wope::components::TransformComponent>(fix.cars[0]);
+        auto& ph0 = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[0]);
+        tf0.position = {ov.pos.x, ov.pos.y, 0.0F};
+        ph0.heading = std::atan2(ov.tangent.y, ov.tangent.x);
+        ph0.layer = f1_racer::kTrackLayerOverpass;
+
+        auto& tf1 = fix.reg.get<wope::components::TransformComponent>(fix.cars[1]);
+        auto& ph1 = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[1]);
+        tf1.position = {gr.pos.x, gr.pos.y, 0.0F};
+        ph1.heading = std::atan2(gr.tangent.y, gr.tangent.x);
+        ph1.layer = f1_racer::kTrackLayerGround;
+
+        auto& tf2 = fix.reg.get<wope::components::TransformComponent>(fix.cars[2]);
+        auto& ph2 = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[2]);
+        tf2.position = {ru.pos.x, ru.pos.y, 0.0F};
+        ph2.heading = h_up;
+        ph2.layer = f1_racer::kTrackLayerOverpass;
+
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        ren.set_camera_preset(f1_racer_3d::CameraViewPreset3D::DynamicChase, true);
+        ren.update(0.0F, fix.reg, fix.track, st, fix.cars[0]);
+        CHECK(ren.camera_rig().current_focus().y >= f1_racer_3d::kOverpassDeckY);
+
+        ren.render(fix.reg, fix.track, st, fix.cars[0]);
+        CHECK(ren.rasterizer().stats().triangles_rasterized > 500U);
+        const auto& cbuf = ren.rasterizer().color_buffer();
+        CHECK(cbuf.bytes()[3U] == 255U);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -434,12 +571,13 @@ int main() {
     test_3d_rendering_perspective_and_cameras();
     test_3d_fx_and_rollback_determinism();
     test_pause_freeze_lightning_and_ai_takeover();
+    test_3d_overpass_bridges_and_ramps();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
         return EXIT_FAILURE;
     }
     std::printf(
-        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, perspective, FX, pause, AI takeover & rollback verified)\n");
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, pause, AI takeover & rollback verified)\n");
     return EXIT_SUCCESS;
 }

@@ -20,6 +20,7 @@ namespace f1_racer_3d {
 struct SkidMark3D {
     wope::Vec3 pos{0.0F, 0.02F, 0.0F};
     wope::f32 yaw{0.0F};
+    wope::f32 pitch{0.0F};
     wope::Color color{24U, 26U, 30U, 255U};
 };
 
@@ -62,7 +63,7 @@ public:
     [[nodiscard]] wope::f32 visual_clock() const noexcept { return visual_clock_; }
 
 private:
-    void add_skid_mark(wope::Vec3 pos, wope::f32 yaw, wope::Color color);
+    void add_skid_mark(wope::Vec3 pos, wope::f32 yaw, wope::f32 pitch, wope::Color color);
     void update_birds(wope::f32 dt, const entt::registry& registry,
                       const f1_racer::TrackData& track, f1_racer::RaceStateComponent& state);
     void render_props(wope::Vec3 cam_focus, wope::f32 cull_radius);
@@ -88,6 +89,7 @@ private:
     wope::f32 visual_clock_{0.0F};
     wope::f32 lightning_flash_{0.0F};
     wope::Vec3 smooth_look_ahead_{0.0F, 0.0F, 0.0F};
+    wope::f32 smooth_focus_y_{0.25F};
     bool snap_camera_next_{true};
 
     // Per-car visual animation & FX tracking.

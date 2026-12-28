@@ -1207,28 +1207,54 @@ private:
         const wope::f32 sx = (mw - 10.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
         const wope::f32 sy = (mh - 10.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
         const wope::usize n = track_.samples.size();
+        // Ground-layer track outline first.
         for (wope::usize i = 0U; i < n; i += 4U) {
-            const auto& a = track_.samples[i].pos;
-            const auto& b = track_.samples[(i + 4U) % n].pos;
-            renderer().draw_line({mx + 5.0F + a.x * sx, my + 5.0F + a.y * sy},
-                                 {mx + 5.0F + b.x * sx, my + 5.0F + b.y * sy}, kSilver);
+            const auto& sa = track_.samples[i];
+            const auto& sb = track_.samples[(i + 4U) % n];
+            if (track_.has_overpass &&
+                (sa.layer == f1_racer::kTrackLayerOverpass ||
+                 sb.layer == f1_racer::kTrackLayerOverpass)) {
+                continue;
+            }
+            renderer().draw_line({mx + 5.0F + sa.pos.x * sx, my + 5.0F + sa.pos.y * sy},
+                                 {mx + 5.0F + sb.pos.x * sx, my + 5.0F + sb.pos.y * sy}, kSilver);
+        }
+        // Overpass track span rendered on top with dark casing & bright gold highlight.
+        if (track_.has_overpass) {
+            for (wope::usize i = 0U; i < n; i += 2U) {
+                const auto& sa = track_.samples[i];
+                const auto& sb = track_.samples[(i + 2U) % n];
+                if (sa.elevation <= 0.001F && sb.elevation <= 0.001F) {
+                    continue;
+                }
+                const wope::Vec2 pa{mx + 5.0F + sa.pos.x * sx, my + 5.0F + sa.pos.y * sy};
+                const wope::Vec2 pb{mx + 5.0F + sb.pos.x * sx, my + 5.0F + sb.pos.y * sy};
+                renderer().draw_line({pa.x, pa.y + 1.0F}, {pb.x, pb.y + 1.0F}, kBgDark);
+                renderer().draw_line(pa, pb, kGold);
+            }
         }
 
         const auto& roster = f1_racer::get_driver_roster();
         auto view = reg.view<const wope::components::TransformComponent,
                              const f1_racer::CarIdentityComponent,
                              const f1_racer::CarPhysicsComponent>();
-        for (auto e : view) {
-            const auto& tf = view.get<const wope::components::TransformComponent>(e);
-            const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
-            const auto& ph = view.get<const f1_racer::CarPhysicsComponent>(e);
-            const wope::f32 px = mx + 5.0F + tf.position.x * sx;
-            const wope::f32 py = my + 5.0F + tf.position.y * sy;
-            const wope::f32 sz = id.is_player ? 4.0F : 3.0F;
-            const wope::Color dot = ph.destroyed ? kTextMuted : roster[id.car_index].primary_color;
-            renderer().draw_rect_filled({px - sz * 0.5F, py - sz * 0.5F, sz, sz}, dot);
-            if (id.is_player) {
-                renderer().draw_rect_outline({px - 3.0F, py - 3.0F, 6.0F, 6.0F}, kCyan);
+        for (wope::u8 draw_layer = 0U; draw_layer <= 1U; ++draw_layer) {
+            for (auto e : view) {
+                const auto& tf = view.get<const wope::components::TransformComponent>(e);
+                const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
+                const auto& ph = view.get<const f1_racer::CarPhysicsComponent>(e);
+                if (ph.layer != draw_layer) {
+                    continue;
+                }
+                const wope::f32 px = mx + 5.0F + tf.position.x * sx;
+                const wope::f32 py = my + 5.0F + tf.position.y * sy;
+                const wope::f32 sz = id.is_player ? 4.0F : 3.0F;
+                const wope::Color dot =
+                    ph.destroyed ? kTextMuted : roster[id.car_index].primary_color;
+                renderer().draw_rect_filled({px - sz * 0.5F, py - sz * 0.5F, sz, sz}, dot);
+                if (id.is_player) {
+                    renderer().draw_rect_outline({px - 3.0F, py - 3.0F, 6.0F, 6.0F}, kCyan);
+                }
             }
         }
     }

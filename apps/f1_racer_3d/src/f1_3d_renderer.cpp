@@ -166,6 +166,7 @@ void F1Racer3DRenderer::clear_fx() noexcept {
     last_skid_valid_.fill(false);
     prev_destroyed_.fill(false);
     smooth_look_ahead_ = {0.0F, 0.0F, 0.0F};
+    smooth_focus_y_ = 0.25F;
     camera_rig_.clear_trauma();
 }
 
@@ -188,8 +189,9 @@ void F1Racer3DRenderer::set_zoom(wope::f32 zoom) noexcept {
     camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
 }
 
-void F1Racer3DRenderer::add_skid_mark(wope::Vec3 pos, wope::f32 yaw, wope::Color color) {
-    const SkidMark3D mark{.pos = pos, .yaw = yaw, .color = color};
+void F1Racer3DRenderer::add_skid_mark(wope::Vec3 pos, wope::f32 yaw, wope::f32 pitch,
+                                      wope::Color color) {
+    const SkidMark3D mark{.pos = pos, .yaw = yaw, .pitch = pitch, .color = color};
     if (skids_.size() < kMaxSkidMarks) {
         skids_.push_back(mark);
     } else {
@@ -334,8 +336,9 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                         ca = theme_cluster_tint(track.palette.theme);
                         cb = {246U, 248U, 252U, 255U};
                     }
+                    const wope::f32 prop_y = world_deck_y(track, prop.pos, prop.layer);
                     particles_.emit_burst(wope::fx::ParticleBurstParams3D{
-                        .origin = sim_to_world_pos(prop.pos, 0.35F),
+                        .origin = sim_to_world_pos(prop.pos, prop_y + 0.35F),
                         .color_a = ca,
                         .color_b = cb,
                         .count = 10U,
@@ -381,12 +384,14 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
         }
 
         const wope::Vec2 pos_sim{tf.position.x, tf.position.y};
-        const auto tq = track.sample_at(pos_sim);
-        const wope::f32 base_y = tq.on_bridge ? kBridgeDeckY : 0.0F;
+        wope::f32 car_pitch = 0.0F;
+        const wope::f32 base_y =
+            world_deck_y(track, pos_sim, phys.layer, &car_pitch, phys.heading);
         const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
         const wope::Vec2 right{-fwd.y, fwd.x};
         const wope::Vec2 rear_l = pos_sim - fwd * 6.4F - right * 4.2F;
         const wope::Vec2 rear_r = pos_sim - fwd * 6.4F + right * 4.2F;
+        const wope::f32 rear_y = std::max(0.0F, base_y - std::sin(car_pitch) * 0.80F);
 
         if (!phys.destroyed) {
             const wope::f32 speed_abs = std::abs(phys.forward_speed);
@@ -402,8 +407,8 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                             : (is_rain ? wope::Color{82U, 108U, 134U, 255U}
                                        : wope::Color{24U, 26U, 32U, 255U});
                     const wope::f32 yaw = sim_heading_to_yaw(phys.heading);
-                    add_skid_mark(sim_to_world_pos(rear_l, base_y + 0.025F), yaw, scol);
-                    add_skid_mark(sim_to_world_pos(rear_r, base_y + 0.025F), yaw, scol);
+                    add_skid_mark(sim_to_world_pos(rear_l, rear_y + 0.032F), yaw, car_pitch, scol);
+                    add_skid_mark(sim_to_world_pos(rear_r, rear_y + 0.032F), yaw, car_pitch, scol);
                     last_skid_pos_[ci] = pos_sim;
                     last_skid_valid_[ci] = true;
                 }
@@ -427,7 +432,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                 }
                 const wope::Vec2 spawn_2d = (fx_rng_.next_u32() & 2U) == 0U ? rear_l : rear_r;
                 particles_.emit(wope::fx::Particle3D{
-                    .pos = sim_to_world_pos(spawn_2d, base_y + 0.14F),
+                    .pos = sim_to_world_pos(spawn_2d, rear_y + 0.14F),
                     .vel = {-fwd.x * 2.2F + (fx_rng_.next_unit_f32() - 0.5F) * 1.4F,
                             1.4F + fx_rng_.next_unit_f32() * 1.6F,
                             -fwd.y * 2.2F + (fx_rng_.next_unit_f32() - 0.5F) * 1.4F},
@@ -444,7 +449,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
             if (is_rain && speed_abs > 46.0F && (fx_rng_.next_u32() & 1U) == 0U) {
                 const wope::Vec2 spawn_2d = (fx_rng_.next_u32() & 2U) == 0U ? rear_l : rear_r;
                 particles_.emit(wope::fx::Particle3D{
-                    .pos = sim_to_world_pos(spawn_2d, base_y + 0.16F),
+                    .pos = sim_to_world_pos(spawn_2d, rear_y + 0.16F),
                     .vel = {-fwd.x * 3.4F + (fx_rng_.next_unit_f32() - 0.5F) * 1.6F,
                             1.8F + fx_rng_.next_unit_f32() * 1.4F,
                             -fwd.y * 3.4F + (fx_rng_.next_unit_f32() - 0.5F) * 1.6F},
@@ -460,7 +465,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
             if (phys.ers_active && (fx_rng_.next_u32() & 1U) == 0U) {
                 const wope::Vec2 exhaust = pos_sim - fwd * 10.5F;
                 particles_.emit(wope::fx::Particle3D{
-                    .pos = sim_to_world_pos(exhaust, base_y + 0.24F),
+                    .pos = sim_to_world_pos(exhaust, rear_y + 0.24F),
                     .vel = {-fwd.x * 5.2F + (fx_rng_.next_unit_f32() - 0.5F) * 1.2F,
                             0.6F + fx_rng_.next_unit_f32() * 0.9F,
                             -fwd.y * 5.2F + (fx_rng_.next_unit_f32() - 0.5F) * 1.2F},
@@ -575,7 +580,8 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                                f1_racer::CarPhysicsComponent>(local_car)) {
         const auto& tf = registry.get<const wope::components::TransformComponent>(local_car);
         const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(local_car);
-        const wope::Vec3 car_w = sim_to_world_pos({tf.position.x, tf.position.y}, 0.25F);
+        const wope::Vec2 local_sim{tf.position.x, tf.position.y};
+        const wope::f32 target_focus_y = world_deck_y(track, local_sim, phys.layer) + 0.25F;
         const wope::Vec3 target_ahead{
             std::clamp(phys.velocity.x * 0.20F * kWorldScale, -4.6F, 4.6F),
             0.0F,
@@ -583,10 +589,13 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
         };
         if (snap_camera_next_) {
             smooth_look_ahead_ = target_ahead;
+            smooth_focus_y_ = target_focus_y;
         } else {
             const wope::f32 k = std::min(1.0F, clamped_dt * 5.2F);
             smooth_look_ahead_ = smooth_look_ahead_ + (target_ahead - smooth_look_ahead_) * k;
+            smooth_focus_y_ += (target_focus_y - smooth_focus_y_) * std::min(1.0F, clamped_dt * 7.5F);
         }
+        const wope::Vec3 car_w = sim_to_world_pos(local_sim, smooth_focus_y_);
         const wope::Vec3 focus = car_w + smooth_look_ahead_;
         camera_rig_.set_anchor_focus(focus);
         camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
@@ -798,7 +807,8 @@ void F1Racer3DRenderer::render_destructibles(const f1_racer::TrackData& track,
             continue;
         }
         const auto& prop = track.destructibles[i];
-        const wope::Vec3 wp = sim_to_world_pos(prop.pos, 0.0F);
+        const wope::f32 prop_y = world_deck_y(track, prop.pos, prop.layer);
+        const wope::Vec3 wp = sim_to_world_pos(prop.pos, prop_y);
         if (dist_sq_xz(wp, cam_focus) > cull_dist_sq) {
             continue;
         }
@@ -864,15 +874,17 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
         const wope::usize livery = static_cast<wope::usize>(id.livery_index % f1_racer::kCarCount);
 
         const wope::Vec2 pos_sim{tf.position.x, tf.position.y};
-        const auto tq = track.sample_at(pos_sim);
-        const wope::f32 base_y = tq.on_bridge ? kBridgeDeckY : 0.0F;
-        const wope::Vec3 world_pos = sim_to_world_pos(pos_sim, base_y);
+        wope::f32 pitch = 0.0F;
+        const wope::f32 base_y = world_deck_y(track, pos_sim, phys.layer, &pitch, phys.heading);
+        const wope::Vec3 world_pos = sim_to_world_pos(pos_sim, base_y + 0.015F);
         const wope::f32 yaw = sim_heading_to_yaw(phys.heading);
-        const wope::Mat4 car_tr =
-            wope::mat4_translation(world_pos) * wope::mat4_rotation_y(yaw);
+        const wope::Mat4 car_tr = wope::mat4_translation(world_pos) * wope::mat4_rotation_y(yaw) *
+                                  wope::mat4_rotation_z(pitch);
 
-        // Grounded contact shadow.
-        rasterizer_.draw_contact_shadow(world_pos, 2.35F, 1.55F, {8U, 10U, 16U, 255U}, 9U, 0.03F);
+        // Grounded contact shadow (tighter footprint on sloped ramps so edges never poke through).
+        const wope::f32 shadow_rx = (std::abs(pitch) > 0.04F) ? 1.45F : 2.35F;
+        rasterizer_.draw_contact_shadow(world_pos, shadow_rx, 1.55F, {8U, 10U, 16U, 255U}, 9U,
+                                        0.035F);
 
         const auto& mesh_parts = assets_.cars[livery];
         if (phys.destroyed) {
@@ -938,15 +950,16 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
             rasterizer_.draw_mesh(mesh_parts.ers_flame, ep);
         }
 
-        // Subtle slipstream aerodynamic wind streaks alongside car.
+        // Subtle slipstream aerodynamic wind streaks alongside car (tilted along ramp pitch).
         if (phys.slipstream_factor > 0.05F) {
             const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
             const wope::Vec2 right{-fwd.y, fwd.x};
+            const wope::f32 sp = std::sin(pitch);
             for (wope::f32 side : {-1.0F, 1.0F}) {
                 const wope::Vec2 a2 = pos_sim + fwd * 8.0F + right * (side * 6.5F);
                 const wope::Vec2 b2 = pos_sim - fwd * 12.0F + right * (side * 6.5F);
-                rasterizer_.draw_line_3d(sim_to_world_pos(a2, base_y + 0.42F),
-                                         sim_to_world_pos(b2, base_y + 0.42F),
+                rasterizer_.draw_line_3d(sim_to_world_pos(a2, base_y + 0.44F + sp * 1.0F),
+                                         sim_to_world_pos(b2, base_y + 0.44F - sp * 1.5F),
                                          {154U, 236U, 255U, 255U});
             }
         }
@@ -1065,11 +1078,25 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
         rasterizer_.draw_mesh(scene_.ground_mesh, gp);
     }
 
-    // 2. Raised 3D bridges, kerbs, safety barriers, spectator fences, and start gantry.
+    // 2. Raised 3D ocean bridges, elevated overpass viaducts & ramps, kerbs, barriers, fences, and gantry.
     if (!scene_.bridges_mesh.empty()) {
         wope::DrawParams3D bp{};
         bp.texture = assets_.textures.bridge_rail.view();
         rasterizer_.draw_mesh(scene_.bridges_mesh, bp);
+    }
+    if (!scene_.overpass_mesh.empty()) {
+        wope::DrawParams3D op{};
+        op.unlit = (scene_.theme == f1_racer::TrackTheme::Galaxy);
+        rasterizer_.draw_mesh(scene_.overpass_mesh, op);
+    }
+    if (!scene_.overpass_rails_mesh.empty()) {
+        wope::DrawParams3D orp{};
+        if (scene_.theme == f1_racer::TrackTheme::Galaxy) {
+            orp.unlit = true;
+        } else if (scene_.theme != f1_racer::TrackTheme::Clouds) {
+            orp.texture = assets_.textures.bridge_rail.view();
+        }
+        rasterizer_.draw_mesh(scene_.overpass_rails_mesh, orp);
     }
     if (!scene_.kerbs_mesh.empty()) {
         rasterizer_.draw_mesh(scene_.kerbs_mesh);
@@ -1091,13 +1118,14 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
         render_gantry_lights(state);
     }
 
-    // 3. Permanent tire skidmarks (distance-culled, no depth write).
+    // 3. Permanent tire skidmarks (distance-culled, ramp-pitched, no depth write).
     for (const auto& skid : skids_) {
         if (dist_sq_xz(skid.pos, cam_focus) > cull_dist_sq * 0.64F) {
             continue;
         }
         wope::DrawParams3D sp{};
-        sp.model = wope::mat4_translation(skid.pos) * wope::mat4_rotation_y(skid.yaw);
+        sp.model = wope::mat4_translation(skid.pos) * wope::mat4_rotation_y(skid.yaw) *
+                   wope::mat4_rotation_z(skid.pitch);
         sp.tint = skid.color;
         sp.unlit = true;
         sp.write_depth = false;
