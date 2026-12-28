@@ -35,17 +35,7 @@ inline constexpr wope::f32 kOverpassDeckThickness = 0.40F;
         return 0.0F;
     }
     const wope::f32 sd = track.land_signed_distance(sim_pos);
-    constexpr wope::f32 kRampStart = -12.0F;
-    constexpr wope::f32 kRampEnd = 2.0F;
-    if (sd <= kRampStart) {
-        return 0.0F;
-    }
-    if (sd >= kRampEnd) {
-        return kBridgeDeckY;
-    }
-    const wope::f32 t = (sd - kRampStart) / (kRampEnd - kRampStart);
-    const wope::f32 s = t * t * (3.0F - 2.0F * t);
-    return s * kBridgeDeckY;
+    return wope::smoothstep(-12.0F, 2.0F, sd) * kBridgeDeckY;
 }
 
 /// Computes the 3D world Y surface height for a track spline sample (flat ground, ocean bridge, or sloped overpass).

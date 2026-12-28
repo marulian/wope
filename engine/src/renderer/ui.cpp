@@ -118,6 +118,28 @@ void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 roll
     draw_pixel_text(renderer, {pos.x + 4.0F, pos.y + 3.0F}, net_buf, accent, 1);
 }
 
+void draw_fps_badge(Renderer& renderer, Vec2 pos, u32 fps, std::string_view mode_label,
+                    Color bg_color, Color border_color, Color text_color) {
+    char buf[48]{};
+    const int label_len = static_cast<int>(std::min<usize>(mode_label.size(), 16U));
+    if (fps > 0U) {
+        if (label_len > 0) {
+            std::snprintf(buf, sizeof(buf), "%3uFPS %.*s", fps, label_len, mode_label.data());
+        } else {
+            std::snprintf(buf, sizeof(buf), "%3uFPS", fps);
+        }
+    } else {
+        if (label_len > 0) {
+            std::snprintf(buf, sizeof(buf), "---FPS %.*s", label_len, mode_label.data());
+        } else {
+            std::snprintf(buf, sizeof(buf), "---FPS");
+        }
+    }
+    const Vec2 sz = measure_pixel_text(buf, 1);
+    draw_panel(renderer, {pos.x, pos.y, sz.x + 8.0F, 13.0F}, bg_color, border_color);
+    draw_pixel_text(renderer, {pos.x + 4.0F, pos.y + 3.0F}, buf, text_color, 1);
+}
+
 void draw_multiplayer_lobby(Renderer& renderer, const net::OnlineController& online,
                             const LobbyOverlayConfig& config) {
     const RectF r = config.panel_rect;

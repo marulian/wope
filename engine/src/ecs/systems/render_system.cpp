@@ -5,6 +5,7 @@
 #include <entt/entity/registry.hpp>
 #include <vector>
 
+#include "wope/core/time.hpp"
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/sprite.hpp"
 #include "wope/ecs/components/tilemap.hpp"
@@ -144,6 +145,10 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
               });
 
     // Collect and Y-sort sprites on the exact same 1:1 integer pixel grid.
+    const TimeStep* ts = registry.ctx().find<TimeStep>();
+    const f32 interp_alpha = (ts != nullptr && std::isfinite(ts->interpolation_alpha))
+                                 ? std::clamp(ts->interpolation_alpha, 0.0F, 1.0F)
+                                 : 1.0F;
     std::vector<SpriteDrawItem> items{};
     auto sprite_view = registry.view<components::SpriteComponent, components::TransformComponent>();
     items.reserve(sprite_view.size_hint());
@@ -158,19 +163,26 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
             continue;
         }
         const auto& tf = sprite_view.get<components::TransformComponent>(entity);
+        Vec3 render_pos = tf.position;
+        Vec3 render_scale = tf.scale;
+        if (const auto* prev = registry.try_get<components::PreviousTransformComponent>(entity);
+            prev != nullptr) {
+            render_pos = components::interpolate_position(*prev, tf, interp_alpha);
+            render_scale = components::interpolate_scale(*prev, tf, interp_alpha);
+        }
         const Vec2 canvas_pos = components::snap_to_canvas_grid(
-            Vec2{tf.position.x * ppu - sprite.origin.x, tf.position.y * ppu - sprite.origin.y},
+            Vec2{render_pos.x * ppu - sprite.origin.x, render_pos.y * ppu - sprite.origin.y},
             frame.world_origin);
         const RectF dst{
             canvas_pos.x,
             canvas_pos.y,
-            std::round(sprite.size.x * tf.scale.x),
-            std::round(sprite.size.y * tf.scale.y),
+            std::round(sprite.size.x * render_scale.x),
+            std::round(sprite.size.y * render_scale.y),
         };
 
         items.push_back(SpriteDrawItem{
             .sort_layer = sprite.sort_layer,
-            .sort_y = tf.position.y,
+            .sort_y = render_pos.y,
             .texture = sprite.texture,
             .src = sprite.source_rect,
             .dst = dst,

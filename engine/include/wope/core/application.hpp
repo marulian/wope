@@ -47,6 +47,9 @@ public:
     [[nodiscard]] u32 target_fps() const noexcept { return config_.target_fps; }
     bool set_vsync(VSyncMode mode) noexcept;
     [[nodiscard]] VSyncMode vsync_mode() const noexcept;
+    void set_frame_pacing_preset(FramePacingPreset preset) noexcept;
+    FramePacingPreset cycle_frame_pacing_preset() noexcept;
+    [[nodiscard]] FramePacingPreset frame_pacing_preset() const noexcept { return pacing_preset_; }
     void set_fixed_timestep(f32 dt) noexcept;
 
     [[nodiscard]] const ApplicationConfig& config() const noexcept { return config_; }
@@ -77,6 +80,8 @@ private:
     u64 prev_ns_{0ULL};
     f64 accumulator_ns_{0.0};
     u64 next_frame_deadline_ns_{0ULL};
+    FramePacingPreset pacing_preset_{FramePacingPreset::VSync};
+    FpsCounter fps_counter_{};
 };
 
 }  // namespace wope

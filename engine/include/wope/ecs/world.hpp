@@ -30,6 +30,11 @@ public:
     void set_time(const TimeStep& time) noexcept;
     [[nodiscard]] const TimeStep& time() const noexcept;
 
+    /// Copies TransformComponent into PreviousTransformComponent and clears `snap` before a fixed tick.
+    void capture_previous_transforms() noexcept;
+    /// Copies TransformComponent into PreviousTransformComponent and sets `snap = true` (resets/teleports).
+    void snap_previous_transforms() noexcept;
+
     Entity create_entity();
     void destroy_entity(Entity entity);
     void clear();

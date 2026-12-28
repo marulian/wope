@@ -3681,5 +3681,119 @@ int main() {
         }
     }
 
+    // 112. wope::smoothstep, FramePacingPreset, FpsCounter, draw_fps_badge, PreviousTransformComponent,
+    //      World transform snapshot helpers, and RenderSystem opt-in transform interpolation.
+    {
+        // 112a. smoothstep ascending, descending, degenerate edges, and NaN safety.
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        if (wope::smoothstep(0.0F, 10.0F, -2.0F) != 0.0F ||
+            std::abs(wope::smoothstep(0.0F, 10.0F, 5.0F) - 0.5F) > 1e-5F ||
+            wope::smoothstep(0.0F, 10.0F, 12.0F) != 1.0F ||
+            std::abs(wope::smoothstep(10.0F, 0.0F, 2.5F) -
+                     wope::smoothstep(0.0F, 10.0F, 7.5F)) > 1e-5F ||
+            wope::smoothstep(5.0F, 5.0F, 5.0F) != 1.0F ||
+            wope::smoothstep(5.0F, 5.0F, 4.9F) != 0.0F ||
+            wope::smoothstep(0.0F, 1.0F, kNaN) != 0.0F) {
+            return 112;
+        }
+
+        // 112b. FramePacingPreset labels & FpsCounter windowed averaging.
+        if (std::string_view(wope::frame_pacing_label(wope::FramePacingPreset::Fps240)) != "240 FPS" ||
+            std::string_view(wope::frame_pacing_short_label(wope::FramePacingPreset::Adaptive)) != "ADAPT" ||
+            std::string_view(wope::frame_pacing_short_label(wope::FramePacingPreset::Uncapped)) != "UNCAP") {
+            return 112;
+        }
+
+        wope::FpsCounter counter{};
+        if (counter.sample(kNaN) != 0U || counter.sample(0.0F) != 0U || counter.sample(1.5F) != 0U) {
+            return 112;
+        }
+        // First valid sample at 120Hz bootstraps immediately to 120 FPS.
+        if (counter.sample(1.0F / 120.0F) != 120U) {
+            return 112;
+        }
+        // Two full 0.25s windows at 240Hz flush the initial 120Hz sample and settle at 240 FPS.
+        for (int i = 0; i < 125; ++i) {
+            (void)counter.sample(1.0F / 240.0F, 0.25F);
+        }
+        if (counter.fps < 238U || counter.fps > 242U) {
+            return 112;
+        }
+        counter.reset();
+        if (counter.fps != 0U || counter.accum_frames != 0U) {
+            return 112;
+        }
+
+        // 112c. draw_fps_badge headless smoke check (0, 3-digit, 4-digit, empty label).
+        wope::Renderer dummy_renderer{};
+        wope::ui::draw_fps_badge(dummy_renderer, {6.0F, 24.0F}, 0U, "VSYNC", {10U, 12U, 18U, 255U},
+                                 {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
+        wope::ui::draw_fps_badge(dummy_renderer, {6.0F, 40.0F}, 1240U, "UNCAP", {10U, 12U, 18U, 255U},
+                                 {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
+        wope::ui::draw_fps_badge(dummy_renderer, {6.0F, 56.0F}, 240U, "", {10U, 12U, 18U, 255U},
+                                 {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
+
+        // 112d. PreviousTransformComponent, World capture/snap, heading wrap, teleport snap, and RenderSystem.
+        wope::ecs::World interp_world{};
+        const auto ent = interp_world.create_entity();
+        auto& reg = interp_world.registry();
+        auto& tf = reg.emplace<wope::components::TransformComponent>(
+            ent, wope::components::TransformComponent{
+                     .position = {10.0F, 20.0F, 0.0F},
+                     .scale = {1.0F, 1.0F, 1.0F},
+                 });
+        auto& prev = reg.emplace<wope::components::PreviousTransformComponent>(
+            ent, wope::components::PreviousTransformComponent{
+                     .teleport_snap_dist_sq = 100.0F,
+                 });
+        reg.emplace<wope::components::SpriteComponent>(
+            ent, wope::components::SpriteComponent{
+                     .texture = wope::TextureHandle{.id = 1U},
+                     .size = {8.0F, 8.0F},
+                 });
+
+        // Initially snap == true -> returns curr position regardless of alpha.
+        if (wope::distance(wope::components::interpolate_position(prev, tf, 0.0F), tf.position) > 1e-4F) {
+            return 112;
+        }
+
+        // Capture previous, advance transform by (4, 0, 0) and scale to (2, 2, 1), interpolate at 0.5.
+        interp_world.capture_previous_transforms();
+        tf.position = {14.0F, 20.0F, 0.0F};
+        tf.scale = {2.0F, 2.0F, 1.0F};
+        const wope::Vec3 mid_pos = wope::components::interpolate_position(prev, tf, 0.5F);
+        const wope::Vec3 mid_scl = wope::components::interpolate_scale(prev, tf, 0.5F);
+        if (wope::distance(mid_pos, {12.0F, 20.0F, 0.0F}) > 1e-4F ||
+            wope::distance(mid_scl, {1.5F, 1.5F, 1.0F}) > 1e-4F) {
+            return 112;
+        }
+
+        // Shortest-arc heading wrap across +/-pi.
+        const wope::f32 mid_heading = wope::components::interpolate_heading(
+            wope::kPi - 0.1F, -wope::kPi + 0.1F, 0.5F);
+        if (std::abs(std::abs(mid_heading) - wope::kPi) > 1e-3F) {
+            return 112;
+        }
+
+        // Teleport exceeding teleport_snap_dist_sq (100 -> dist > 10) auto-snaps to curr.
+        tf.position = {40.0F, 20.0F, 0.0F};
+        if (wope::distance(wope::components::interpolate_position(prev, tf, 0.25F), tf.position) > 1e-4F) {
+            return 112;
+        }
+
+        // snap_previous_transforms() sets snap = true and copies curr.
+        interp_world.snap_previous_transforms();
+        if (!prev.snap || wope::distance(prev.position, tf.position) > 1e-4F) {
+            return 112;
+        }
+
+        // RenderSystem executes cleanly with PreviousTransformComponent + TimeStep in registry ctx.
+        wope::TimeStep render_ts{};
+        render_ts.interpolation_alpha = 0.5F;
+        interp_world.set_time(render_ts);
+        wope::systems::RenderSystem rsys(dummy_renderer, {320.0F, 180.0F}, 1.0F);
+        rsys.update(reg, 0.0F);
+    }
+
     return 0;
 }
