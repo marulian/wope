@@ -21,17 +21,6 @@ namespace tank_u_3d {
 
 namespace {
 
-[[nodiscard]] TankU3DStateComponent* find_state(entt::registry& registry) {
-    TankU3DStateComponent* found = nullptr;
-    auto view = registry.view<TankU3DStateComponent>();
-    for (auto entity : view) {
-        if (found == nullptr) {
-            found = &view.get<TankU3DStateComponent>(entity);
-        }
-    }
-    return found;
-}
-
 [[nodiscard]] wope::u32 next_rng(wope::u32& state) noexcept {
     state = state * 1664525U + 1013904223U;
     return state;
@@ -286,36 +275,6 @@ void check_stage_clear(TankU3DStateComponent& state, std::vector<SimEvent>& sim_
     }
 }
 
-struct SortedEntity {
-    wope::u32 key{0U};
-    entt::entity entity{entt::null};
-};
-
-void sort_by_key(std::vector<SortedEntity>& items) {
-    std::sort(items.begin(), items.end(), [](const SortedEntity& a, const SortedEntity& b) {
-        return a.key < b.key;
-    });
-}
-
-[[nodiscard]] wope::f32 wrap_angle_rad(wope::f32 a) noexcept {
-    while (a > wope::kPi) {
-        a -= wope::kTwoPi;
-    }
-    while (a < -wope::kPi) {
-        a += wope::kTwoPi;
-    }
-    return a;
-}
-
-[[nodiscard]] wope::Vec2 safe_normalize_2d(wope::Vec2 v, wope::Vec2 fallback = {0.0F, 1.0F}) noexcept {
-    const wope::f32 len_sq = v.x * v.x + v.y * v.y;
-    if (len_sq > 1.0e-5F) {
-        const wope::f32 inv = 1.0F / std::sqrt(len_sq);
-        return {v.x * inv, v.y * inv};
-    }
-    return fallback;
-}
-
 void destroy_player_tank(entt::registry& registry, TankU3DStateComponent& state,
                          entt::entity entity, TankComponent& tank, wope::Vec2 center,
                          std::vector<SimEvent>& sim_events) {
@@ -390,20 +349,17 @@ void kill_giant_enemy(entt::registry& registry, TankU3DStateComponent& state,
 
     // Defeating the Colossus triggers a clearing shockwave over remaining escort wave tanks.
     state.enemies_remaining_to_spawn = 0U;
-    std::vector<SortedEntity> enemies{};
-    auto eview = registry.view<EnemyTankComponent, TankComponent,
-                               wope::components::TransformComponent>();
-    for (auto ee : eview) {
-        if (eview.get<TankComponent>(ee).alive) {
-            enemies.push_back(SortedEntity{
-                .key = eview.get<TankComponent>(ee).sim_id,
-                .entity = ee,
-            });
-        }
-    }
-    sort_by_key(enemies);
+    std::vector<wope::ecs::SortedEntity<wope::u32>> enemies{};
+    wope::ecs::collect_sorted_entities<EnemyTankComponent, TankComponent,
+                                       wope::components::TransformComponent>(
+        registry, enemies,
+        [](entt::entity, const EnemyTankComponent&, const TankComponent& tank,
+           const wope::components::TransformComponent&) noexcept { return tank.sim_id; });
     for (const auto& item : enemies) {
         const auto ee = item.entity;
+        if (!registry.get<TankComponent>(ee).alive) {
+            continue;
+        }
         const auto& etf = registry.get<wope::components::TransformComponent>(ee);
         const wope::Vec2 ec{etf.position.x + 8.0F, etf.position.y + 8.0F};
         spawn_explosion(registry, state, ec, true);
@@ -457,7 +413,7 @@ void damage_giant_enemy(entt::registry& registry, TankU3DStateComponent& state, 
                         .tank_sim_id = giant.sim_id,
                         .value = static_cast<wope::u32>(damage),
                         .is_player = from_player,
-                        .hit_dir = safe_normalize_2d(hit_dir)});
+                        .hit_dir = wope::normalized_or(hit_dir, wope::Vec2{0.0F, 1.0F})});
 
     if (giant.hp <= 0) {
         kill_giant_enemy(registry, state, attacker_player_idx, from_player, sim_events);
@@ -477,6 +433,8 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
         registry.valid(state.tilemap_entity)
             ? registry.try_get<wope::components::TilemapComponent>(state.tilemap_entity)
             : nullptr;
+
+    std::vector<wope::ecs::SortedEntity<wope::u32>> enemies{};
 
     for (wope::usize qi = 0U; qi < blast_queue.size(); ++qi) {
         const wope::usize bidx = blast_queue[qi];
@@ -526,7 +484,8 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
                             emit_event(state, sim_events,
                                        SimEvent{.kind = SimEventKind::BrickDestroyed,
                                                 .sim_pos = tcenter,
-                                                .hit_dir = safe_normalize_2d(d)});
+                                                .hit_dir = wope::normalized_or(
+                                                    d, wope::Vec2{0.0F, 1.0F})});
                         }
                     }
                 }
@@ -544,7 +503,7 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
             if (d.x * d.x + d.y * d.y > reach * reach) {
                 continue;
             }
-            const wope::Vec2 blast_dir = safe_normalize_2d(d);
+            const wope::Vec2 blast_dir = wope::normalized_or(d, wope::Vec2{0.0F, 1.0F});
             other.hp -= 2;
             other.hit_flash_timer = 0.14F;
             if (other.hp <= 0) {
@@ -580,21 +539,17 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
         }
 
         // 3. Damage nearby enemy tanks within blast radius.
-        std::vector<SortedEntity> enemies{};
-        auto eview = registry.view<EnemyTankComponent, TankComponent,
-                                   wope::components::TransformComponent>();
-        for (auto ee : eview) {
-            if (eview.get<TankComponent>(ee).alive) {
-                enemies.push_back(SortedEntity{
-                    .key = eview.get<TankComponent>(ee).sim_id,
-                    .entity = ee,
-                });
-            }
-        }
-        sort_by_key(enemies);
+        wope::ecs::collect_sorted_entities<EnemyTankComponent, TankComponent,
+                                           wope::components::TransformComponent>(
+            registry, enemies,
+            [](entt::entity, const EnemyTankComponent&, const TankComponent& tank,
+               const wope::components::TransformComponent&) noexcept { return tank.sim_id; });
         for (const auto& eitem : enemies) {
             const auto ee = eitem.entity;
             auto& etank = registry.get<TankComponent>(ee);
+            if (!etank.alive) {
+                continue;
+            }
             const auto& etf = registry.get<wope::components::TransformComponent>(ee);
             const wope::Vec2 ec{etf.position.x + 8.0F, etf.position.y + 8.0F};
             const wope::Vec2 d{ec.x - origin.x, ec.y - origin.y};
@@ -641,8 +596,8 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
             const wope::f32 reach = kBlastRadius + state.giant.radius + 4.0F;
             if (d.x * d.x + d.y * d.y <= reach * reach) {
                 damage_giant_enemy(registry, state, 4, 0.85F, state.giant.sim_pos,
-                                   safe_normalize_2d(d), attacker_player_idx, from_player,
-                                   sim_events);
+                                   wope::normalized_or(d, wope::Vec2{0.0F, 1.0F}),
+                                   attacker_player_idx, from_player, sim_events);
             }
         }
     }
@@ -659,7 +614,7 @@ void damage_prop(entt::registry& registry, TankU3DStateComponent& state, wope::u
         return;
     }
 
-    const wope::Vec2 norm_dir = safe_normalize_2d(hit_dir);
+    const wope::Vec2 norm_dir = wope::normalized_or(hit_dir, wope::Vec2{0.0F, 1.0F});
     prop.hp -= damage;
     prop.hit_flash_timer = 0.14F;
 
@@ -968,8 +923,8 @@ GiantEnemyState make_giant_enemy(TankU3DStateComponent& state) noexcept {
     giant.move_speed = 48.0F;
     giant.hp = 28;
     giant.max_hp = 28;
-    giant.last_progress_pos = giant.sim_pos;
-    giant.steer_bias = 1;
+    giant.steer.last_progress_pos = giant.sim_pos;
+    giant.steer.bias = 1;
     return giant;
 }
 
@@ -978,28 +933,22 @@ SpawnAndEffectsSystem::SpawnAndEffectsSystem(const std::vector<TankKind>& wave_q
     : wave_queue_(wave_queue), sim_events_(sim_events) {}
 
 void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_state(registry);
+    auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr) {
         return;
     }
 
     if (state->phase != GamePhase::Paused && state->phase != GamePhase::MultiplayerLobby) {
-        std::vector<SortedEntity> exp_entities{};
-        auto exp_view = registry.view<ExplosionComponent>();
-        for (auto entity : exp_view) {
-            exp_entities.push_back(SortedEntity{
-                .key = exp_view.get<ExplosionComponent>(entity).sim_id,
-                .entity = entity,
-            });
-        }
-        sort_by_key(exp_entities);
+        wope::ecs::collect_sorted_entities<ExplosionComponent>(
+            registry, sorted_scratch_,
+            [](entt::entity, const ExplosionComponent& exp) noexcept { return exp.sim_id; });
 
-        std::vector<entt::entity> finished_explosions{};
-        for (const auto& item : exp_entities) {
+        destroy_scratch_.clear();
+        for (const auto& item : sorted_scratch_) {
             auto& exp = registry.get<ExplosionComponent>(item.entity);
             exp.timer += dt;
             if (exp.timer >= exp.duration) {
-                finished_explosions.push_back(item.entity);
+                destroy_scratch_.push_back(item.entity);
                 continue;
             }
             const wope::u32 total = exp.large ? 3U : 2U;
@@ -1007,7 +956,7 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
                 total - 1U,
                 static_cast<wope::u32>((exp.timer / exp.duration) * static_cast<wope::f32>(total)));
         }
-        for (auto entity : finished_explosions) {
+        for (auto entity : destroy_scratch_) {
             if (registry.valid(entity)) {
                 registry.destroy(entity);
             }
@@ -1015,30 +964,26 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     if (state->phase != GamePhase::Paused && state->phase != GamePhase::MultiplayerLobby) {
-        std::vector<SortedEntity> ring_entities{};
-        auto ring_view = registry.view<ShieldRingComponent, wope::components::TransformComponent>();
-        for (auto entity : ring_view) {
-            ring_entities.push_back(SortedEntity{
-                .key = ring_view.get<ShieldRingComponent>(entity).sim_id,
-                .entity = entity,
-            });
-        }
-        sort_by_key(ring_entities);
+        wope::ecs::collect_sorted_entities<ShieldRingComponent,
+                                           wope::components::TransformComponent>(
+            registry, sorted_scratch_,
+            [](entt::entity, const ShieldRingComponent& ring,
+               const wope::components::TransformComponent&) noexcept { return ring.sim_id; });
 
-        std::vector<entt::entity> expired_rings{};
-        for (const auto& item : ring_entities) {
+        destroy_scratch_.clear();
+        for (const auto& item : sorted_scratch_) {
             auto& ring = registry.get<ShieldRingComponent>(item.entity);
             const entt::entity owner_entity =
                 state->player_entities[ring.owner_player_index % kMaxPlayers];
             if (owner_entity == entt::null || !registry.valid(owner_entity) ||
                 !registry.all_of<TankComponent>(owner_entity)) {
-                expired_rings.push_back(item.entity);
+                destroy_scratch_.push_back(item.entity);
                 continue;
             }
             const auto& owner_tank = registry.get<TankComponent>(owner_entity);
             if (owner_tank.sim_id != ring.owner_sim_id || !owner_tank.alive ||
                 owner_tank.shield_timer <= 0.0F) {
-                expired_rings.push_back(item.entity);
+                destroy_scratch_.push_back(item.entity);
                 continue;
             }
             const auto& owner_tf = registry.get<wope::components::TransformComponent>(owner_entity);
@@ -1050,7 +995,7 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
                 ring.frame = (ring.frame + 1U) % 2U;
             }
         }
-        for (auto entity : expired_rings) {
+        for (auto entity : destroy_scratch_) {
             if (registry.valid(entity)) {
                 registry.destroy(entity);
             }
@@ -1098,27 +1043,22 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
-    std::vector<SortedEntity> spawn_entities{};
-    auto spawn_view = registry.view<SpawnEffectComponent, wope::components::TransformComponent>();
-    for (auto entity : spawn_view) {
-        spawn_entities.push_back(SortedEntity{
-            .key = spawn_view.get<SpawnEffectComponent>(entity).sim_id,
-            .entity = entity,
-        });
-    }
-    sort_by_key(spawn_entities);
+    wope::ecs::collect_sorted_entities<SpawnEffectComponent, wope::components::TransformComponent>(
+        registry, sorted_scratch_,
+        [](entt::entity, const SpawnEffectComponent& sp,
+           const wope::components::TransformComponent&) noexcept { return sp.sim_id; });
 
-    std::vector<entt::entity> finished_spawns{};
-    for (const auto& item : spawn_entities) {
+    destroy_scratch_.clear();
+    for (const auto& item : sorted_scratch_) {
         auto& sp = registry.get<SpawnEffectComponent>(item.entity);
         sp.timer += dt;
         if (sp.timer >= sp.duration) {
-            finished_spawns.push_back(item.entity);
+            destroy_scratch_.push_back(item.entity);
         } else {
             sp.frame = static_cast<wope::u32>(sp.timer / 0.08F) % 4U;
         }
     }
-    for (auto entity : finished_spawns) {
+    for (auto entity : destroy_scratch_) {
         if (!registry.valid(entity)) {
             continue;
         }
@@ -1176,7 +1116,7 @@ void PlayerTankSystem::set_inputs(std::span<const wope::PlayerInputFrame> inputs
 }
 
 void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_state(registry);
+    auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         inputs_ = {};
         return;
@@ -1187,43 +1127,33 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
             ? registry.try_get<wope::components::TilemapComponent>(state->tilemap_entity)
             : nullptr;
 
-    std::vector<SortedEntity> enemy_items{};
-    auto enemy_view = registry.view<EnemyTankComponent, TankComponent,
-                                    wope::components::TransformComponent>();
-    for (auto e : enemy_view) {
-        if (enemy_view.get<TankComponent>(e).alive) {
-            enemy_items.push_back(SortedEntity{
-                .key = enemy_view.get<TankComponent>(e).sim_id,
-                .entity = e,
-            });
+    wope::ecs::collect_sorted_entities<EnemyTankComponent, TankComponent,
+                                       wope::components::TransformComponent>(
+        registry, enemy_scratch_,
+        [](entt::entity, const EnemyTankComponent&, const TankComponent& tank,
+           const wope::components::TransformComponent&) noexcept { return tank.sim_id; });
+    sorted_enemies_scratch_.clear();
+    for (const auto& item : enemy_scratch_) {
+        if (registry.get<TankComponent>(item.entity).alive) {
+            sorted_enemies_scratch_.push_back(
+                registry.get<wope::components::TransformComponent>(item.entity).position);
         }
-    }
-    sort_by_key(enemy_items);
-    std::vector<wope::Vec3> sorted_enemies{};
-    sorted_enemies.reserve(enemy_items.size() + 1U);
-    for (const auto& item : enemy_items) {
-        sorted_enemies.push_back(
-            registry.get<wope::components::TransformComponent>(item.entity).position);
     }
     if (state->giant.active && state->giant.alive && !state->giant.dying) {
         // Offset by (-8, -8) so center-to-center delta matches tank TransformComponent positions.
-        sorted_enemies.push_back(
+        sorted_enemies_scratch_.push_back(
             wope::Vec3{state->giant.sim_pos.x - 8.0F, state->giant.sim_pos.y - 8.0F, 0.0F});
     }
 
-    std::vector<SortedEntity> player_items{};
-    auto view = registry.view<PlayerTankComponent, TankComponent,
-                              wope::components::TransformComponent,
-                              wope::components::VelocityComponent>();
-    for (auto entity : view) {
-        player_items.push_back(SortedEntity{
-            .key = view.get<PlayerTankComponent>(entity).player_index,
-            .entity = entity,
-        });
-    }
-    sort_by_key(player_items);
+    wope::ecs::collect_sorted_entities<PlayerTankComponent, TankComponent,
+                                       wope::components::TransformComponent,
+                                       wope::components::VelocityComponent>(
+        registry, player_scratch_,
+        [](entt::entity, const PlayerTankComponent& pt, const TankComponent&,
+           const wope::components::TransformComponent&,
+           const wope::components::VelocityComponent&) noexcept { return pt.player_index; });
 
-    for (const auto& item : player_items) {
+    for (const auto& item : player_scratch_) {
         const auto entity = item.entity;
         auto& player = registry.get<PlayerTankComponent>(entity);
         auto& tank = registry.get<TankComponent>(entity);
@@ -1243,8 +1173,8 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::u32 p_idx = player.player_index % kMaxPlayers;
         wope::PlayerInputFrame frame{};
         if (state->player_autopilot[p_idx]) {
-            frame = synthesize_autopilot_input(*state, player, tank, tf.position, sorted_enemies,
-                                               dt);
+            frame = synthesize_autopilot_input(*state, player, tank, tf.position,
+                                               sorted_enemies_scratch_, dt);
         } else if (p_idx < inputs_.size()) {
             frame = inputs_[p_idx];
         }
@@ -1347,25 +1277,21 @@ void EnemyTankAISystem::on_wall_hit(const wope::WallHitEvent& event) {
 }
 
 void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_state(registry);
+    auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
 
     const bool frozen = state->freeze_timer > 0.0F;
-    std::vector<SortedEntity> enemy_items{};
-    auto view = registry.view<EnemyTankComponent, TankComponent,
-                              wope::components::TransformComponent,
-                              wope::components::VelocityComponent>();
-    for (auto entity : view) {
-        enemy_items.push_back(SortedEntity{
-            .key = view.get<TankComponent>(entity).sim_id,
-            .entity = entity,
-        });
-    }
-    sort_by_key(enemy_items);
+    wope::ecs::collect_sorted_entities<EnemyTankComponent, TankComponent,
+                                       wope::components::TransformComponent,
+                                       wope::components::VelocityComponent>(
+        registry, enemy_scratch_,
+        [](entt::entity, const EnemyTankComponent&, const TankComponent& tank,
+           const wope::components::TransformComponent&,
+           const wope::components::VelocityComponent&) noexcept { return tank.sim_id; });
 
-    for (const auto& item : enemy_items) {
+    for (const auto& item : enemy_scratch_) {
         const auto entity = item.entity;
         auto& ai = registry.get<EnemyTankComponent>(entity);
         auto& tank = registry.get<TankComponent>(entity);
@@ -1424,43 +1350,40 @@ void EnemyTankAISystem::update(entt::registry& registry, wope::f32 dt) {
 }
 
 void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
-    const auto* state = find_state(registry);
+    const auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
 
-    struct TankBox {
-        wope::u32 sim_id;
-        entt::entity entity;
-        wope::RectF current;
-    };
-    std::vector<TankBox> boxes{};
-    auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
-    for (auto entity : tank_view) {
-        const auto& tc = tank_view.get<TankComponent>(entity);
-        if (!tc.alive) {
-            continue;
-        }
-        const auto& tf = tank_view.get<wope::components::TransformComponent>(entity);
-        boxes.push_back(TankBox{
-            .sim_id = tc.sim_id,
-            .entity = entity,
-            .current = wope::RectF{tf.position.x + 1.0F, tf.position.y + 1.0F, 14.0F, 14.0F},
-        });
-    }
-    std::sort(boxes.begin(), boxes.end(), [](const TankBox& a, const TankBox& b) {
-        return a.sim_id < b.sim_id;
-    });
+    wope::ecs::collect_sorted_entities<TankComponent, wope::components::TransformComponent>(
+        registry, tank_scratch_,
+        [](entt::entity, const TankComponent& tc,
+           const wope::components::TransformComponent&) noexcept { return tc.sim_id; });
 
-    for (const auto& mover : boxes) {
-        if (!registry.all_of<wope::components::VelocityComponent>(mover.entity)) {
+    box_scratch_.clear();
+    box_scratch_.reserve(tank_scratch_.size());
+    wope::usize alive_count = 0U;
+    for (wope::usize i = 0U; i < tank_scratch_.size(); ++i) {
+        const entt::entity e = tank_scratch_[i].entity;
+        if (!registry.get<TankComponent>(e).alive) {
             continue;
         }
-        auto& vel = registry.get<wope::components::VelocityComponent>(mover.entity);
+        tank_scratch_[alive_count++] = tank_scratch_[i];
+        const auto& tf = registry.get<wope::components::TransformComponent>(e);
+        box_scratch_.push_back(wope::RectF{tf.position.x + 1.0F, tf.position.y + 1.0F, 14.0F, 14.0F});
+    }
+    tank_scratch_.resize(alive_count);
+
+    for (wope::usize i = 0U; i < tank_scratch_.size(); ++i) {
+        const entt::entity mover_entity = tank_scratch_[i].entity;
+        if (!registry.all_of<wope::components::VelocityComponent>(mover_entity)) {
+            continue;
+        }
+        auto& vel = registry.get<wope::components::VelocityComponent>(mover_entity);
         if (vel.velocity.x == 0.0F && vel.velocity.y == 0.0F) {
             continue;
         }
-        const auto& tf = registry.get<wope::components::TransformComponent>(mover.entity);
+        const auto& tf = registry.get<wope::components::TransformComponent>(mover_entity);
         const wope::RectF candidate{
             tf.position.x + vel.velocity.x * dt + 1.0F,
             tf.position.y + vel.velocity.y * dt + 1.0F,
@@ -1468,9 +1391,8 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
             14.0F,
         };
         bool blocked = false;
-        for (const auto& other : boxes) {
-            if (other.entity != mover.entity &&
-                wope::components::rects_overlap(candidate, other.current)) {
+        for (wope::usize j = 0U; j < tank_scratch_.size(); ++j) {
+            if (j != i && wope::components::rects_overlap(candidate, box_scratch_[j])) {
                 blocked = true;
                 break;
             }
@@ -1487,7 +1409,7 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
                     prop.half_size * 2.0F,
                 };
                 if (wope::components::rects_overlap(candidate, prect) &&
-                    !wope::components::rects_overlap(mover.current, prect)) {
+                    !wope::components::rects_overlap(box_scratch_[i], prect)) {
                     blocked = true;
                     break;
                 }
@@ -1515,9 +1437,9 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
         }
         if (blocked) {
             vel.velocity = wope::Vec2{0.0F, 0.0F};
-            if (auto* enemy = registry.try_get<EnemyTankComponent>(mover.entity)) {
+            if (auto* enemy = registry.try_get<EnemyTankComponent>(mover_entity)) {
                 enemy->ai_turn_timer = 0.0F;
-            } else if (auto* player = registry.try_get<PlayerTankComponent>(mover.entity)) {
+            } else if (auto* player = registry.try_get<PlayerTankComponent>(mover_entity)) {
                 player->ai_turn_timer = 0.0F;
             }
         }
@@ -1527,7 +1449,7 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
 GiantEnemySystem::GiantEnemySystem(std::vector<SimEvent>& sim_events) : sim_events_(sim_events) {}
 
 void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_state(registry);
+    auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
@@ -1580,11 +1502,11 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
     if (giant.stomp_cooldown > 0.0F) {
         giant.stomp_cooldown = std::max(0.0F, giant.stomp_cooldown - dt);
     }
-    if (giant.steer_commit_timer > 0.0F) {
-        giant.steer_commit_timer = std::max(0.0F, giant.steer_commit_timer - dt);
-    }
 
     if (state->freeze_timer > 0.0F) {
+        if (giant.steer.commit_timer > 0.0F) {
+            giant.steer.commit_timer = std::max(0.0F, giant.steer.commit_timer - dt);
+        }
         giant.sim_vel = {0.0F, 0.0F};
         giant.gait_speed = 0.0F;
         return;
@@ -1638,9 +1560,12 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
 
     const wope::Vec2 to_target{target_pos.x - giant.sim_pos.x, target_pos.y - giant.sim_pos.y};
     const wope::f32 dist_to_target = std::sqrt(to_target.x * to_target.x + to_target.y * to_target.y);
-    const wope::Vec2 desired_dir = safe_normalize_2d(to_target, {0.0F, 1.0F});
+    const wope::Vec2 desired_dir = wope::normalized_or(to_target, wope::Vec2{0.0F, 1.0F});
 
     if (giant.stagger_timer > 0.0F) {
+        if (giant.steer.commit_timer > 0.0F) {
+            giant.steer.commit_timer = std::max(0.0F, giant.steer.commit_timer - dt);
+        }
         giant.sim_vel = {0.0F, 0.0F};
         giant.gait_speed *= 0.85F;
     } else if (dist_to_target > 2.0F) {
@@ -1648,109 +1573,33 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::f32 speed =
             (giant.hp * 2 <= giant.max_hp) ? (giant.move_speed * 1.12F) : giant.move_speed;
         const wope::f32 step_dist = speed * dt;
-        const wope::f32 bias_sign = (giant.steer_bias >= 0) ? 1.0F : -1.0F;
-
-        // Candidate steering angles (in radians) including a ~95 deg wall-follow angle so Giant
-        // glides cleanly around flat Steel pillars / EagleBase walls without oscillating.
-        static constexpr std::array<wope::f32, 11> kUncommittedOffsets = {
-            0.0F, 0.45F, -0.45F, 0.90F, -0.90F, 1.35F, -1.35F, 1.65F, -1.65F, 2.05F, -2.05F,
+        static constexpr wope::ai::ObstacleSteerConfig kGiantSteerCfg{
+            .lookahead_min = 4.5F,
+            .commit_duration = 0.35F,
+            .blocked_commit_duration = 0.45F,
+            .stuck_commit_duration = 0.55F,
+            .stuck_interval = 0.45F,
+            .min_progress_sq = 12.0F,
+            .arrival_epsilon = 2.0F,
         };
-        static constexpr std::array<wope::f32, 11> kCommittedOffsets = {
-            0.0F, 0.45F, 0.90F, 1.35F, 1.65F, 2.05F, -0.45F, -0.90F, -1.35F, -1.65F, -2.05F,
-        };
-        const bool committed = (giant.steer_commit_timer > 0.0F);
-        const auto& angle_offsets = committed ? kCommittedOffsets : kUncommittedOffsets;
-        const wope::f32 base_angle = std::atan2(desired_dir.y, desired_dir.x);
-        wope::Vec2 chosen_pos = giant.sim_pos;
-        wope::Vec2 chosen_dir = desired_dir;
-        bool moved = false;
-
-        // Probe slightly ahead too so Giant curves cleanly around pillars before grazing corners.
-        const wope::f32 lookahead = std::max(step_dist, 4.5F);
-        const wope::f32 commit_mid = std::min(dist_to_target, lookahead * 2.0F);
-        const wope::f32 commit_far = std::min(dist_to_target, lookahead * 3.5F);
-        for (wope::usize ai = 0U; ai < angle_offsets.size(); ++ai) {
-            const wope::f32 raw_offset = angle_offsets[ai];
-            const wope::f32 offset = raw_offset * bias_sign;
-            if (ai == 0U && committed) {
-                // During corner-commit, stay on the detour unless a deeper lookahead corridor
-                // along desired_dir is completely clear (avoids oscillating on Steel/Eagle corners).
-                const wope::Vec2 mid_probe{giant.sim_pos.x + desired_dir.x * commit_mid,
-                                           giant.sim_pos.y + desired_dir.y * commit_mid};
-                const wope::Vec2 far_probe{giant.sim_pos.x + desired_dir.x * commit_far,
-                                           giant.sim_pos.y + desired_dir.y * commit_far};
-                if (is_giant_pos_blocked(map, mid_probe, giant.radius) ||
-                    is_giant_pos_blocked(map, far_probe, giant.radius)) {
-                    continue;
-                }
-            }
-            const wope::f32 ang = base_angle + offset;
-            const wope::Vec2 dir{std::cos(ang), std::sin(ang)};
-            const wope::Vec2 cand{giant.sim_pos.x + dir.x * step_dist,
-                                  giant.sim_pos.y + dir.y * step_dist};
-            const wope::Vec2 probe{giant.sim_pos.x + dir.x * lookahead,
-                                   giant.sim_pos.y + dir.y * lookahead};
-            const bool need_probe = (std::abs(raw_offset) <= 0.50F);
-            if (!is_giant_pos_blocked(map, cand, giant.radius) &&
-                (!need_probe || !is_giant_pos_blocked(map, probe, giant.radius))) {
-                chosen_pos = cand;
-                chosen_dir = dir;
-                moved = true;
-                if (ai >= 1U) {
-                    if (raw_offset < 0.0F) {
-                        giant.steer_bias = -giant.steer_bias;
-                    }
-                    giant.steer_commit_timer = std::max(giant.steer_commit_timer, 0.35F);
-                }
-                break;
-            }
-        }
-
-        // Axis-slide fallback if tight between obstacles.
-        if (!moved) {
-            const wope::Vec2 slide_x{giant.sim_pos.x + desired_dir.x * step_dist, giant.sim_pos.y};
-            const wope::Vec2 slide_y{giant.sim_pos.x, giant.sim_pos.y + desired_dir.y * step_dist};
-            if (std::abs(desired_dir.x) > 0.05F &&
-                !is_giant_pos_blocked(map, slide_x, giant.radius)) {
-                chosen_pos = slide_x;
-                chosen_dir = {desired_dir.x >= 0.0F ? 1.0F : -1.0F, 0.0F};
-                moved = true;
-            } else if (std::abs(desired_dir.y) > 0.05F &&
-                       !is_giant_pos_blocked(map, slide_y, giant.radius)) {
-                chosen_pos = slide_y;
-                chosen_dir = {0.0F, desired_dir.y >= 0.0F ? 1.0F : -1.0F};
-                moved = true;
-            }
-        }
-
-        if (moved) {
-            giant.sim_vel = {(chosen_pos.x - giant.sim_pos.x) / std::max(dt, 1.0e-4F),
-                             (chosen_pos.y - giant.sim_pos.y) / std::max(dt, 1.0e-4F)};
-            giant.sim_pos = chosen_pos;
+        const auto steer_res = wope::ai::step_obstacle_steer(
+            giant.steer, giant.sim_pos, target_pos, step_dist, dt, kGiantSteerCfg,
+            [map, radius = giant.radius](wope::Vec2 candidate) noexcept {
+                return is_giant_pos_blocked(map, candidate, radius);
+            });
+        if (steer_res.moved) {
+            giant.sim_vel = {(steer_res.next_pos.x - giant.sim_pos.x) / std::max(dt, 1.0e-4F),
+                             (steer_res.next_pos.y - giant.sim_pos.y) / std::max(dt, 1.0e-4F)};
+            giant.sim_pos = steer_res.next_pos;
         } else {
             giant.sim_vel = {0.0F, 0.0F};
-            giant.steer_bias = -giant.steer_bias;
-            giant.steer_commit_timer = 0.45F;
         }
-
-        // Anti-stuck progress watchdog: flips obstacle-avoidance bias if blocked on a corner.
-        giant.stuck_timer += dt;
-        if (giant.stuck_timer >= 0.45F) {
-            const wope::f32 pdx = giant.sim_pos.x - giant.last_progress_pos.x;
-            const wope::f32 pdy = giant.sim_pos.y - giant.last_progress_pos.y;
-            if (pdx * pdx + pdy * pdy < 12.0F) {
-                giant.steer_bias = -giant.steer_bias;
-                giant.steer_commit_timer = 0.55F;
-            }
-            giant.last_progress_pos = giant.sim_pos;
-            giant.stuck_timer = 0.0F;
-        }
+        const wope::Vec2 chosen_dir =
+            (wope::length_sq(steer_res.dir) > 1.0e-6F) ? steer_res.dir : desired_dir;
 
         // Smoothly rotate Giant facing toward actual heading (local forward is -Z -> atan2(-vx, -vz)).
         const wope::f32 target_yaw = std::atan2(-chosen_dir.x, -chosen_dir.y);
-        const wope::f32 diff = wrap_angle_rad(target_yaw - giant.yaw_rad);
-        const wope::f32 max_turn = 7.2F * dt;
-        giant.yaw_rad = wrap_angle_rad(giant.yaw_rad + std::clamp(diff, -max_turn, max_turn));
+        giant.yaw_rad = wope::move_toward_angle(giant.yaw_rad, target_yaw, 7.2F * dt);
 
         // Smash straight through destructible Brick walls in the Giant's path!
         if (map != nullptr) {
@@ -1839,6 +1688,9 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
         giant.gait_speed = gait.speed;
         giant.last_foot_side = gait.foot_side;
     } else {
+        if (giant.steer.commit_timer > 0.0F) {
+            giant.steer.commit_timer = std::max(0.0F, giant.steer.commit_timer - dt);
+        }
         giant.sim_vel = {0.0F, 0.0F};
         giant.gait_speed *= 0.85F;
     }
@@ -1891,7 +1743,7 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
                                 .sim_pos = pt.center,
                                 .tank_sim_id = tank.sim_id,
                                 .is_player = true,
-                                .hit_dir = safe_normalize_2d({dx, dy})});
+                                .hit_dir = wope::normalized_or({dx, dy}, wope::Vec2{0.0F, 1.0F})});
             destroy_player_tank(registry, *state, pt.entity, tank, pt.center, sim_events_);
             if (dead_count < kMaxPlayers) {
                 dead_players[dead_count++] = pt.entity;
@@ -1917,7 +1769,7 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
 BulletSystem::BulletSystem(std::vector<SimEvent>& sim_events) : sim_events_(sim_events) {}
 
 void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_state(registry);
+    auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
@@ -1927,28 +1779,18 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
             ? registry.try_get<wope::components::TilemapComponent>(state->tilemap_entity)
             : nullptr;
 
-    std::vector<SortedEntity> bullet_items{};
-    auto bullet_view = registry.view<BulletComponent, wope::components::TransformComponent>();
-    for (auto entity : bullet_view) {
-        bullet_items.push_back(SortedEntity{
-            .key = bullet_view.get<BulletComponent>(entity).sim_id,
-            .entity = entity,
-        });
-    }
-    sort_by_key(bullet_items);
+    wope::ecs::collect_sorted_entities<BulletComponent, wope::components::TransformComponent>(
+        registry, bullet_scratch_,
+        [](entt::entity, const BulletComponent& b,
+           const wope::components::TransformComponent&) noexcept { return b.sim_id; });
 
-    std::vector<SortedEntity> tank_items{};
-    auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
-    for (auto entity : tank_view) {
-        tank_items.push_back(SortedEntity{
-            .key = tank_view.get<TankComponent>(entity).sim_id,
-            .entity = entity,
-        });
-    }
-    sort_by_key(tank_items);
+    wope::ecs::collect_sorted_entities<TankComponent, wope::components::TransformComponent>(
+        registry, tank_scratch_,
+        [](entt::entity, const TankComponent& tc,
+           const wope::components::TransformComponent&) noexcept { return tc.sim_id; });
 
     // 1. Move bullets and resolve bounds / tilemap / Eagle collisions.
-    for (const auto& item : bullet_items) {
+    for (const auto& item : bullet_scratch_) {
         const auto entity = item.entity;
         auto& b = registry.get<BulletComponent>(entity);
         if (!b.alive) {
@@ -2109,22 +1951,22 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // 2. Bullet vs. opposing bullet cancellation.
-    for (wope::usize i = 0U; i < bullet_items.size(); ++i) {
-        auto& bi = registry.get<BulletComponent>(bullet_items[i].entity);
+    for (wope::usize i = 0U; i < bullet_scratch_.size(); ++i) {
+        auto& bi = registry.get<BulletComponent>(bullet_scratch_[i].entity);
         if (!bi.alive) {
             continue;
         }
         const auto& tfi =
-            registry.get<wope::components::TransformComponent>(bullet_items[i].entity);
+            registry.get<wope::components::TransformComponent>(bullet_scratch_[i].entity);
         const wope::RectF ri{tfi.position.x, tfi.position.y, 4.0F, 4.0F};
 
-        for (wope::usize j = i + 1U; j < bullet_items.size(); ++j) {
-            auto& bj = registry.get<BulletComponent>(bullet_items[j].entity);
+        for (wope::usize j = i + 1U; j < bullet_scratch_.size(); ++j) {
+            auto& bj = registry.get<BulletComponent>(bullet_scratch_[j].entity);
             if (!bj.alive || bi.from_player == bj.from_player) {
                 continue;
             }
             const auto& tfj =
-                registry.get<wope::components::TransformComponent>(bullet_items[j].entity);
+                registry.get<wope::components::TransformComponent>(bullet_scratch_[j].entity);
             const wope::RectF rj{tfj.position.x, tfj.position.y, 4.0F, 4.0F};
             if (wope::components::rects_overlap(ri, rj)) {
                 bi.alive = false;
@@ -2144,7 +1986,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
             state->giant.radius * 2.0F,
             state->giant.radius * 2.0F,
         };
-        for (const auto& bitem : bullet_items) {
+        for (const auto& bitem : bullet_scratch_) {
             if (!state->giant.alive || state->giant.dying) {
                 break;
             }
@@ -2166,7 +2008,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // 3. Bullet vs. opposing tank hits.
-    for (const auto& bitem : bullet_items) {
+    for (const auto& bitem : bullet_scratch_) {
         auto& b = registry.get<BulletComponent>(bitem.entity);
         if (!b.alive) {
             continue;
@@ -2174,7 +2016,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
         const auto& btf = registry.get<wope::components::TransformComponent>(bitem.entity);
         const wope::RectF brect{btf.position.x, btf.position.y, 4.0F, 4.0F};
 
-        for (const auto& titem : tank_items) {
+        for (const auto& titem : tank_scratch_) {
             if (!registry.valid(titem.entity) || !registry.all_of<TankComponent>(titem.entity)) {
                 continue;
             }
@@ -2244,7 +2086,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // 4. Destroy dead bullets and tanks after iteration completes.
-    for (const auto& bitem : bullet_items) {
+    for (const auto& bitem : bullet_scratch_) {
         if (!registry.valid(bitem.entity)) {
             continue;
         }
@@ -2267,7 +2109,7 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
         registry.destroy(bitem.entity);
     }
 
-    for (const auto& titem : tank_items) {
+    for (const auto& titem : tank_scratch_) {
         if (!registry.valid(titem.entity) || !registry.all_of<TankComponent>(titem.entity)) {
             continue;
         }
@@ -2289,34 +2131,24 @@ void BulletSystem::update(entt::registry& registry, wope::f32 dt) {
 PowerUpSystem::PowerUpSystem(std::vector<SimEvent>& sim_events) : sim_events_(sim_events) {}
 
 void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_state(registry);
+    auto* state = wope::ecs::find_singleton<TankU3DStateComponent>(registry);
     if (state == nullptr || state->phase != GamePhase::Playing) {
         return;
     }
 
-    std::vector<SortedEntity> pu_items{};
-    auto pu_view = registry.view<PowerUpComponent, wope::components::TransformComponent>();
-    for (auto entity : pu_view) {
-        pu_items.push_back(SortedEntity{
-            .key = pu_view.get<PowerUpComponent>(entity).sim_id,
-            .entity = entity,
-        });
-    }
-    sort_by_key(pu_items);
+    wope::ecs::collect_sorted_entities<PowerUpComponent, wope::components::TransformComponent>(
+        registry, pu_scratch_,
+        [](entt::entity, const PowerUpComponent& pu,
+           const wope::components::TransformComponent&) noexcept { return pu.sim_id; });
 
-    std::vector<SortedEntity> player_items{};
-    auto player_view = registry.view<PlayerTankComponent, TankComponent,
-                                     wope::components::TransformComponent>();
-    for (auto pe : player_view) {
-        player_items.push_back(SortedEntity{
-            .key = player_view.get<PlayerTankComponent>(pe).player_index,
-            .entity = pe,
-        });
-    }
-    sort_by_key(player_items);
+    wope::ecs::collect_sorted_entities<PlayerTankComponent, TankComponent,
+                                       wope::components::TransformComponent>(
+        registry, player_scratch_,
+        [](entt::entity, const PlayerTankComponent& pt, const TankComponent&,
+           const wope::components::TransformComponent&) noexcept { return pt.player_index; });
 
-    std::vector<entt::entity> to_destroy{};
-    for (const auto& item : pu_items) {
+    destroy_scratch_.clear();
+    for (const auto& item : pu_scratch_) {
         const auto entity = item.entity;
         auto& pu = registry.get<PowerUpComponent>(entity);
         const auto& ptf = registry.get<wope::components::TransformComponent>(entity);
@@ -2324,14 +2156,14 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
         pu.lifetime -= dt;
         pu.blink_timer += dt;
         if (pu.lifetime <= 0.0F) {
-            to_destroy.push_back(entity);
+            destroy_scratch_.push_back(entity);
             continue;
         }
 
         entt::entity picker = entt::null;
         wope::Vec3 picker_pos{};
         const wope::RectF pu_rect{ptf.position.x, ptf.position.y, 16.0F, 16.0F};
-        for (const auto& pitem : player_items) {
+        for (const auto& pitem : player_scratch_) {
             const auto& player_tf =
                 registry.get<wope::components::TransformComponent>(pitem.entity);
             const wope::RectF pl_rect{player_tf.position.x, player_tf.position.y, 16.0F, 16.0F};
@@ -2349,7 +2181,7 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
             registry.get<PlayerTankComponent>(picker).player_index % kMaxPlayers;
         state->score += 500U;
         state->player_scores[p_idx] += 500U;
-        to_destroy.push_back(entity);
+        destroy_scratch_.push_back(entity);
 
         emit_event(*state, sim_events_,
                    SimEvent{
@@ -2393,20 +2225,18 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
                 state->freeze_timer = 8.0F;
                 break;
             case PowerUpKind::Grenade: {
-                std::vector<SortedEntity> enemies{};
-                auto eview = registry.view<EnemyTankComponent, TankComponent,
-                                           wope::components::TransformComponent>();
-                for (auto ee : eview) {
-                    if (eview.get<TankComponent>(ee).alive) {
-                        enemies.push_back(SortedEntity{
-                            .key = eview.get<TankComponent>(ee).sim_id,
-                            .entity = ee,
-                        });
-                    }
-                }
-                sort_by_key(enemies);
-                for (const auto& eitem : enemies) {
+                wope::ecs::collect_sorted_entities<EnemyTankComponent, TankComponent,
+                                                   wope::components::TransformComponent>(
+                    registry, enemy_scratch_,
+                    [](entt::entity, const EnemyTankComponent&, const TankComponent& tank,
+                       const wope::components::TransformComponent&) noexcept {
+                        return tank.sim_id;
+                    });
+                for (const auto& eitem : enemy_scratch_) {
                     const auto ee = eitem.entity;
+                    if (!registry.get<TankComponent>(ee).alive) {
+                        continue;
+                    }
                     const auto& etf = registry.get<wope::components::TransformComponent>(ee);
                     const auto& enemy = registry.get<EnemyTankComponent>(ee);
                     state->score += enemy.points;
@@ -2439,7 +2269,7 @@ void PowerUpSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     }
 
-    for (auto entity : to_destroy) {
+    for (auto entity : destroy_scratch_) {
         if (registry.valid(entity)) {
             registry.destroy(entity);
         }

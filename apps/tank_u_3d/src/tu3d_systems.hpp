@@ -8,6 +8,7 @@
 #include "tu3d_components.hpp"
 #include "tu3d_types.hpp"
 #include "wope/ecs/collision_events.hpp"
+#include "wope/ecs/registry_utils.hpp"
 #include "wope/ecs/system.hpp"
 #include "wope/platform/input_frame.hpp"
 
@@ -51,6 +52,8 @@ public:
 private:
     const std::vector<TankKind>& wave_queue_;
     std::vector<SimEvent>& sim_events_;
+    std::vector<wope::ecs::SortedEntity<wope::u32>> sorted_scratch_{};
+    std::vector<entt::entity> destroy_scratch_{};
 };
 
 class PlayerTankSystem final : public wope::ecs::ISystem {
@@ -63,6 +66,9 @@ public:
 private:
     std::vector<SimEvent>& sim_events_;
     std::span<const wope::PlayerInputFrame> inputs_{};
+    std::vector<wope::ecs::SortedEntity<wope::u32>> enemy_scratch_{};
+    std::vector<wope::ecs::SortedEntity<wope::u32>> player_scratch_{};
+    std::vector<wope::Vec3> sorted_enemies_scratch_{};
 };
 
 class EnemyTankAISystem final : public wope::ecs::ISystem {
@@ -79,11 +85,16 @@ private:
     entt::registry& registry_;
     wope::EventBus& events_;
     std::vector<SimEvent>& sim_events_;
+    std::vector<wope::ecs::SortedEntity<wope::u32>> enemy_scratch_{};
 };
 
 class TankBlockingSystem final : public wope::ecs::ISystem {
 public:
     void update(entt::registry& registry, wope::f32 dt) override;
+
+private:
+    std::vector<wope::ecs::SortedEntity<wope::u32>> tank_scratch_{};
+    std::vector<wope::RectF> box_scratch_{};
 };
 
 class GiantEnemySystem final : public wope::ecs::ISystem {
@@ -102,6 +113,8 @@ public:
 
 private:
     std::vector<SimEvent>& sim_events_;
+    std::vector<wope::ecs::SortedEntity<wope::u32>> bullet_scratch_{};
+    std::vector<wope::ecs::SortedEntity<wope::u32>> tank_scratch_{};
 };
 
 class PowerUpSystem final : public wope::ecs::ISystem {
@@ -111,6 +124,10 @@ public:
 
 private:
     std::vector<SimEvent>& sim_events_;
+    std::vector<wope::ecs::SortedEntity<wope::u32>> pu_scratch_{};
+    std::vector<wope::ecs::SortedEntity<wope::u32>> player_scratch_{};
+    std::vector<wope::ecs::SortedEntity<wope::u32>> enemy_scratch_{};
+    std::vector<entt::entity> destroy_scratch_{};
 };
 
 }  // namespace tank_u_3d

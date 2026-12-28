@@ -93,8 +93,6 @@ struct Assets3D {
     wope::Mesh3D spawn_star{};
     wope::Mesh3D shield_dome{};
     wope::Mesh3D player_gem{};
-    wope::Mesh3D explosion_core{};
-    wope::Mesh3D explosion_outer{};
     wope::Mesh3D powerup_pedestal{};
     std::array<wope::Mesh3D, static_cast<wope::usize>(PowerUpKind::Count)> powerup_icons{};
 

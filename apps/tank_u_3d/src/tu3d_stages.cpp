@@ -293,97 +293,109 @@ StageTheme3D stage_theme(wope::u32 stage_index) noexcept {
     if (idx == 1U) {
         // Stage 2: River Crossing — crisp daylight valley & sunlit slate.
         return StageTheme3D{
-            .sky_top = {26U, 42U, 66U, 255U},
-            .sky_bottom = {58U, 82U, 108U, 255U},
+            .atmosphere =
+                wope::Atmosphere3D{
+                    .sky_top = {26U, 42U, 66U, 255U},
+                    .sky_bottom = {58U, 82U, 108U, 255U},
+                    .light =
+                        wope::DirectionalLight3D{
+                            .direction = {-0.38F, 0.86F, 0.34F},
+                            .sun_color = {255U, 252U, 238U, 255U},
+                            .sky_ambient = {144U, 174U, 206U, 255U},
+                            .ground_ambient = {62U, 72U, 80U, 255U},
+                            .ambient_strength = 0.46F,
+                            .diffuse_strength = 0.72F,
+                            .fog_color = {46U, 66U, 92U, 255U},
+                            .fog_start = 46.0F,
+                            .fog_end = 94.0F,
+                            .enable_fog = true,
+                        },
+                },
             .ground_tint = {196U, 206U, 212U, 255U},
             .border_tint = {138U, 156U, 168U, 255U},
             .brick_tint = {255U, 246U, 236U, 255U},
             .steel_tint = {236U, 248U, 255U, 255U},
-            .light =
-                wope::DirectionalLight3D{
-                    .direction = {-0.38F, 0.86F, 0.34F},
-                    .sun_color = {255U, 252U, 238U, 255U},
-                    .sky_ambient = {144U, 174U, 206U, 255U},
-                    .ground_ambient = {62U, 72U, 80U, 255U},
-                    .ambient_strength = 0.46F,
-                    .diffuse_strength = 0.72F,
-                    .fog_color = {46U, 66U, 92U, 255U},
-                    .fog_start = 46.0F,
-                    .fog_end = 94.0F,
-                    .enable_fog = true,
-                },
         };
     }
     if (idx == 2U) {
         // Stage 3: Iron Fortress — dramatic twilight bastion with steel-blue rim light.
         return StageTheme3D{
-            .sky_top = {14U, 18U, 30U, 255U},
-            .sky_bottom = {36U, 42U, 62U, 255U},
+            .atmosphere =
+                wope::Atmosphere3D{
+                    .sky_top = {14U, 18U, 30U, 255U},
+                    .sky_bottom = {36U, 42U, 62U, 255U},
+                    .light =
+                        wope::DirectionalLight3D{
+                            .direction = {0.42F, 0.80F, 0.42F},
+                            .sun_color = {238U, 240U, 255U, 255U},
+                            .sky_ambient = {118U, 138U, 184U, 255U},
+                            .ground_ambient = {54U, 52U, 68U, 255U},
+                            .ambient_strength = 0.48F,
+                            .diffuse_strength = 0.72F,
+                            .fog_color = {26U, 32U, 48U, 255U},
+                            .fog_start = 44.0F,
+                            .fog_end = 92.0F,
+                            .enable_fog = true,
+                        },
+                },
             .ground_tint = {166U, 176U, 198U, 255U},
             .border_tint = {120U, 132U, 158U, 255U},
             .brick_tint = {244U, 224U, 216U, 255U},
             .steel_tint = {228U, 240U, 255U, 255U},
-            .light =
-                wope::DirectionalLight3D{
-                    .direction = {0.42F, 0.80F, 0.42F},
-                    .sun_color = {238U, 240U, 255U, 255U},
-                    .sky_ambient = {118U, 138U, 184U, 255U},
-                    .ground_ambient = {54U, 52U, 68U, 255U},
-                    .ambient_strength = 0.48F,
-                    .diffuse_strength = 0.72F,
-                    .fog_color = {26U, 32U, 48U, 255U},
-                    .fog_start = 44.0F,
-                    .fog_end = 92.0F,
-                    .enable_fog = true,
-                },
         };
     }
     if (idx == 3U) {
         // Stage 4: Colossus Pursuit — stormy industrial crimson-twilight siege yard.
         return StageTheme3D{
-            .sky_top = {18U, 12U, 24U, 255U},
-            .sky_bottom = {58U, 30U, 38U, 255U},
+            .atmosphere =
+                wope::Atmosphere3D{
+                    .sky_top = {18U, 12U, 24U, 255U},
+                    .sky_bottom = {58U, 30U, 38U, 255U},
+                    .light =
+                        wope::DirectionalLight3D{
+                            .direction = {-0.46F, 0.74F, 0.48F},
+                            .sun_color = {255U, 210U, 178U, 255U},
+                            .sky_ambient = {114U, 118U, 164U, 255U},
+                            .ground_ambient = {78U, 44U, 48U, 255U},
+                            .ambient_strength = 0.44F,
+                            .diffuse_strength = 0.78F,
+                            .fog_color = {42U, 24U, 34U, 255U},
+                            .fog_start = 42.0F,
+                            .fog_end = 88.0F,
+                            .enable_fog = true,
+                        },
+                },
             .ground_tint = {172U, 162U, 170U, 255U},
             .border_tint = {132U, 114U, 124U, 255U},
             .brick_tint = {246U, 214U, 198U, 255U},
             .steel_tint = {216U, 224U, 242U, 255U},
-            .light =
-                wope::DirectionalLight3D{
-                    .direction = {-0.46F, 0.74F, 0.48F},
-                    .sun_color = {255U, 210U, 178U, 255U},
-                    .sky_ambient = {114U, 118U, 164U, 255U},
-                    .ground_ambient = {78U, 44U, 48U, 255U},
-                    .ambient_strength = 0.44F,
-                    .diffuse_strength = 0.78F,
-                    .fog_color = {42U, 24U, 34U, 255U},
-                    .fog_start = 42.0F,
-                    .fog_end = 88.0F,
-                    .enable_fog = true,
-                },
         };
     }
 
     // Stage 1: Classic Arena — warm golden-hour military courtyard.
     return StageTheme3D{
-        .sky_top = {22U, 24U, 34U, 255U},
-        .sky_bottom = {52U, 48U, 58U, 255U},
+        .atmosphere =
+            wope::Atmosphere3D{
+                .sky_top = {22U, 24U, 34U, 255U},
+                .sky_bottom = {52U, 48U, 58U, 255U},
+                .light =
+                    wope::DirectionalLight3D{
+                        .direction = {0.36F, 0.84F, 0.40F},
+                        .sun_color = {255U, 244U, 220U, 255U},
+                        .sky_ambient = {142U, 152U, 176U, 255U},
+                        .ground_ambient = {68U, 58U, 54U, 255U},
+                        .ambient_strength = 0.46F,
+                        .diffuse_strength = 0.74F,
+                        .fog_color = {38U, 38U, 48U, 255U},
+                        .fog_start = 46.0F,
+                        .fog_end = 96.0F,
+                        .enable_fog = true,
+                    },
+            },
         .ground_tint = {188U, 184U, 176U, 255U},
         .border_tint = {146U, 142U, 138U, 255U},
         .brick_tint = {255U, 248U, 240U, 255U},
         .steel_tint = {244U, 246U, 252U, 255U},
-        .light =
-            wope::DirectionalLight3D{
-                .direction = {0.36F, 0.84F, 0.40F},
-                .sun_color = {255U, 244U, 220U, 255U},
-                .sky_ambient = {142U, 152U, 176U, 255U},
-                .ground_ambient = {68U, 58U, 54U, 255U},
-                .ambient_strength = 0.46F,
-                .diffuse_strength = 0.74F,
-                .fog_color = {38U, 38U, 48U, 255U},
-                .fog_start = 46.0F,
-                .fog_end = 96.0F,
-                .enable_fog = true,
-            },
     };
 }
 

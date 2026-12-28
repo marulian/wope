@@ -296,16 +296,15 @@ constexpr wope::Color kTransparent{0U, 0U, 0U, 0U};
     // Gun mantlet collar.
     parts.barrel.append_box({0.0F, barrel_y, start_z}, {0.18F, 0.12F, 0.12F}, c_dark,
                             wope::box_face::kTopAndSides);
-    // Main barrel shaft.
-    parts.barrel.append_box({0.0F, barrel_y, start_z - barrel_len * 0.5F},
-                            {barrel_r, barrel_r, barrel_len * 0.5F}, c_bright,
-                            wope::box_face::kTopAndSides);
+    // Main cylindrical barrel shaft along -Z.
+    parts.barrel.append_cylinder_axis({0.0F, barrel_y, start_z - barrel_len * 0.5F}, barrel_r,
+                                      barrel_len, 6U, wope::Axis3D::Z, c_bright, false, true);
     // Muzzle brake tip.
     const wope::Color tip_col =
         (is_player && player_tier >= 3U) ? c_lamp : (is_power ? c_lamp : c_dark);
-    parts.barrel.append_box({0.0F, barrel_y, start_z - barrel_len - 0.05F},
-                            {barrel_r * 1.45F, barrel_r * 1.35F, 0.08F}, tip_col,
-                            wope::box_face::kTopAndSides);
+    parts.barrel.append_cylinder_axis({0.0F, barrel_y, start_z - barrel_len - 0.05F},
+                                      barrel_r * 1.42F, 0.16F, 6U, wope::Axis3D::Z, tip_col, true,
+                                      true);
 
     return parts;
 }
@@ -478,7 +477,8 @@ constexpr wope::Color kTransparent{0U, 0U, 0U, 0U};
             m.append_box({0.30F, -0.16F, 0.0F}, {0.10F, 0.12F, 0.36F}, kColGreenDark);
             m.append_box({0.0F, -0.06F, 0.0F}, {0.26F, 0.14F, 0.32F}, kColGreen);
             m.append_box({0.0F, 0.14F, 0.02F}, {0.18F, 0.12F, 0.18F}, kColWhite);
-            m.append_box({0.0F, 0.16F, -0.28F}, {0.05F, 0.05F, 0.24F}, kColGreen);
+            m.append_cylinder_axis({0.0F, 0.16F, -0.28F}, 0.05F, 0.48F, 6U, wope::Axis3D::Z,
+                                   kColGreen, false, true);
             break;
         default:
             break;
@@ -809,30 +809,6 @@ void Assets3D::build() {
     player_gem.clear();
     player_gem.append_octahedron({0.0F, 0.0F, 0.0F}, {0.55F, 0.72F, 0.55F},
                                  wope::Color{255U, 255U, 255U, 255U});
-
-    explosion_core.clear();
-    // Bright incandescent central burst + diagonal flame spikes protruding outward.
-    explosion_core.append_octahedron({0.0F, 0.08F, 0.0F}, {0.58F, 0.62F, 0.58F},
-                                     wope::Color{255U, 252U, 224U, 255U});
-    explosion_core.append_octahedron({0.34F, 0.22F, 0.20F}, {0.34F, 0.34F, 0.34F},
-                                     wope::Color{255U, 224U, 102U, 255U});
-    explosion_core.append_octahedron({-0.30F, 0.26F, -0.22F}, {0.32F, 0.32F, 0.32F},
-                                     wope::Color{255U, 224U, 102U, 255U});
-
-    explosion_outer.clear();
-    // Multi-lobe turbulent 3D fireball (orange/crimson lobes + dark smoke plume puffs) so explosions have rich 3D depth.
-    explosion_outer.append_octahedron({0.0F, 0.0F, 0.0F}, {0.72F, 0.58F, 0.72F},
-                                      wope::Color{252U, 134U, 36U, 255U});
-    explosion_outer.append_octahedron({0.46F, -0.06F, 0.32F}, {0.46F, 0.40F, 0.46F},
-                                      wope::Color{232U, 68U, 24U, 255U});
-    explosion_outer.append_octahedron({-0.44F, 0.02F, 0.34F}, {0.44F, 0.38F, 0.44F},
-                                      wope::Color{248U, 114U, 32U, 255U});
-    explosion_outer.append_octahedron({0.38F, 0.14F, -0.42F}, {0.42F, 0.42F, 0.42F},
-                                      wope::Color{216U, 52U, 22U, 255U});
-    explosion_outer.append_octahedron({-0.40F, 0.18F, -0.36F}, {0.44F, 0.44F, 0.44F},
-                                      wope::Color{252U, 166U, 52U, 255U});
-    explosion_outer.append_octahedron({0.0F, 0.52F, 0.0F}, {0.42F, 0.36F, 0.42F},
-                                      wope::Color{255U, 204U, 72U, 255U});
 
     powerup_pedestal.clear();
     powerup_pedestal.append_cylinder({0.0F, 0.06F, 0.0F}, 0.66F, 0.12F, 8U,

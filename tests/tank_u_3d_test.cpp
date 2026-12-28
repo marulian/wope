@@ -1275,9 +1275,9 @@ int test_giant_steel_corner_navigation() {
     p1_tank.shield_timer = 0.0F;
 
     st.giant.sim_pos = {48.0F, 24.0F};  // directly north of NW Steel pillar
-    st.giant.last_progress_pos = st.giant.sim_pos;
-    st.giant.stuck_timer = 0.0F;
-    st.giant.steer_commit_timer = 0.0F;
+    st.giant.steer.last_progress_pos = st.giant.sim_pos;
+    st.giant.steer.stuck_timer = 0.0F;
+    st.giant.steer.commit_timer = 0.0F;
     st.giant.stagger_timer = 0.0F;
     st.giant.stomp_cooldown = 0.0F;
 
@@ -1286,7 +1286,7 @@ int test_giant_steel_corner_navigation() {
     bool stomped_player = false;
     for (wope::u32 t = 45U; t < 285U; ++t) {
         sim.advance_tick(t, idle);
-        if (st.giant.steer_commit_timer > 0.0F) {
+        if (st.giant.steer.commit_timer > 0.0F) {
             saw_commit_timer = true;
         }
         if (st.giant.sim_pos.y > 56.0F) {

@@ -6,6 +6,7 @@
 #include <entt/entity/entity.hpp>
 
 #include "tu3d_types.hpp"
+#include "wope/ecs/steering2d.hpp"
 #include "wope/renderer/render_types.hpp"
 #include "wope/renderer/ui.hpp"
 
@@ -46,10 +47,12 @@ struct GiantEnemyState {
     wope::f32 stagger_timer{0.0F};
     wope::f32 stomp_anim_timer{0.0F};
     wope::f32 stomp_cooldown{0.0F};
-    wope::f32 stuck_timer{0.0F};
-    wope::i32 steer_bias{1};
-    wope::f32 steer_commit_timer{0.0F};
-    wope::Vec2 last_progress_pos{104.0F, 34.0F};
+    wope::ai::ObstacleSteerState steer{
+        .stuck_timer = 0.0F,
+        .commit_timer = 0.0F,
+        .bias = 1,
+        .last_progress_pos = {104.0F, 34.0F},
+    };
     wope::f32 death_timer{0.0F};
 };
 
