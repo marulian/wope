@@ -1,0 +1,621 @@
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <entt/entity/registry.hpp>
+#include <memory>
+
+#include "f1_3d_assets.hpp"
+#include "f1_3d_renderer.hpp"
+#include "f1_3d_types.hpp"
+#include "f1_components.hpp"
+#include "f1_simulation.hpp"
+#include "f1_tracks.hpp"
+#include "f1_types.hpp"
+#include "wope/core/events.hpp"
+#include "wope/ecs/components/transform.hpp"
+#include "wope/net/loopback_transport.hpp"
+#include "wope/net/rollback_session.hpp"
+#include "wope/net/session_manager.hpp"
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, const char* file, int line) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL [%s:%d]: %s\n", file, line, expr);
+        ++g_failures;
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __FILE__, __LINE__)
+
+struct HeadlessRaceFixture {
+    entt::registry reg{};
+    wope::EventBus events{};
+    f1_racer::TrackData track{};
+    entt::entity state_e{entt::null};
+    std::array<entt::entity, f1_racer::kCarCount> cars{};
+    f1_racer::F1Simulation sim{reg, events};
+
+    void setup(f1_racer::CircuitId cid, f1_racer::WeatherType weather,
+               f1_racer::RacePhase phase = f1_racer::RacePhase::Racing, bool is_mp = false,
+               wope::u32 human_count = 1U, wope::u32 local_slot = 0U,
+               wope::u64 seed = 0x12345678ULL) {
+        reg.clear();
+        track = f1_racer::build_track(cid);
+        state_e = reg.create();
+        auto& st = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+        st.circuit_id = cid;
+        st.weather = weather;
+        st.phase = phase;
+        st.is_multiplayer = is_mp;
+        st.human_count = human_count;
+        st.local_car_index = local_slot;
+        st.destructibles_broken.assign(track.destructibles.size(), 0U);
+        st.rng = wope::DeterministicRng{seed ^ 0xA5A55A5AF1C4ULL};
+
+        const auto& roster = f1_racer::get_driver_roster();
+        for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
+            const auto& slot = track.grid_slots[i];
+            const auto& prof = roster[i];
+            const auto e = reg.create();
+            cars[i] = e;
+            reg.emplace<wope::components::TransformComponent>(
+                e,
+                wope::components::TransformComponent{.position = {slot.pos.x, slot.pos.y, 0.0F}});
+            reg.emplace<f1_racer::CarIdentityComponent>(
+                e, f1_racer::CarIdentityComponent{
+                       .car_index = i,
+                       .livery_index = prof.livery_index,
+                       .is_player = (i == local_slot),
+                       .is_human = is_mp ? (i < human_count) : (i == local_slot),
+                   });
+            reg.emplace<f1_racer::CarInputComponent>(e);
+            reg.emplace<f1_racer::CarPhysicsComponent>(
+                e, f1_racer::CarPhysicsComponent{.heading = slot.heading});
+            reg.emplace<f1_racer::AIControllerComponent>(
+                e, f1_racer::AIControllerComponent{
+                       .pace = prof.ai_pace,
+                       .aggression = prof.ai_aggression,
+                       .preferred_lane = prof.preferred_lane,
+                       .lap_pace_variance = 0.985F + st.rng.next_unit_f32() * 0.03F,
+                   });
+            reg.emplace<f1_racer::RacerTimingComponent>(
+                e, f1_racer::RacerTimingComponent{
+                       .prev_spline_s = slot.spline_s,
+                       .curr_spline_s = slot.spline_s,
+                       .position = i + 1U,
+                   });
+            st.standings[i] = i;
+        }
+
+        sim.reset(
+            f1_racer::F1SimConfig{
+                .circuit_id = cid,
+                .match_seed = seed,
+                .is_multiplayer = is_mp,
+                .human_count = human_count,
+                .local_player_slot = local_slot,
+                .total_laps = f1_racer::kTotalLaps,
+            },
+            &track, state_e, cars);
+    }
+};
+
+void test_asset_library_and_all_12_circuits() {
+    const auto lib = f1_racer_3d::build_f1_asset_library_3d();
+    CHECK(lib.textures.skyscraper.valid());
+    CHECK(lib.textures.grandstand.valid());
+    CHECK(lib.textures.pit_garage.valid());
+    CHECK(lib.textures.barrier.valid());
+    CHECK(lib.textures.bridge_rail.valid());
+
+    for (wope::usize i = 0U; i < f1_racer::kCarCount; ++i) {
+        CHECK(!lib.cars[i].chassis.empty());
+        CHECK(!lib.cars[i].wheel_front.empty());
+        CHECK(!lib.cars[i].wheel_rear.empty());
+        CHECK(!lib.cars[i].ers_flame.empty());
+        CHECK(!lib.cars[i].wreck.empty());
+    }
+
+    CHECK(!lib.grandstand_structure.empty());
+    CHECK(!lib.grandstand_tiers.empty());
+    CHECK(!lib.pit_garage_walls.empty());
+    CHECK(!lib.pit_garage_roof.empty());
+    CHECK(!lib.bridge_pylon.empty());
+    CHECK(!lib.tree_oak.empty());
+    CHECK(!lib.tree_pine.empty());
+    CHECK(!lib.tree_snow_pine.empty());
+    CHECK(!lib.tree_palm.empty());
+    CHECK(!lib.tree_cactus.empty());
+    CHECK(!lib.city_tower_shaft.empty());
+    CHECK(!lib.city_tower_roof_helipad.empty());
+    CHECK(!lib.city_tower_roof_penthouse.empty());
+    CHECK(!lib.village_cottage.empty());
+    CHECK(!lib.beach_hut.empty());
+    CHECK(!lib.desert_mesa.empty());
+    CHECK(!lib.mountain_peak.empty());
+    CHECK(!lib.volcano_spire.empty());
+    CHECK(!lib.cloud_puff.empty());
+    CHECK(!lib.planet_body.empty());
+    CHECK(!lib.planet_ring.empty());
+    CHECK(!lib.windmill_tower.empty());
+    CHECK(!lib.windmill_sails.empty());
+    CHECK(!lib.lighthouse.empty());
+    CHECK(!lib.volcano_vent.empty());
+    CHECK(!lib.cloud_temple.empty());
+    CHECK(!lib.asteroid.empty());
+    CHECK(!lib.igloo.empty());
+    CHECK(!lib.alpine_chalet.empty());
+    CHECK(!lib.prop_cone.empty());
+    CHECK(!lib.prop_bollard.empty());
+    CHECK(!lib.prop_crate.empty());
+    CHECK(!lib.prop_cluster.empty());
+    CHECK(!lib.fireball_outer.empty());
+    CHECK(!lib.fireball_core.empty());
+
+    // Build all 12 3D circuits across all 3 Cups.
+    for (wope::u32 id = 0U; id < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++id) {
+        const auto cid = static_cast<f1_racer::CircuitId>(id);
+        const auto track = f1_racer::build_track(cid);
+        const auto weather = static_cast<f1_racer::WeatherType>(id % 3U);
+        const auto scene = f1_racer_3d::build_circuit_scene_3d(track, weather);
+        CHECK(scene.ground_texture.valid());
+        CHECK(scene.ground_texture.width() == f1_racer::kTrackWidth);
+        CHECK(scene.ground_texture.height() == f1_racer::kTrackHeight);
+        CHECK(!scene.ground_mesh.empty());
+        CHECK(!scene.barriers_mesh.empty());
+        CHECK(!scene.gantry_mesh.empty());
+        CHECK(!scene.props.empty());
+        if (cid == f1_racer::CircuitId::Islands) {
+            CHECK(!scene.bridges_mesh.empty());
+        }
+    }
+}
+
+void test_3d_rendering_perspective_and_cameras() {
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+
+    const std::array<f1_racer::CircuitId, 5> sample_circuits = {
+        f1_racer::CircuitId::Monza,   f1_racer::CircuitId::Monaco,
+        f1_racer::CircuitId::Islands, f1_racer::CircuitId::Volcano,
+        f1_racer::CircuitId::Galaxy,
+    };
+
+    for (const auto cid : sample_circuits) {
+        HeadlessRaceFixture fix{};
+        fix.setup(cid, f1_racer::WeatherType::Sunshine, f1_racer::RacePhase::GridCountdown, false,
+                  1U, f1_racer::kPlayerStartSlot);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        st.lights_lit = 3U;
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, fix.cars[f1_racer::kPlayerStartSlot]);
+        ren.render(fix.reg, fix.track, st, fix.cars[f1_racer::kPlayerStartSlot]);
+
+        const auto& stats = ren.rasterizer().stats();
+        CHECK(stats.triangles_rasterized > 300U);
+        CHECK(stats.pixels_shaded > 40000U);
+
+        // Verify cutout-only invariant: every color buffer pixel is opaque (alpha == 255).
+        const auto& cbuf = ren.rasterizer().color_buffer();
+        const wope::u8* px = cbuf.data();
+        bool all_opaque = true;
+        for (wope::usize i = 3U; i < cbuf.bytes().size(); i += 4U) {
+            if (px[i] != 255U) {
+                all_opaque = false;
+                break;
+            }
+        }
+        CHECK(all_opaque);
+    }
+
+    // Verify true top-down perspective foreshortening: closer +Z edge spans more screen pixels than farther -Z edge.
+    const auto cam = ren.camera_rig().build_camera();
+    const wope::Vec3 focus = ren.camera_rig().current_focus();
+    wope::Vec2 far_l{};
+    wope::Vec2 far_r{};
+    wope::Vec2 near_l{};
+    wope::Vec2 near_r{};
+    CHECK(cam.project_to_screen(focus + wope::Vec3{-4.0F, 0.0F, -6.0F},
+                                f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight, far_l));
+    CHECK(cam.project_to_screen(focus + wope::Vec3{4.0F, 0.0F, -6.0F},
+                                f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight, far_r));
+    CHECK(cam.project_to_screen(focus + wope::Vec3{-4.0F, 0.0F, 6.0F},
+                                f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight, near_l));
+    CHECK(cam.project_to_screen(focus + wope::Vec3{4.0F, 0.0F, 6.0F},
+                                f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight, near_r));
+    CHECK((near_r.x - near_l.x) > (far_r.x - far_l.x) + 4.0F);
+
+    // Camera preset cycling & zoom clamping.
+    CHECK(ren.camera_preset() == f1_racer_3d::CameraViewPreset3D::BroadcastTilt);
+    ren.cycle_camera_preset();
+    CHECK(ren.camera_preset() == f1_racer_3d::CameraViewPreset3D::TacticalHigh);
+    ren.cycle_camera_preset();
+    CHECK(ren.camera_preset() == f1_racer_3d::CameraViewPreset3D::DynamicChase);
+    ren.cycle_camera_preset();
+    CHECK(ren.camera_preset() == f1_racer_3d::CameraViewPreset3D::BroadcastTilt);
+    ren.set_zoom(0.1F);
+    CHECK(ren.zoom() >= f1_racer::kMinCameraZoom);
+    ren.set_zoom(9.0F);
+    CHECK(ren.zoom() <= f1_racer::kMaxCameraZoom);
+}
+
+void test_3d_fx_and_rollback_determinism() {
+    // 1. Verify active race produces 3D particles on ERS + car explosion.
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Rain, f1_racer::RacePhase::Racing,
+              false, 1U, f1_racer::kPlayerStartSlot);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Rain, true);
+
+    wope::PlayerInputFrame gas{};
+    gas.buttons = f1_racer::kInputBtnGas | f1_racer::kInputBtnErs;
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    for (wope::u32 tick = 0U; tick < 90U; ++tick) {
+        fix.sim.advance_tick(tick, std::span<const wope::PlayerInputFrame>(&gas, 1U));
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, fix.cars[f1_racer::kPlayerStartSlot]);
+    }
+    CHECK(ren.active_particle_count() > 0U);
+
+    // Trigger car destruction & verify 3D fireball/debris burst renders cleanly.
+    auto& p_phys = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[f1_racer::kPlayerStartSlot]);
+    p_phys.destroyed = true;
+    p_phys.explosion_timer = f1_racer::kExplosionDuration * 0.9F;
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, fix.cars[f1_racer::kPlayerStartSlot]);
+    ren.render(fix.reg, fix.track, st, fix.cars[f1_racer::kPlayerStartSlot]);
+    CHECK(ren.active_particle_count() >= 15U);
+
+    // 2. Verify 2-peer GGPO rollback simulation stays bit-exact (zero desync) under latency/loss.
+    constexpr wope::u32 kPeerCount = 2U;
+    constexpr wope::u32 kTargetTicks = 240U;
+    const std::array<wope::net::PeerId, kPeerCount> peer_ids = {10U, 20U};
+    wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+        .base_latency_ms = 45U,
+        .jitter_ms = 12U,
+        .packet_loss_rate = 0.08F,
+        .rng_seed = 0xF13D5555ULL,
+    }};
+    const wope::net::SessionConfig sess_cfg{
+        .max_players = f1_racer::kCarCount,
+        .input_delay = 2U,
+        .max_rollback_frames = 12U,
+        .checksum_interval = 30U,
+        .heartbeat_interval_s = 0.5F,
+        .disconnect_timeout_s = 8.0F,
+    };
+
+    std::array<std::unique_ptr<wope::net::LoopbackTransport>, kPeerCount> transports{};
+    std::array<std::unique_ptr<wope::net::SessionManager>, kPeerCount> sessions{};
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        transports[p] = std::make_unique<wope::net::LoopbackTransport>(net, peer_ids[p]);
+        sessions[p] = std::make_unique<wope::net::SessionManager>(*transports[p], sess_cfg);
+    }
+
+    CHECK(sessions[0]->create_room("F13D"));
+    CHECK(sessions[1]->join_room(peer_ids[0], "F13D"));
+    for (wope::u32 step = 0U; step < 240U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->occupied_count() == kPeerCount &&
+            sessions[1]->state() == wope::net::SessionState::Lobby) {
+            break;
+        }
+    }
+    sessions[0]->set_lobby_stage(static_cast<wope::u32>(f1_racer::CircuitId::Monaco));
+    sessions[0]->set_local_ready(true);
+    sessions[1]->set_local_ready(true);
+    for (wope::u32 step = 0U; step < 240U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->all_ready()) {
+            break;
+        }
+    }
+    const wope::u64 seed =
+        f1_racer::encode_match_seed(f1_racer::CircuitId::Monaco, 0xCAFEBABE00ULL);
+    CHECK(sessions[0]->start_match(seed));
+    for (wope::u32 step = 0U; step < 240U; ++step) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->update(0.016F);
+        }
+        if (sessions[0]->state() == wope::net::SessionState::InGame &&
+            sessions[1]->state() == wope::net::SessionState::InGame) {
+            break;
+        }
+    }
+
+    std::array<std::unique_ptr<HeadlessRaceFixture>, kPeerCount> fixtures{};
+    std::array<std::unique_ptr<wope::net::RollbackSession>, kPeerCount> rbs{};
+    for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+        const auto rb_cfg = sessions[p]->build_rollback_config();
+        fixtures[p] = std::make_unique<HeadlessRaceFixture>();
+        fixtures[p]->setup(f1_racer::CircuitId::Monaco, f1_racer::WeatherType::Sunshine,
+                           f1_racer::RacePhase::Racing, true, rb_cfg.player_count,
+                           rb_cfg.local_player_index, seed);
+        rbs[p] = std::make_unique<wope::net::RollbackSession>(fixtures[p]->sim, *transports[p],
+                                                              rb_cfg);
+    }
+
+    for (wope::u32 iter = 0U; iter < 1500U; ++iter) {
+        net.advance_time_ms(16U);
+        bool all_done = true;
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            const wope::u32 cur = rbs[p]->stats().current_tick;
+            if (cur < kTargetTicks) {
+                all_done = false;
+                wope::PlayerInputFrame in{};
+                in.buttons = f1_racer::kInputBtnGas;
+                in.move_x = ((cur + p * 7U) % 40U < 12U) ? 80 : 0;
+                (void)rbs[p]->advance_frame(in);
+            } else {
+                rbs[p]->poll_network();
+            }
+        }
+        if (all_done) {
+            break;
+        }
+    }
+    for (wope::u32 flush = 0U; flush < 30U; ++flush) {
+        net.advance_time_ms(16U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            rbs[p]->poll_network();
+        }
+    }
+
+    CHECK(rbs[0]->stats().current_tick == kTargetTicks);
+    CHECK(rbs[1]->stats().current_tick == kTargetTicks);
+    CHECK(rbs[0]->stats().desync_count == 0U);
+    CHECK(rbs[1]->stats().desync_count == 0U);
+    CHECK(wope::net::compute_simulation_hash(fixtures[0]->sim) ==
+          wope::net::compute_simulation_hash(fixtures[1]->sim));
+}
+
+void test_pause_freeze_lightning_and_ai_takeover() {
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monaco, f1_racer::WeatherType::Rain, f1_racer::RacePhase::Racing,
+              true, 2U, 0U, 0x55667788ULL);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Rain, true);
+    ren.set_camera_preset(f1_racer_3d::CameraViewPreset3D::DynamicChase, true);
+    ren.set_zoom(f1_racer::kMinCameraZoom);
+
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, fix.cars[0]);
+    const wope::f32 clock_before_pause = ren.visual_clock();
+    CHECK(clock_before_pause > 0.0F);
+
+    // Pause freezes visual clock while still allowing safe 3D rendering with out-of-range lightning values.
+    st.phase = f1_racer::RacePhase::Paused;
+    ren.set_lightning_flash(5.0F);
+    ren.update(0.5F, fix.reg, fix.track, st, fix.cars[0]);
+    CHECK(std::abs(ren.visual_clock() - clock_before_pause) < 1.0e-6F);
+    ren.render(fix.reg, fix.track, st, fix.cars[0]);
+    CHECK(ren.rasterizer().stats().triangles_rasterized > 300U);
+
+    ren.set_lightning_flash(-2.0F);
+    ren.render(fix.reg, fix.track, st, fix.cars[0]);
+    const auto& cbuf = ren.rasterizer().color_buffer();
+    CHECK(cbuf.bytes()[3U] == 255U);
+
+    // Resume and simulate peer 1 disconnect -> AI autopilot takes over and drives forward cleanly.
+    st.phase = f1_racer::RacePhase::Racing;
+    const wope::Vec3 p1_start =
+        fix.reg.get<wope::components::TransformComponent>(fix.cars[1]).position;
+    std::array<wope::PlayerInputFrame, 2> frames{};
+    frames[0].buttons = f1_racer::kInputBtnGas;
+    frames[1].buttons = 0U;  // Disconnected peer sends empty input; AI autopilot drives it.
+    for (wope::u32 tick = 0U; tick < 90U; ++tick) {
+        wope::net::TickContext ctx{};
+        ctx.tick = tick;
+        ctx.disconnected_mask = (1U << 1U);
+        fix.sim.advance_tick_with_context(ctx, frames);
+    }
+    const wope::Vec3 p1_end =
+        fix.reg.get<wope::components::TransformComponent>(fix.cars[1]).position;
+    const wope::f32 moved_dist =
+        wope::distance(wope::Vec2{p1_start.x, p1_start.y}, wope::Vec2{p1_end.x, p1_end.y});
+    CHECK(moved_dist > 25.0F);
+}
+
+void test_3d_overpass_bridges_and_ramps() {
+    // Non-overpass, non-bridge circuit should have empty overpass meshes.
+    {
+        const auto monza = f1_racer::build_track(f1_racer::CircuitId::Monza);
+        CHECK(!monza.has_overpass);
+        const auto scene =
+            f1_racer_3d::build_circuit_scene_3d(monza, f1_racer::WeatherType::Sunshine);
+        CHECK(scene.bridge_deck_mesh.empty());
+        CHECK(scene.overpass_mesh.empty());
+        CHECK(scene.overpass_rails_mesh.empty());
+    }
+
+    // Verify Rain weather darkens elevated overpass deck asphalt compared to Sunshine.
+    {
+        const auto suzuka = f1_racer::build_track(f1_racer::CircuitId::Suzuka);
+        const auto sun_scene =
+            f1_racer_3d::build_circuit_scene_3d(suzuka, f1_racer::WeatherType::Sunshine);
+        const auto rain_scene =
+            f1_racer_3d::build_circuit_scene_3d(suzuka, f1_racer::WeatherType::Rain);
+        CHECK(!sun_scene.overpass_mesh.empty());
+        CHECK(sun_scene.overpass_mesh.vertices.size() == rain_scene.overpass_mesh.vertices.size());
+        wope::u64 sun_luma = 0ULL;
+        wope::u64 rain_luma = 0ULL;
+        for (wope::usize i = 0U; i < sun_scene.overpass_mesh.vertices.size(); ++i) {
+            const auto& vs = sun_scene.overpass_mesh.vertices[i];
+            const auto& vr = rain_scene.overpass_mesh.vertices[i];
+            if (vs.normal.y > 0.5F && vs.position.y >= f1_racer_3d::kOverpassDeckY - 0.05F) {
+                sun_luma += static_cast<wope::u64>(vs.color.r) + vs.color.g + vs.color.b;
+                rain_luma += static_cast<wope::u64>(vr.color.r) + vr.color.g + vr.color.b;
+            }
+        }
+        CHECK(sun_luma > 0ULL);
+        CHECK(rain_luma < sun_luma);
+    }
+
+    const std::array<f1_racer::CircuitId, 3> overpass_circuits = {
+        f1_racer::CircuitId::Suzuka,
+        f1_racer::CircuitId::Islands,
+        f1_racer::CircuitId::Clouds,
+    };
+
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+
+    for (const auto cid : overpass_circuits) {
+        HeadlessRaceFixture fix{};
+        fix.setup(cid, f1_racer::WeatherType::Sunshine, f1_racer::RacePhase::Racing, false, 1U,
+                  0U);
+        CHECK(fix.track.has_overpass);
+
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+        const auto& scene = ren.circuit_scene();
+        CHECK(!scene.overpass_mesh.empty());
+        CHECK(!scene.overpass_rails_mesh.empty());
+        if (cid == f1_racer::CircuitId::Islands) {
+            CHECK(!scene.bridge_deck_mesh.empty());
+            CHECK(!scene.bridges_mesh.empty());
+        } else {
+            CHECK(scene.bridge_deck_mesh.empty());
+        }
+
+        wope::f32 max_deck_y = 0.0F;
+        for (const auto& v : scene.overpass_mesh.vertices) {
+            max_deck_y = std::max(max_deck_y, v.position.y);
+        }
+        CHECK(max_deck_y >= f1_racer_3d::kOverpassDeckY - 0.001F);
+
+        // Locate crossing, uphill ramp, and downhill ramp samples.
+        const wope::usize n = fix.track.samples.size();
+        wope::usize best_ov = 0U;
+        wope::usize best_gr = 0U;
+        wope::f32 best_d2 = 1.0e30F;
+        wope::usize ramp_up = 0U;
+        wope::usize ramp_dn = 0U;
+        bool found_up = false;
+        bool found_dn = false;
+        for (wope::usize i = 0U; i < n; ++i) {
+            const auto& a = fix.track.samples[i];
+            const auto& nxt = fix.track.samples[(i + 1U) % n];
+            if (!found_up && a.elevation > 0.20F && a.elevation < 0.75F &&
+                nxt.elevation > a.elevation) {
+                ramp_up = i;
+                found_up = true;
+            }
+            if (!found_dn && a.elevation > 0.20F && a.elevation < 0.75F &&
+                nxt.elevation < a.elevation) {
+                ramp_dn = i;
+                found_dn = true;
+            }
+            if (a.layer != f1_racer::kTrackLayerOverpass || a.elevation < 0.95F) {
+                continue;
+            }
+            for (wope::usize j = 0U; j < n; ++j) {
+                const auto& b = fix.track.samples[j];
+                if (b.layer != f1_racer::kTrackLayerGround || b.elevation > 0.05F) {
+                    continue;
+                }
+                const wope::f32 d2 = wope::distance_sq(a.pos, b.pos);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_ov = i;
+                    best_gr = j;
+                }
+            }
+        }
+        CHECK(found_up);
+        CHECK(found_dn);
+
+        const auto& ov = fix.track.samples[best_ov];
+        const auto& gr = fix.track.samples[best_gr];
+        const auto& ru = fix.track.samples[ramp_up];
+        const auto& rd = fix.track.samples[ramp_dn];
+
+        // Layer 1 overpass sits cleanly above Layer 0 underpass at the crossing.
+        const wope::f32 y_over = f1_racer_3d::world_deck_y(
+            fix.track, ov.pos, f1_racer::kTrackLayerOverpass);
+        const wope::f32 y_under = f1_racer_3d::world_deck_y(
+            fix.track, gr.pos, f1_racer::kTrackLayerGround);
+        CHECK(y_over >= f1_racer_3d::kOverpassDeckY - 0.05F);
+        CHECK(y_under <= f1_racer_3d::kBridgeDeckY + 0.05F);
+        CHECK((y_over - y_under) >= 1.90F);
+
+        // Ramp pitch tilts nose UP when climbing and DOWN when descending.
+        wope::f32 pitch_up = 0.0F;
+        wope::f32 pitch_dn = 0.0F;
+        const wope::f32 h_up = std::atan2(ru.tangent.y, ru.tangent.x);
+        const wope::f32 h_dn = std::atan2(rd.tangent.y, rd.tangent.x);
+        const wope::f32 y_ru = f1_racer_3d::world_deck_y(
+            fix.track, ru.pos, f1_racer::kTrackLayerOverpass, &pitch_up, h_up);
+        const wope::f32 y_rd = f1_racer_3d::world_deck_y(
+            fix.track, rd.pos, f1_racer::kTrackLayerOverpass, &pitch_dn, h_dn);
+        CHECK(y_ru > 0.25F && y_ru < f1_racer_3d::kOverpassDeckY);
+        CHECK(y_rd > 0.25F && y_rd < f1_racer_3d::kOverpassDeckY);
+        CHECK(pitch_up > 0.15F);
+        CHECK(pitch_dn < -0.15F);
+
+        // Place cars on overpass, ramp, and underpass simultaneously and render cleanly.
+        auto& tf0 = fix.reg.get<wope::components::TransformComponent>(fix.cars[0]);
+        auto& ph0 = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[0]);
+        tf0.position = {ov.pos.x, ov.pos.y, 0.0F};
+        ph0.heading = std::atan2(ov.tangent.y, ov.tangent.x);
+        ph0.layer = f1_racer::kTrackLayerOverpass;
+
+        auto& tf1 = fix.reg.get<wope::components::TransformComponent>(fix.cars[1]);
+        auto& ph1 = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[1]);
+        tf1.position = {gr.pos.x, gr.pos.y, 0.0F};
+        ph1.heading = std::atan2(gr.tangent.y, gr.tangent.x);
+        ph1.layer = f1_racer::kTrackLayerGround;
+
+        auto& tf2 = fix.reg.get<wope::components::TransformComponent>(fix.cars[2]);
+        auto& ph2 = fix.reg.get<f1_racer::CarPhysicsComponent>(fix.cars[2]);
+        tf2.position = {ru.pos.x, ru.pos.y, 0.0F};
+        ph2.heading = h_up;
+        ph2.layer = f1_racer::kTrackLayerOverpass;
+
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        ren.set_camera_preset(f1_racer_3d::CameraViewPreset3D::DynamicChase, true);
+        ren.update(0.0F, fix.reg, fix.track, st, fix.cars[0]);
+        CHECK(ren.camera_rig().current_focus().y >= f1_racer_3d::kOverpassDeckY);
+
+        ren.render(fix.reg, fix.track, st, fix.cars[0]);
+        CHECK(ren.rasterizer().stats().triangles_rasterized > 500U);
+        const auto& cbuf = ren.rasterizer().color_buffer();
+        const wope::u8* px = cbuf.data();
+        bool all_opaque = true;
+        for (wope::usize p = 3U; p < cbuf.bytes().size(); p += 4U) {
+            if (px[p] != 255U) {
+                all_opaque = false;
+                break;
+            }
+        }
+        CHECK(all_opaque);
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_asset_library_and_all_12_circuits();
+    test_3d_rendering_perspective_and_cameras();
+    test_3d_fx_and_rollback_determinism();
+    test_pause_freeze_lightning_and_ai_takeover();
+    test_3d_overpass_bridges_and_ramps();
+
+    if (g_failures > 0) {
+        std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
+        return EXIT_FAILURE;
+    }
+    std::printf(
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, pause, AI takeover & rollback verified)\n");
+    return EXIT_SUCCESS;
+}
