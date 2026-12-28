@@ -92,7 +92,8 @@ inline void trigger_camera_shake(Registry& registry, f32 duration, f32 intensity
 }
 
 template <typename Registry>
-[[nodiscard]] inline PrimaryCameraView resolve_primary_camera(const Registry& registry) {
+[[nodiscard]] inline PrimaryCameraView resolve_primary_camera(const Registry& registry,
+                                                              f32 alpha = 1.0F) {
     PrimaryCameraView result{};
     bool found = false;
     auto view = registry.template view<const CameraComponent, const TransformComponent>();
@@ -101,7 +102,13 @@ template <typename Registry>
             const auto& cam = view.template get<const CameraComponent>(entity);
             if (cam.is_primary) {
                 const auto& tf = view.template get<const TransformComponent>(entity);
-                result.position = Vec2{tf.position.x, tf.position.y};
+                Vec3 pos = tf.position;
+                if (const auto* prev =
+                        registry.template try_get<PreviousTransformComponent>(entity);
+                    prev != nullptr) {
+                    pos = interpolate_position(*prev, tf, alpha);
+                }
+                result.position = Vec2{pos.x, pos.y};
                 result.zoom = clamp_camera_zoom(cam);
                 found = true;
             }

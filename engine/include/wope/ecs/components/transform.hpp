@@ -27,7 +27,6 @@ struct PreviousTransformComponent {
     Vec3 position{0.0F, 0.0F, 0.0F};
     Quat rotation{};
     Vec3 scale{1.0F, 1.0F, 1.0F};
-    f32 heading{0.0F};
     /// Optional squared-distance threshold (> 0) beyond which interpolation automatically snaps.
     f32 teleport_snap_dist_sq{0.0F};
     bool snap{true};

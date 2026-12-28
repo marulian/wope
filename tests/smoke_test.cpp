@@ -3723,8 +3723,37 @@ int main() {
         if (counter.fps != 0U || counter.accum_frames != 0U) {
             return 112;
         }
+        // Sub-microsecond dt must clamp cleanly without overflowing long / truncating u32.
+        const wope::u32 clamped_fps = counter.sample(1.0e-9F);
+        if (clamped_fps != 9999U) {
+            return 112;
+        }
 
-        // 112c. draw_fps_badge headless smoke check (0, 3-digit, 4-digit, empty label).
+        // Application pacing_preset_ stays synced with config and direct setters before run().
+        {
+            wope::Application app_120(wope::ApplicationConfig{
+                .vsync = false,
+                .target_fps = 120U,
+            });
+            if (app_120.frame_pacing_preset() != wope::FramePacingPreset::Fps120) {
+                return 112;
+            }
+            app_120.set_target_fps(240U);
+            if (app_120.frame_pacing_preset() != wope::FramePacingPreset::Fps240) {
+                return 112;
+            }
+            (void)app_120.set_vsync(wope::VSyncMode::Enabled);
+            if (app_120.frame_pacing_preset() != wope::FramePacingPreset::VSync) {
+                return 112;
+            }
+            app_120.set_frame_pacing_preset(wope::FramePacingPreset::Adaptive);
+            if (app_120.frame_pacing_preset() != wope::FramePacingPreset::Adaptive ||
+                app_120.cycle_frame_pacing_preset() != wope::FramePacingPreset::Fps120) {
+                return 112;
+            }
+        }
+
+        // 112c. draw_fps_badge headless smoke check (0, 3-digit, 4-digit, empty label, non-finite pos).
         wope::Renderer dummy_renderer{};
         wope::ui::draw_fps_badge(dummy_renderer, {6.0F, 24.0F}, 0U, "VSYNC", {10U, 12U, 18U, 255U},
                                  {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
@@ -3732,8 +3761,11 @@ int main() {
                                  {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
         wope::ui::draw_fps_badge(dummy_renderer, {6.0F, 56.0F}, 240U, "", {10U, 12U, 18U, 255U},
                                  {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
+        wope::ui::draw_fps_badge(dummy_renderer, {kNaN, 12.0F}, 60U, "VSYNC", {10U, 12U, 18U, 255U},
+                                 {80U, 90U, 110U, 255U}, {200U, 210U, 220U, 255U});
 
-        // 112d. PreviousTransformComponent, World capture/snap, heading wrap, teleport snap, and RenderSystem.
+        // 112d. PreviousTransformComponent, World capture/snap, heading wrap, teleport snap,
+        //       interpolated resolve_primary_camera, and RenderSystem.
         wope::ecs::World interp_world{};
         const auto ent = interp_world.create_entity();
         auto& reg = interp_world.registry();
@@ -3752,19 +3784,41 @@ int main() {
                      .size = {8.0F, 8.0F},
                  });
 
+        const auto cam_ent = interp_world.create_entity();
+        auto& cam_tf = reg.emplace<wope::components::TransformComponent>(
+            cam_ent, wope::components::TransformComponent{
+                         .position = {100.0F, 50.0F, 0.0F},
+                     });
+        reg.emplace<wope::components::PreviousTransformComponent>(cam_ent);
+        reg.emplace<wope::components::CameraComponent>(
+            cam_ent, wope::components::CameraComponent{
+                         .zoom = 1.0F,
+                         .is_primary = true,
+                     });
+
         // Initially snap == true -> returns curr position regardless of alpha.
         if (wope::distance(wope::components::interpolate_position(prev, tf, 0.0F), tf.position) > 1e-4F) {
             return 112;
         }
 
-        // Capture previous, advance transform by (4, 0, 0) and scale to (2, 2, 1), interpolate at 0.5.
+        // Capture previous, advance transform by (4, 0, 0), camera by (20, 0, 0), and scale to (2, 2, 1).
         interp_world.capture_previous_transforms();
         tf.position = {14.0F, 20.0F, 0.0F};
         tf.scale = {2.0F, 2.0F, 1.0F};
+        cam_tf.position = {120.0F, 50.0F, 0.0F};
         const wope::Vec3 mid_pos = wope::components::interpolate_position(prev, tf, 0.5F);
         const wope::Vec3 mid_scl = wope::components::interpolate_scale(prev, tf, 0.5F);
         if (wope::distance(mid_pos, {12.0F, 20.0F, 0.0F}) > 1e-4F ||
             wope::distance(mid_scl, {1.5F, 1.5F, 1.0F}) > 1e-4F) {
+            return 112;
+        }
+
+        // resolve_primary_camera interpolates when alpha < 1 and snaps to curr by default (alpha = 1).
+        const auto cam_mid = wope::components::resolve_primary_camera(reg, 0.5F);
+        const auto cam_end = wope::components::resolve_primary_camera(reg);
+        if (std::abs(cam_mid.position.x - 110.0F) > 1e-4F ||
+            std::abs(cam_mid.position.y - 50.0F) > 1e-4F ||
+            std::abs(cam_end.position.x - 120.0F) > 1e-4F) {
             return 112;
         }
 

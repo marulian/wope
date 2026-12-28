@@ -7,6 +7,7 @@
  * TODO(Phase 1): Integrate high-resolution timing via SDL_GetTicksNS() inside Application::run().
  */
 
+#include <algorithm>
 #include <cmath>
 
 #include "wope/core/types.hpp"
@@ -79,13 +80,15 @@ struct FpsCounter {
         accum_seconds += raw_dt;
         ++accum_frames;
         if (accum_seconds >= win) {
-            const long rounded =
-                std::lround(static_cast<f32>(accum_frames) / accum_seconds);
+            const f32 rate =
+                std::clamp(static_cast<f32>(accum_frames) / accum_seconds, 0.0F, 9999.0F);
+            const long rounded = std::lround(rate);
             fps = rounded > 0L ? static_cast<u32>(rounded) : 0U;
             accum_seconds = 0.0F;
             accum_frames = 0U;
         } else if (fps == 0U) {
-            const long rounded = std::lround(1.0F / raw_dt);
+            const f32 rate = std::clamp(1.0F / raw_dt, 0.0F, 9999.0F);
+            const long rounded = std::lround(rate);
             fps = rounded > 0L ? static_cast<u32>(rounded) : 0U;
         }
         return fps;
