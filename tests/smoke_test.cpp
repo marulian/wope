@@ -5248,8 +5248,21 @@ int main() {
         if (std::abs(wope::length(y_axis) - 0.35F) > 1.0e-3F) {
             return 125;
         }
+        // Identity rotation at collapse_t == 0 regardless of non-zero fall_yaw (no frame-0 yaw snap).
+        wope::DestructionAnimState d_yaw{};
+        d_yaw.trigger(1.0F, 0.0F, 1.0F);  // fall_yaw == +pi/2
+        d_yaw.collapse_t = 0.0F;
+        const wope::Mat4 m_t0 = d_yaw.compose_collapse_matrix({5.0F, 2.0F, -3.0F}, 0.25F, 0.18F);
+        const wope::Vec3 o_t0 = wope::transform_point(m_t0, {0.0F, 0.0F, 0.0F});
+        const wope::Vec3 ex_t0 = wope::transform_point(m_t0, {1.0F, 0.0F, 0.0F}) - o_t0;
+        const wope::Vec3 ez_t0 = wope::transform_point(m_t0, {0.0F, 0.0F, 1.0F}) - o_t0;
+        if (std::abs(ex_t0.x - 1.0F) > 1.0e-4F || std::abs(ex_t0.y) > 1.0e-4F ||
+            std::abs(ex_t0.z) > 1.0e-4F || std::abs(ez_t0.x) > 1.0e-4F ||
+            std::abs(ez_t0.y) > 1.0e-4F || std::abs(ez_t0.z - 1.0F) > 1.0e-4F) {
+            return 125;
+        }
 
-        // 125b. BallisticBody3D launch, bounce, and clean settle to rest (at both 60Hz and 20Hz).
+        // 125b. BallisticBody3D launch, bounce, and clean settle to rest (at 60Hz, 20Hz, and 10Hz).
         wope::BallisticBody3D body{};
         body.launch({4.0F, 4.5F, -2.0F}, {5.0F, 2.0F, -3.0F});
         wope::f32 max_y = 0.0F;
@@ -5268,14 +5281,23 @@ int main() {
             wope::length_sq(body.rot) < 0.1F) {
             return 125;
         }
-        // Low-FPS 20Hz stability check: must settle cleanly without perpetual micro-bouncing.
-        body.launch({3.0F, 3.0F, 0.0F}, {4.0F, 0.0F, 0.0F});
-        for (int i = 0; i < 80; ++i) {
-            body.step(0.05F, 0.0F);
-        }
-        if (std::abs(body.offset.y) > 1.0e-4F || std::abs(body.velocity.y) > 1.0e-4F ||
-            std::abs(body.velocity.x) > 1.0e-3F) {
-            return 125;
+        // Low-FPS 20Hz & 10Hz stability checks (including vy=1.5F limit-cycle case from #94).
+        for (const wope::f32 low_dt : {0.05F, 0.10F}) {
+            body.launch({0.0F, 1.5F, 0.0F}, {2.0F, 0.0F, 0.0F});
+            for (int i = 0; i < 80; ++i) {
+                body.step(low_dt, 0.0F);
+            }
+            if (std::abs(body.offset.y) > 1.0e-4F || std::abs(body.velocity.y) > 1.0e-4F) {
+                return 125;
+            }
+            body.launch({3.0F, 3.0F, 0.0F}, {4.0F, 0.0F, 0.0F});
+            for (int i = 0; i < 80; ++i) {
+                body.step(low_dt, 0.0F);
+            }
+            if (std::abs(body.offset.y) > 1.0e-4F || std::abs(body.velocity.y) > 1.0e-4F ||
+                std::abs(body.velocity.x) > 1.0e-3F) {
+                return 125;
+            }
         }
         body.reset();
         if (wope::length_sq(body.offset) != 0.0F || wope::length_sq(body.velocity) != 0.0F) {
@@ -5316,6 +5338,95 @@ int main() {
         if (std::abs(fwd_neg_z.y - sin_max) > 1.0e-4F || std::abs(right_neg_z.y) > 1.0e-4F ||
             std::abs(fwd_pos_x.y - sin_max) > 1.0e-4F || std::abs(side_pos_x.y) > 1.0e-4F) {
             return 125;
+        }
+        // Isolate pure roll to verify consistent right-hand bank around +Forward (right side drops -Y)
+        // and strict max_roll_rad clamp in BOTH conventions.
+        rig.reset();
+        rig.roll.value = 1.5F;  // Well beyond max_roll_rad (0.15).
+        const wope::Mat4 r_neg_z = rig.local_matrix(sp, false);
+        const wope::Mat4 r_pos_x = rig.local_matrix(sp, true);
+        // For -Z forward (+X right): right (1,0,0) drops to -sin(0.15), forward (0,0,-1) stays y=0.
+        const wope::Vec3 r_right_neg_z = wope::transform_point(r_neg_z, {1.0F, 0.0F, 0.0F});
+        const wope::Vec3 r_fwd_neg_z = wope::transform_point(r_neg_z, {0.0F, 0.0F, -1.0F});
+        // For +X forward (+Z right): right (0,0,1) drops to -sin(0.15), forward (1,0,0) stays y=0.
+        const wope::Vec3 r_right_pos_x = wope::transform_point(r_pos_x, {0.0F, 0.0F, 1.0F});
+        const wope::Vec3 r_fwd_pos_x = wope::transform_point(r_pos_x, {1.0F, 0.0F, 0.0F});
+        const wope::f32 sin_roll = std::sin(sp.max_roll_rad);
+        if (std::abs(r_right_neg_z.y + sin_roll) > 1.0e-4F || std::abs(r_fwd_neg_z.y) > 1.0e-4F ||
+            std::abs(r_right_pos_x.y + sin_roll) > 1.0e-4F || std::abs(r_fwd_pos_x.y) > 1.0e-4F) {
+            return 125;
+        }
+    }
+
+    // 126. Engine review regressions: Bayer fade (1,1), mesh seam/wedge, decal bound_r cull,
+    //      FireballRenderer3D overflow/core cull, PixelBuffer large circle i64 safety.
+    {
+        // 126a. compute_bayer_fade_level(1.0F, 1.0F) must return min_level (0).
+        if (wope::compute_bayer_fade_level(1.0F, 1.0F, 16U, 0U) != 0U ||
+            wope::compute_bayer_fade_level(1.0F, 1.0F, 12U, 3U) != 3U ||
+            wope::compute_bayer_fade_level(0.5F, 1.0F, 16U, 0U) != 16U) {
+            return 126;
+        }
+
+        // 126b. Mesh3D::append_subdivided_plane_xz exact shared edge coordinates & wedge ribbon normal.
+        wope::Mesh3D grid{};
+        grid.append_subdivided_plane_xz({-7.3F, 0.0F, -3.7F}, {19.1F, 13.3F}, 7U, 5U,
+                                        wope::Color{200U, 200U, 200U, 255U});
+        // Tile (0,0) right edge v2.x == tile (1,0) left edge v0.x (bit-identical, no 1-ULP crack).
+        if (grid.vertices.size() != 7U * 5U * 4U ||
+            grid.vertices[2].position.x != grid.vertices[4].position.x ||
+            grid.vertices[1].position.z != grid.vertices[7U * 4U].position.z) {
+            return 126;
+        }
+        // Wedge sloped ribbon where aR == bR must still compute a tilted normal (not fallback (0,1,0)).
+        wope::Mesh3D wedge{};
+        wedge.append_sloped_ribbon_quad({0.0F, 0.0F}, {2.0F, 0.0F}, {0.0F, 2.0F}, {2.0F, 0.0F},
+                                        0.0F, 2.0F, wope::Color{180U, 180U, 180U, 255U});
+        if (wedge.vertices.size() != 4U || std::abs(wedge.vertices[0].normal.y) >= 0.99F ||
+            std::abs(wope::length(wedge.vertices[0].normal) - 1.0F) > 1.0e-3F) {
+            return 126;
+        }
+
+        // 126c. DecalBuffer3D::render includes bound_r in max_dist_xz distance cull.
+        wope::Rasterizer3D rast(64U, 64U);
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 3.0F, 6.0F};
+        cam.target = {0.0F, 0.0F, 0.0F};
+        rast.set_camera(cam);
+        wope::fx::DecalBuffer3D decals(4U);
+        decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.0F, -12.0F},
+            .half_extents = {2.0F, 2.0F},  // bound_r = 4.25 -> effective_dist at max=10 is 14.25 > 12
+            .color = wope::Color{240U, 80U, 40U, 255U},
+            .max_life = 0.0F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Quad,
+        });
+        rast.clear(wope::Color{8U, 10U, 12U, 255U});
+        decals.render(rast, -0.0004F, 10.0F);
+        if (rast.stats().triangles_submitted == 0U) {
+            return 126;
+        }
+
+        // 126d. FireballRenderer3D::draw guards scale overflow without drawing garbage.
+        wope::fx::FireballRenderer3D fb{};
+        rast.clear(wope::Color{8U, 10U, 12U, 255U});
+        fb.draw(rast, wope::fx::Fireball3DParams{
+                          .position = {0.0F, 0.0F, 0.0F},
+                          .radius = 3.4e38F,
+                          .progress_01 = 0.5F,
+                      });
+        if (rast.stats().triangles_submitted != 0U) {
+            return 126;
+        }
+
+        // 126e. PixelBuffer::fill_circle_bayer handles large radius (>= 46341) with bayer_level=16 safely.
+        wope::PixelBuffer pb(8U, 8U);
+        pb.clear(wope::Color{0U, 0U, 0U, 0U});
+        const wope::Color solid_c{12U, 34U, 56U, 255U};
+        pb.fill_circle_bayer(4, 4, 50000, solid_c, 16U);
+        if (pb.get_pixel(0, 0) != solid_c || pb.get_pixel(7, 7) != solid_c) {
+            return 126;
         }
     }
 

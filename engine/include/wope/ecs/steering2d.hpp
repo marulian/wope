@@ -52,12 +52,26 @@ template <typename BlockedFn>
     BlockedFn&& is_blocked) noexcept(noexcept(static_cast<bool>(is_blocked(pos)))) {
     SteerStepResult result{.next_pos = pos, .dir = Vec2{0.0F, 0.0F}, .moved = false, .flipped_bias = false};
 
-    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(target.x) ||
-        !std::isfinite(target.y) || !std::isfinite(step_dist) || !std::isfinite(dt)) {
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y)) {
+        result.next_pos = Vec2{0.0F, 0.0F};
+        return result;
+    }
+    if (!std::isfinite(target.x) || !std::isfinite(target.y) || !std::isfinite(step_dist) ||
+        !(step_dist > 0.0F) || !std::isfinite(dt) || !(dt > 0.0F)) {
         return result;
     }
 
-    const f32 safe_dt = std::max(0.0F, dt);
+    if (!std::isfinite(state.commit_timer) || state.commit_timer < 0.0F) {
+        state.commit_timer = 0.0F;
+    }
+    if (!std::isfinite(state.stuck_timer) || state.stuck_timer < 0.0F) {
+        state.stuck_timer = 0.0F;
+    }
+    if (!std::isfinite(state.last_progress_pos.x) || !std::isfinite(state.last_progress_pos.y)) {
+        state.last_progress_pos = pos;
+    }
+
+    const f32 safe_dt = dt;
     if (state.commit_timer > 0.0F) {
         state.commit_timer = std::max(0.0F, state.commit_timer - safe_dt);
     }
@@ -70,7 +84,7 @@ template <typename BlockedFn>
     const Vec2 to_target = target - pos;
     const f32 dist_to_target = length(to_target);
     const f32 arrival_eps = std::isfinite(cfg.arrival_epsilon) ? std::max(0.0F, cfg.arrival_epsilon) : 1.0e-3F;
-    if (!std::isfinite(dist_to_target) || dist_to_target <= arrival_eps || step_dist <= 0.0F) {
+    if (!std::isfinite(dist_to_target) || dist_to_target <= arrival_eps) {
         result.dir = normalized_or(to_target, Vec2{0.0F, 0.0F});
         return result;
     }
@@ -174,9 +188,11 @@ template <typename BlockedFn>
                 const f32 stuck_dur = std::isfinite(cfg.stuck_commit_duration)
                                           ? std::max(0.0F, cfg.stuck_commit_duration)
                                           : 0.55F;
-                state.bias = static_cast<i8>(-static_cast<i32>(state.bias));
+                if (!result.flipped_bias) {
+                    state.bias = static_cast<i8>(-static_cast<i32>(state.bias));
+                    result.flipped_bias = true;
+                }
                 state.commit_timer = std::max(state.commit_timer, stuck_dur);
-                result.flipped_bias = true;
             }
             state.last_progress_pos = result.next_pos;
             state.stuck_timer = 0.0F;

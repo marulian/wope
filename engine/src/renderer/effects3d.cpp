@@ -788,19 +788,19 @@ void DecalBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias, f32 max_dis
     const Vec3 cam_target = rasterizer.camera().target;
     const bool use_dist_cull =
         std::isfinite(max_dist_xz) && max_dist_xz > 0.0F && finite_v3(cam_target);
-    const f32 max_dist_sq = use_dist_cull ? (max_dist_xz * max_dist_xz) : 0.0F;
     const usize cap = items_.size();
 
     for (usize i = 0U; i < count_; ++i) {
         const Decal3D& d = items_[(head_ + i) % cap];
+        const f32 bound_r = d.half_extents.x + d.half_extents.y + 0.25F;
         if (use_dist_cull) {
             const f32 dx = d.center.x - cam_target.x;
             const f32 dz = d.center.z - cam_target.z;
-            if (dx * dx + dz * dz > max_dist_sq) {
+            const f32 effective_dist = max_dist_xz + bound_r;
+            if (std::isfinite(effective_dist) && dx * dx + dz * dz > effective_dist * effective_dist) {
                 continue;
             }
         }
-        const f32 bound_r = d.half_extents.x + d.half_extents.y + 0.25F;
         if (cull.is_culled(d.center, bound_r)) {
             continue;
         }
@@ -1159,12 +1159,15 @@ void FireballRenderer3D::draw(Rasterizer3D& rasterizer, const Fireball3DParams& 
     }
 
     const f32 scale = params.radius * (0.40F + 0.78F * std::sin(t * kPi));
-    if (scale <= 1.0e-4F) {
+    if (!std::isfinite(scale) || scale <= 1.0e-4F) {
         return;
     }
 
+    const f32 core_y_scale =
+        std::isfinite(params.core_y_offset_scale) ? params.core_y_offset_scale : 0.25F;
+    const f32 cull_r = scale * (1.6F + std::abs(core_y_scale)) + 0.25F;
     const CameraCullContext cull = CameraCullContext::from_rasterizer(rasterizer);
-    if (cull.is_culled(params.position, scale * 1.6F + 0.25F)) {
+    if (std::isfinite(cull_r) && cull.is_culled(params.position, cull_r)) {
         return;
     }
 
@@ -1175,8 +1178,6 @@ void FireballRenderer3D::draw(Rasterizer3D& rasterizer, const Fireball3DParams& 
         std::isfinite(params.fade_start) ? std::clamp(params.fade_start, 0.0F, 0.99F) : 0.58F;
     const f32 core_cutoff =
         std::isfinite(params.core_cutoff) ? std::clamp(params.core_cutoff, 0.0F, 1.0F) : 0.68F;
-    const f32 core_y_scale =
-        std::isfinite(params.core_y_offset_scale) ? params.core_y_offset_scale : 0.25F;
 
     DrawParams3D outer_dp{};
     outer_dp.model = mat4_translation(params.position) * mat4_rotation_y(spin + t * 4.2F) *

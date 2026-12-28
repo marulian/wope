@@ -27,6 +27,12 @@ struct SpeedlinesState {
     Color color{235U, 246U, 255U, 255U};
 
     void trigger(f32 duration, f32 peak, Color accent) noexcept {
+        if (!std::isfinite(timer) || timer < 0.0F) {
+            timer = 0.0F;
+        }
+        if (!std::isfinite(peak_intensity) || peak_intensity < 0.0F) {
+            peak_intensity = 0.0F;
+        }
         if (!std::isfinite(duration) || !std::isfinite(peak) || duration <= 0.0F) {
             return;
         }
@@ -43,6 +49,11 @@ struct SpeedlinesState {
     }
 
     void update(f32 dt) noexcept {
+        if (!std::isfinite(timer)) {
+            timer = 0.0F;
+            peak_intensity = 0.0F;
+            return;
+        }
         if (!std::isfinite(dt) || dt <= 0.0F || timer <= 0.0F) {
             return;
         }
@@ -58,10 +69,14 @@ struct SpeedlinesState {
         peak_intensity = 0.0F;
     }
 
-    [[nodiscard]] bool active() const noexcept { return timer > 0.0F && peak_intensity > 0.0F; }
+    [[nodiscard]] bool active() const noexcept {
+        return std::isfinite(timer) && std::isfinite(peak_intensity) && timer > 0.0F &&
+               peak_intensity > 0.0F;
+    }
 
     [[nodiscard]] f32 intensity(f32 min_tail_ratio = 0.35F) const noexcept {
-        if (timer <= 0.0F || peak_intensity <= 0.0F) {
+        if (!std::isfinite(timer) || !std::isfinite(peak_intensity) || timer <= 0.0F ||
+            peak_intensity <= 0.0F) {
             return 0.0F;
         }
         const f32 tail =
@@ -77,6 +92,9 @@ struct DangerPulseState {
     f32 level{0.0F};
 
     void update(f32 target_01, f32 dt, f32 blend_rate = 8.0F) noexcept {
+        if (!std::isfinite(level)) {
+            level = 0.0F;
+        }
         if (!std::isfinite(target_01) || !std::isfinite(dt) || dt <= 0.0F) {
             return;
         }
@@ -90,7 +108,7 @@ struct DangerPulseState {
 
     void clear() noexcept { level = 0.0F; }
 
-    [[nodiscard]] bool active() const noexcept { return level > 0.0F; }
+    [[nodiscard]] bool active() const noexcept { return std::isfinite(level) && level > 0.0F; }
 
     [[nodiscard]] f32 pulsed(f32 time_sec, f32 base_freq = 7.0F,
                              f32 boost_freq = 6.0F) const noexcept {

@@ -68,6 +68,22 @@ struct DestructibleStepEvents {
     const f32 safe_smoke_delay =
         std::isfinite(break_smoke_delay) ? std::max(0.0F, break_smoke_delay) : 0.0F;
 
+    if (!std::isfinite(d.max_hp) || d.max_hp < 0.0F) {
+        d.max_hp = 0.0F;
+    }
+    if (!std::isfinite(d.hp)) {
+        d.hp = d.max_hp;
+    }
+    if (!std::isfinite(d.hit_flash_timer) || d.hit_flash_timer < 0.0F) {
+        d.hit_flash_timer = 0.0F;
+    }
+    if (!std::isfinite(d.shake_timer) || d.shake_timer < 0.0F) {
+        d.shake_timer = 0.0F;
+    }
+    if (!std::isfinite(d.orbital_hit_cd) || d.orbital_hit_cd < 0.0F) {
+        d.orbital_hit_cd = 0.0F;
+    }
+
     d.hp -= amount;
     d.hit_flash_timer = std::max(d.hit_flash_timer, safe_flash);
     d.shake_timer = std::max(d.shake_timer, safe_shake);
@@ -96,8 +112,24 @@ struct DestructibleStepEvents {
     DestructibleLifecycle2D& d, f32 dt, u32 tick_count, f32 blink_window = 0.35F,
     bool emit_damaged_smoke = false) noexcept {
     DestructibleStepEvents ev{};
-    if (!std::isfinite(dt) || dt < 0.0F) {
+    if (!std::isfinite(dt) || !(dt > 0.0F)) {
         return ev;
+    }
+
+    if (!std::isfinite(d.hit_flash_timer) || d.hit_flash_timer < 0.0F) {
+        d.hit_flash_timer = 0.0F;
+    }
+    if (!std::isfinite(d.orbital_hit_cd) || d.orbital_hit_cd < 0.0F) {
+        d.orbital_hit_cd = 0.0F;
+    }
+    if (!std::isfinite(d.shake_timer) || d.shake_timer < 0.0F) {
+        d.shake_timer = 0.0F;
+    }
+    if (!std::isfinite(d.anim_timer) || d.anim_timer < 0.0F) {
+        d.anim_timer = 0.0F;
+    }
+    if (!std::isfinite(d.smoke_timer)) {
+        d.smoke_timer = 0.0F;
     }
 
     if (d.hit_flash_timer > 0.0F) {

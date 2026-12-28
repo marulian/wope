@@ -474,7 +474,11 @@ void render_fireballs(Renderer& renderer, const TimedFxBuffer<Fireball2D>& buffe
         }
         const f32 denom = (std::isfinite(fb.max_life) && fb.max_life > 0.001F) ? fb.max_life : 0.001F;
         const f32 progress = 1.0F - std::clamp(fb.life / denom, 0.0F, 1.0F);
-        const f32 scaled_r = fb.max_radius * ppu;
+        const f32 raw_scaled_r = fb.max_radius * ppu;
+        if (!std::isfinite(raw_scaled_r) || raw_scaled_r <= 0.0F) {
+            return;
+        }
+        const f32 scaled_r = std::min(raw_scaled_r, 16384.0F);
         const Vec2 c = components::snap_to_canvas_grid(fb.center * ppu, world_origin);
         const f32 cull_r = scaled_r * 1.65F + 6.0F;
         if (!components::is_visible_on_canvas({c.x - cull_r, c.y - cull_r},
@@ -534,6 +538,7 @@ void SmokePuffBuffer2D::emit(const SmokePuff2D& puff) {
         return;
     }
     SmokePuff2D safe = puff;
+    safe.age = std::max(0.0F, safe.age);
     if (!std::isfinite(safe.vel.x) || !std::isfinite(safe.vel.y)) {
         safe.vel = Vec2{0.0F, 0.0F};
     }
@@ -647,17 +652,19 @@ u32 SmokePuffBuffer2D::stage_index(const SmokePuff2D& puff, u32 stage_count) noe
     if (stage_count <= 1U) {
         return 0U;
     }
-    const f32 denom =
-        (std::isfinite(puff.max_life) && puff.max_life > 0.05F) ? puff.max_life : 0.05F;
-    const f32 age = std::isfinite(puff.age) ? puff.age : 0.0F;
-    const f32 t = std::clamp(age / denom, 0.0F, 1.0F);
+    const f32 age = std::isfinite(puff.age) ? std::max(0.0F, puff.age) : 0.0F;
+    if (!std::isfinite(puff.max_life) || puff.max_life <= 1.0e-6F) {
+        return (age > 0.0F) ? (stage_count - 1U) : 0U;
+    }
+    const f32 t = std::clamp(age / puff.max_life, 0.0F, 1.0F);
     const u32 idx = static_cast<u32>(std::floor(t * static_cast<f32>(stage_count)));
     return std::min(idx, stage_count - 1U);
 }
 
 void SmokePuffBuffer2D::render(Renderer& renderer, Vec2 world_origin, Vec2 canvas_size,
                                TextureHandle atlas_tex, Vec2 strip_origin_px, u32 cell_size,
-                               u32 stage_count, f32 pixels_per_unit) const {
+                               u32 stage_count, f32 pixels_per_unit,
+                               u32 palette_row_count) const {
     if (count_ == 0U || canvas_size.x <= 0.0F || canvas_size.y <= 0.0F ||
         !std::isfinite(world_origin.x) || !std::isfinite(world_origin.y) ||
         !std::isfinite(canvas_size.x) || !std::isfinite(canvas_size.y)) {
@@ -668,7 +675,9 @@ void SmokePuffBuffer2D::render(Renderer& renderer, Vec2 world_origin, Vec2 canva
     const u32 safe_cell = std::max<u32>(1U, cell_size);
     const f32 cell_f = static_cast<f32>(safe_cell);
     const u32 safe_stages = std::max<u32>(1U, stage_count);
-    const f32 draw_sz = std::max(1.0F, std::round(cell_f * ppu));
+    const f32 raw_draw_sz = cell_f * ppu;
+    const f32 draw_sz =
+        std::isfinite(raw_draw_sz) ? std::clamp(std::round(raw_draw_sz), 1.0F, 16384.0F) : 1.0F;
     const f32 half_sz = std::round(draw_sz * 0.5F);
     const bool valid_origin = std::isfinite(strip_origin_px.x) && std::isfinite(strip_origin_px.y);
 
@@ -682,9 +691,13 @@ void SmokePuffBuffer2D::render(Renderer& renderer, Vec2 world_origin, Vec2 canva
         }
         const u32 st = stage_index(puff, safe_stages);
         if (atlas_tex.valid() && valid_origin) {
+            const u32 row = (palette_row_count > 0U)
+                                ? std::min<u32>(static_cast<u32>(puff.palette_row),
+                                                palette_row_count - 1U)
+                                : static_cast<u32>(puff.palette_row);
             const RectF src{
                 strip_origin_px.x + static_cast<f32>(st) * cell_f,
-                strip_origin_px.y + static_cast<f32>(puff.palette_row) * cell_f,
+                strip_origin_px.y + static_cast<f32>(row) * cell_f,
                 cell_f,
                 cell_f,
             };
@@ -694,13 +707,15 @@ void SmokePuffBuffer2D::render(Renderer& renderer, Vec2 world_origin, Vec2 canva
         }
 
         // Single-primitive headless / no-atlas fallback (zero per-pixel draw_point loops).
-        const f32 denom =
-            (std::isfinite(puff.max_life) && puff.max_life > 0.05F) ? puff.max_life : 0.05F;
-        const f32 t = std::clamp(puff.age / denom, 0.0F, 1.0F);
+        const f32 age = std::isfinite(puff.age) ? std::max(0.0F, puff.age) : 0.0F;
+        const f32 t = (std::isfinite(puff.max_life) && puff.max_life > 1.0e-6F)
+                          ? std::clamp(age / puff.max_life, 0.0F, 1.0F)
+                          : (age > 0.0F ? 1.0F : 0.0F);
         const Color col = (st == 0U) ? puff.fallback_dark
                                      : ((st == 1U) ? puff.fallback_mid : puff.fallback_light);
-        const i32 r = std::max<i32>(
-            1, static_cast<i32>(std::round(puff.radius * ppu * (0.78F + 0.40F * t))));
+        const f32 raw_r = puff.radius * ppu * (0.78F + 0.40F * t);
+        const f32 clamped_r = std::isfinite(raw_r) ? std::clamp(raw_r, 1.0F, 16384.0F) : 1.0F;
+        const i32 r = std::max<i32>(1, static_cast<i32>(std::round(clamped_r)));
         if (st * 2U < safe_stages) {
             renderer.draw_circle_filled(c, r, col);
         } else {

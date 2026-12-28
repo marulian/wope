@@ -139,26 +139,12 @@ void PixelBuffer::stroke_rect(i32 x, i32 y, i32 w, i32 h, Color color) noexcept 
 }
 
 void PixelBuffer::fill_circle(i32 cx, i32 cy, i32 radius, Color color) noexcept {
-    if (radius < 0 || empty()) {
-        return;
-    }
-    const i32 r2 = radius * radius;
-    for (i32 dy = -radius; dy <= radius; ++dy) {
-        for (i32 dx = -radius; dx <= radius; ++dx) {
-            if (dx * dx + dy * dy <= r2) {
-                set_pixel(cx + dx, cy + dy, color);
-            }
-        }
-    }
+    fill_circle_bayer(cx, cy, radius, color, 16U);
 }
 
 void PixelBuffer::fill_circle_bayer(i32 cx, i32 cy, i32 radius, Color color,
                                     u8 bayer_level) noexcept {
     if (radius < 0 || empty() || bayer_level == 0U) {
-        return;
-    }
-    if (bayer_level >= 16U) {
-        fill_circle(cx, cy, radius, color);
         return;
     }
     const i64 r64 = static_cast<i64>(radius);
@@ -169,6 +155,7 @@ void PixelBuffer::fill_circle_bayer(i32 cx, i32 cy, i32 radius, Color color,
     const i64 y0 = std::max<i64>(0, cy64 - r64);
     const i64 x1 = std::min<i64>(static_cast<i64>(width_) - 1, cx64 + r64);
     const i64 y1 = std::min<i64>(static_cast<i64>(height_) - 1, cy64 + r64);
+    const bool solid = (bayer_level >= 16U);
     for (i64 py = y0; py <= y1; ++py) {
         const i64 dy = py - cy64;
         const i64 dy2 = dy * dy;
@@ -179,7 +166,7 @@ void PixelBuffer::fill_circle_bayer(i32 cx, i32 cy, i32 radius, Color color,
             if (dx * dx + dy2 > r2) {
                 continue;
             }
-            if (!bayer4x4_pass(static_cast<u32>(px), uy, bayer_level)) {
+            if (!solid && !bayer4x4_pass(static_cast<u32>(px), uy, bayer_level)) {
                 continue;
             }
             const usize idx = (row_off + static_cast<usize>(px)) * 4U;

@@ -234,12 +234,25 @@ public:
             write_cursor_ = 0U;
             return;
         }
-        if (items_.size() > capacity_) {
-            items_.resize(capacity_);
-        }
-        items_.reserve(capacity_);
-        if (write_cursor_ >= capacity_) {
+        if (items_.empty()) {
+            items_.reserve(capacity_);
             write_cursor_ = 0U;
+            return;
+        }
+        const usize old_size = items_.size();
+        const usize start = (write_cursor_ < old_size) ? write_cursor_ : 0U;
+        if (old_size > capacity_ || start != 0U) {
+            std::vector<T> ordered{};
+            const usize keep = std::min(old_size, capacity_);
+            const usize skip = old_size - keep;
+            ordered.reserve(capacity_);
+            for (usize i = skip; i < old_size; ++i) {
+                ordered.push_back(items_[(start + i) % old_size]);
+            }
+            items_ = std::move(ordered);
+            write_cursor_ = 0U;
+        } else {
+            items_.reserve(capacity_);
         }
     }
 
@@ -424,11 +437,12 @@ public:
 
     /// Renders all visible smoke puffs snapped to the 1:1 native pixel grid.
     /// When `atlas_tex.valid()`, performs a single cutout `draw_texture` blit per puff from
-    /// `(strip_origin_px.x + stage * cell_size, strip_origin_px.y + puff.palette_row * cell_size)`.
+    /// `(strip_origin_px.x + stage * cell_size, strip_origin_px.y + row * cell_size)`.
+    /// When `palette_row_count > 0`, `puff.palette_row` is clamped to `[0, palette_row_count - 1]`.
     /// Falls back to a single circle primitive when `atlas_tex` is invalid.
     void render(Renderer& renderer, Vec2 world_origin, Vec2 canvas_size, TextureHandle atlas_tex,
                 Vec2 strip_origin_px, u32 cell_size = 16U, u32 stage_count = 4U,
-                f32 pixels_per_unit = 1.0F) const;
+                f32 pixels_per_unit = 1.0F, u32 palette_row_count = 0U) const;
 
     [[nodiscard]] usize size() const noexcept { return count_; }
     [[nodiscard]] usize capacity() const noexcept { return capacity_; }

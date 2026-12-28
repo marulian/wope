@@ -137,14 +137,14 @@ void Mesh3D::append_subdivided_plane_xz(Vec3 min_corner, Vec2 size_xz, u32 tiles
 
     for (u32 tz = 0U; tz < tiles_z; ++tz) {
         const f32 z0 = min_corner.z + static_cast<f32>(tz) * dz;
-        const f32 z1 = z0 + dz;
+        const f32 z1 = min_corner.z + static_cast<f32>(tz + 1U) * dz;
         const f32 v0 = static_cast<f32>(tz) * dv;
-        const f32 v1 = v0 + dv;
+        const f32 v1 = static_cast<f32>(tz + 1U) * dv;
         for (u32 tx = 0U; tx < tiles_x; ++tx) {
             const f32 x0 = min_corner.x + static_cast<f32>(tx) * dx;
-            const f32 x1 = x0 + dx;
+            const f32 x1 = min_corner.x + static_cast<f32>(tx + 1U) * dx;
             const f32 u0 = static_cast<f32>(tx) * du;
-            const f32 u1 = u0 + du;
+            const f32 u1 = static_cast<f32>(tx + 1U) * du;
             // CCW upward-facing quad (+Y normal).
             append_quad({{x0, min_corner.y, z0}, up, {u0, v0}, color},
                         {{x0, min_corner.y, z1}, up, {u0, v1}, color},
@@ -228,9 +228,9 @@ void Mesh3D::append_sloped_ribbon_quad(Vec2 aL, Vec2 aR, Vec2 bL, Vec2 bR, f32 y
     const Vec3 p_bR{bR.x, y1, bR.y};
     const Vec3 p_bL{bL.x, y1, bL.y};
 
-    const Vec3 e1 = p_aR - p_aL;
-    const Vec3 e2 = p_bR - p_aR;
-    Vec3 normal = normalized(cross(e1, e2));
+    const Vec3 diag1 = p_bR - p_aL;
+    const Vec3 diag2 = p_bL - p_aR;
+    Vec3 normal = normalized(cross(diag1, diag2));
     if (length_sq(normal) < 1.0e-6F) {
         normal = Vec3{0.0F, 1.0F, 0.0F};
     }
