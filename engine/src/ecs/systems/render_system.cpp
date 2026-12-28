@@ -58,7 +58,11 @@ void RenderSystem::clear_overlays() noexcept {
 }
 
 void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
-    const auto cam = components::resolve_primary_camera(registry);
+    const TimeStep* ts = registry.ctx().find<TimeStep>();
+    const f32 interp_alpha = (ts != nullptr && std::isfinite(ts->interpolation_alpha))
+                                 ? std::clamp(ts->interpolation_alpha, 0.0F, 1.0F)
+                                 : 1.0F;
+    const auto cam = components::resolve_primary_camera(registry, interp_alpha);
     const f32 ppu = pixels_per_unit_;
     const auto frame = components::compute_world_canvas_frame(cam.position * ppu,
                                                               viewport_size_ * ppu, cam.zoom);
@@ -145,10 +149,6 @@ void RenderSystem::update(entt::registry& registry, [[maybe_unused]] f32 dt) {
               });
 
     // Collect and Y-sort sprites on the exact same 1:1 integer pixel grid.
-    const TimeStep* ts = registry.ctx().find<TimeStep>();
-    const f32 interp_alpha = (ts != nullptr && std::isfinite(ts->interpolation_alpha))
-                                 ? std::clamp(ts->interpolation_alpha, 0.0F, 1.0F)
-                                 : 1.0F;
     std::vector<SpriteDrawItem> items{};
     auto sprite_view = registry.view<components::SpriteComponent, components::TransformComponent>();
     items.reserve(sprite_view.size_hint());

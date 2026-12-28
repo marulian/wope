@@ -120,6 +120,9 @@ void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 roll
 
 void draw_fps_badge(Renderer& renderer, Vec2 pos, u32 fps, std::string_view mode_label,
                     Color bg_color, Color border_color, Color text_color) {
+    if (!std::isfinite(pos.x) || !std::isfinite(pos.y)) {
+        return;
+    }
     char buf[48]{};
     const int label_len = static_cast<int>(std::min<usize>(mode_label.size(), 16U));
     if (fps > 0U) {
