@@ -106,51 +106,110 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
                        wope::Vec2 car_vel, TrackTheme theme) {
     wope::Color c0{255U, 128U, 24U, 255U};
     wope::Color c1{244U, 246U, 248U, 255U};
-    if (prop.kind == 1U) {
+    int debris_count = 9;
+    int smoke_count = 0;
+    wope::Color smoke_a{132U, 136U, 144U, 255U};
+    wope::Color smoke_b{196U, 200U, 208U, 255U};
+
+    if (prop.kind == kDestructibleBollard) {
         c0 = {224U, 46U, 38U, 255U};
         c1 = {244U, 246U, 248U, 255U};
-    } else if (prop.kind == 2U) {
+    } else if (prop.kind == kDestructibleCrate) {
         c0 = {168U, 118U, 64U, 255U};
         c1 = {122U, 82U, 42U, 255U};
-    } else if (prop.kind == 3U) {
+        debris_count = 11;
+        smoke_count = 5;
+        smoke_a = {162U, 144U, 122U, 255U};
+        smoke_b = {206U, 196U, 182U, 255U};
+    } else if (prop.kind == kDestructibleThemeCluster) {
+        smoke_count = 3;
         switch (theme) {
             case TrackTheme::Arctic:
                 c0 = {236U, 248U, 255U, 255U};
                 c1 = {158U, 210U, 244U, 255U};
+                smoke_a = {216U, 238U, 252U, 255U};
+                smoke_b = {244U, 250U, 255U, 255U};
                 break;
             case TrackTheme::Volcano:
                 c0 = {255U, 138U, 34U, 255U};
                 c1 = {78U, 54U, 52U, 255U};
+                smoke_a = {76U, 68U, 72U, 255U};
+                smoke_b = {242U, 128U, 44U, 255U};
                 break;
             case TrackTheme::Galaxy:
                 c0 = {216U, 96U, 255U, 255U};
                 c1 = {68U, 232U, 255U, 255U};
+                smoke_a = {174U, 94U, 244U, 255U};
+                smoke_b = {92U, 224U, 252U, 255U};
                 break;
             case TrackTheme::Clouds:
                 c0 = {254U, 252U, 255U, 255U};
                 c1 = {250U, 212U, 72U, 255U};
+                smoke_a = {236U, 242U, 255U, 255U};
+                smoke_b = {252U, 252U, 255U, 255U};
                 break;
             case TrackTheme::Beach:
             case TrackTheme::Islands:
                 c0 = {248U, 112U, 84U, 255U};
                 c1 = {246U, 224U, 152U, 255U};
+                smoke_a = {232U, 212U, 166U, 255U};
+                smoke_b = {248U, 236U, 204U, 255U};
                 break;
             case TrackTheme::Desert:
                 c0 = {78U, 164U, 72U, 255U};
                 c1 = {224U, 174U, 98U, 255U};
+                smoke_a = {214U, 174U, 116U, 255U};
+                smoke_b = {236U, 206U, 156U, 255U};
                 break;
             default:
                 c0 = {246U, 224U, 68U, 255U};
                 c1 = {236U, 98U, 146U, 255U};
                 break;
         }
+    } else if (prop.kind == kDestructibleTireStack) {
+        c0 = {32U, 34U, 40U, 255U};
+        c1 = {82U, 86U, 96U, 255U};
+        debris_count = 11;
+        smoke_count = 6;
+        smoke_a = {104U, 108U, 118U, 255U};
+        smoke_b = {198U, 204U, 214U, 255U};
+    } else if (prop.kind == kDestructibleSponsorBoard) {
+        c0 = {248U, 206U, 42U, 255U};
+        c1 = {226U, 42U, 36U, 255U};
+        debris_count = 10;
+        smoke_count = 3;
+        smoke_a = {216U, 220U, 228U, 255U};
+        smoke_b = {244U, 246U, 250U, 255U};
+    } else if (prop.kind == kDestructibleFuelDrum) {
+        c0 = {255U, 168U, 36U, 255U};
+        c1 = {224U, 42U, 34U, 255U};
+        debris_count = 14;
+        smoke_count = 8;
+        smoke_a = {252U, 126U, 32U, 255U};
+        smoke_b = {74U, 76U, 84U, 255U};
     }
-    for (int k = 0; k < 9; ++k) {
-        const wope::f32 ang = static_cast<wope::f32>(k) * (kTwoPi / 9.0F) + 0.31F;
-        const wope::f32 spd = 24.0F + static_cast<wope::f32>((k * 17) % 38);
-        const wope::Vec2 v = car_vel * 0.25F + wope::Vec2{std::cos(ang) * spd, std::sin(ang) * spd};
-        add_fx(state, prop.pos, (k & 1) == 0 ? c0 : c1, 0.52F + 0.04F * static_cast<wope::f32>(k),
-               (k % 3 == 0) ? 3U : 2U, v, prop.layer);
+
+    for (int k = 0; k < debris_count; ++k) {
+        const wope::f32 ang =
+            static_cast<wope::f32>(k) * (kTwoPi / static_cast<wope::f32>(debris_count)) + 0.31F;
+        const wope::f32 spd =
+            ((prop.kind == kDestructibleFuelDrum) ? 38.0F : 24.0F) +
+            static_cast<wope::f32>((k * 17) % 38);
+        const wope::Vec2 v =
+            car_vel * 0.25F + wope::Vec2{std::cos(ang) * spd, std::sin(ang) * spd};
+        add_fx(state, prop.pos, (k & 1) == 0 ? c0 : c1,
+               0.52F + 0.04F * static_cast<wope::f32>(k), (k % 3 == 0) ? 3U : 2U, v, prop.layer);
+    }
+
+    // Rising 2D smoke puffs for crates, tire stacks, sponsor boards, and fuel drums.
+    for (int s = 0; s < smoke_count; ++s) {
+        const wope::f32 sx = (static_cast<wope::f32>((s * 13) % 11) - 5.0F) * 2.4F;
+        const wope::f32 sy = -14.0F - static_cast<wope::f32>(s) * 4.5F;
+        const wope::Vec2 offset{static_cast<wope::f32>((s * 7) % 9) - 4.0F,
+                                static_cast<wope::f32>((s * 5) % 7) - 3.0F};
+        add_fx(state, prop.pos + offset, (s & 1) == 0 ? smoke_a : smoke_b,
+               0.85F + 0.10F * static_cast<wope::f32>(s), (s % 2 == 0) ? 4U : 3U,
+               car_vel * 0.08F + wope::Vec2{sx, sy}, prop.layer);
     }
 }
 
@@ -1304,9 +1363,17 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                         if (!suppress_sfx) {
                             spawn_prop_debris(state, prop, phys.velocity,
                                               track_->palette.theme);
+                            const wope::f32 break_pitch =
+                                (prop.kind == kDestructibleFuelDrum)
+                                    ? 0.62F
+                                    : ((prop.kind == kDestructibleCrate ||
+                                        prop.kind == kDestructibleTireStack)
+                                           ? 0.85F
+                                           : ((prop.kind == kDestructibleSponsorBoard) ? 0.98F
+                                                                                       : 1.12F));
                             events_.enqueue<SfxEvent>(SfxEvent{
                                 .id = SfxId::PropBreak,
-                                .pitch_hint = prop.kind == 2U ? 0.85F : 1.1F,
+                                .pitch_hint = break_pitch,
                                 .has_pos = true,
                                 .world_pos = prop.pos,
                             });
@@ -2381,25 +2448,48 @@ void TrackOverlayRenderSystem::draw_destructibles_for_layer(
             continue;
         }
         if (broken) {
-            if (prop.kind == 0U) {
+            if (prop.kind == kDestructibleCone) {
                 renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y, 2.0F * kS, 2.0F * kS},
                                            {255U, 128U, 24U, 255U});
                 renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, 2.0F * kS, kS},
                                            {242U, 244U, 246U, 255U});
                 renderer_.draw_rect_filled({cp.x, cp.y + 2.0F * kS, kS, kS},
                                            {28U, 28U, 32U, 255U});
-            } else if (prop.kind == 1U) {
+            } else if (prop.kind == kDestructibleBollard) {
                 renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
                                            {224U, 46U, 38U, 255U});
                 renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, kS},
                                            {242U, 244U, 246U, 255U});
-            } else if (prop.kind == 2U) {
+            } else if (prop.kind == kDestructibleCrate) {
                 renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
                                            {132U, 90U, 48U, 255U});
                 renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 3.0F * kS, 2.0F * kS},
                                            {168U, 118U, 64U, 255U});
                 renderer_.draw_rect_filled({cp.x - kS, cp.y + 3.0F * kS, kS, kS},
                                            {92U, 60U, 32U, 255U});
+            } else if (prop.kind == kDestructibleTireStack) {
+                renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 4.0F * kS, 3.0F * kS},
+                                           {26U, 28U, 34U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y, 4.0F * kS, 3.0F * kS},
+                                           {44U, 48U, 56U, 255U});
+                renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y + 2.0F * kS, 2.0F * kS, kS},
+                                           {226U, 46U, 38U, 255U});
+            } else if (prop.kind == kDestructibleSponsorBoard) {
+                renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - kS, 4.0F * kS, 2.0F * kS},
+                                           {248U, 206U, 42U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y + kS, 4.0F * kS, 2.0F * kS},
+                                           {226U, 42U, 36U, 255U});
+                renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS, 2.0F * kS, kS},
+                                           {242U, 244U, 248U, 255U});
+            } else if (prop.kind == kDestructibleFuelDrum) {
+                renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 9.0F * kS, 7.0F * kS},
+                                           {26U, 24U, 28U, 255U});
+                renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
+                                           {194U, 38U, 32U, 255U});
+                renderer_.draw_rect_filled({cp.x + kS, cp.y, 2.0F * kS, 2.0F * kS},
+                                           {252U, 138U, 32U, 255U});
+                renderer_.draw_rect_filled({cp.x - kS, cp.y + 2.0F * kS, kS, kS},
+                                           {248U, 214U, 64U, 255U});
             } else if (is_ice_track) {
                 renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
                                            {244U, 250U, 255U, 255U});
@@ -2431,7 +2521,7 @@ void TrackOverlayRenderSystem::draw_destructibles_for_layer(
             }
             continue;
         }
-        if (prop.kind == 0U) {
+        if (prop.kind == kDestructibleCone) {
             renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 5.0F * kS, 4.0F * kS},
                                        {30U, 30U, 34U, 255U});
             renderer_.draw_rect_filled({cp.x - kS, cp.y - 2.0F * kS, 3.0F * kS, 4.0F * kS},
@@ -2439,14 +2529,14 @@ void TrackOverlayRenderSystem::draw_destructibles_for_layer(
             renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, kS},
                                        {246U, 248U, 250U, 255U});
             renderer_.draw_rect_filled({cp.x, cp.y - 3.0F * kS, kS, kS}, {255U, 138U, 28U, 255U});
-        } else if (prop.kind == 1U) {
+        } else if (prop.kind == kDestructibleBollard) {
             renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 5.0F * kS, 6.0F * kS},
                                        {24U, 26U, 30U, 255U});
             renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS, 3.0F * kS, 5.0F * kS},
                                        {226U, 42U, 34U, 255U});
             renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 3.0F * kS, 2.0F * kS},
                                        {246U, 248U, 250U, 255U});
-        } else if (prop.kind == 2U) {
+        } else if (prop.kind == kDestructibleCrate) {
             renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 9.0F * kS, 8.0F * kS},
                                        {36U, 26U, 18U, 255U});
             renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 2.0F * kS, 7.0F * kS, 6.0F * kS},
@@ -2455,6 +2545,33 @@ void TrackOverlayRenderSystem::draw_destructibles_for_layer(
                                 {cp.x + 3.0F * kS, cp.y + 3.0F * kS}, {112U, 74U, 36U, 255U});
             renderer_.draw_line({cp.x - 3.0F * kS, cp.y + 3.0F * kS},
                                 {cp.x + 3.0F * kS, cp.y - 2.0F * kS}, {112U, 74U, 36U, 255U});
+        } else if (prop.kind == kDestructibleTireStack) {
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 3.0F * kS, 8.0F * kS, 7.0F * kS},
+                                       {20U, 22U, 26U, 255U});
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 3.0F * kS, 6.0F * kS, 5.0F * kS},
+                                       {42U, 46U, 54U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 2.0F * kS, 4.0F * kS, 3.0F * kS},
+                                       {226U, 44U, 38U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - kS, 2.0F * kS, 2.0F * kS},
+                                       {18U, 20U, 24U, 255U});
+        } else if (prop.kind == kDestructibleSponsorBoard) {
+            renderer_.draw_rect_filled({cp.x - 5.0F * kS, cp.y - 2.0F * kS, 10.0F * kS, 5.0F * kS},
+                                       {28U, 32U, 38U, 255U});
+            renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 3.0F * kS},
+                                       {248U, 206U, 42U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 2.0F * kS, 2.0F * kS, 3.0F * kS},
+                                       {226U, 42U, 36U, 255U});
+            renderer_.draw_rect_filled({cp.x + kS, cp.y - 2.0F * kS, 2.0F * kS, 3.0F * kS},
+                                       {244U, 246U, 250U, 255U});
+        } else if (prop.kind == kDestructibleFuelDrum) {
+            renderer_.draw_rect_filled({cp.x - 3.0F * kS, cp.y - 4.0F * kS, 6.0F * kS, 8.0F * kS},
+                                       {30U, 24U, 26U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - 3.0F * kS, 5.0F * kS, 6.0F * kS},
+                                       {222U, 38U, 32U, 255U});
+            renderer_.draw_rect_filled({cp.x - 2.0F * kS, cp.y - kS, 5.0F * kS, 2.0F * kS},
+                                       {250U, 212U, 48U, 255U});
+            renderer_.draw_rect_filled({cp.x - kS, cp.y - 3.0F * kS, 3.0F * kS, kS},
+                                       {192U, 198U, 210U, 255U});
         } else if (is_ice_track) {
             renderer_.draw_rect_filled({cp.x - 4.0F * kS, cp.y - 2.0F * kS, 8.0F * kS, 5.0F * kS},
                                        {210U, 232U, 248U, 255U});

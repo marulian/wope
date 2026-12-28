@@ -81,11 +81,20 @@ struct TrackProp {
 
 using IslandZone = wope::OrganicZone2D;
 
+inline constexpr wope::u8 kDestructibleCone = 0U;
+inline constexpr wope::u8 kDestructibleBollard = 1U;
+inline constexpr wope::u8 kDestructibleCrate = 2U;
+inline constexpr wope::u8 kDestructibleThemeCluster = 3U;
+inline constexpr wope::u8 kDestructibleTireStack = 4U;
+inline constexpr wope::u8 kDestructibleSponsorBoard = 5U;
+inline constexpr wope::u8 kDestructibleFuelDrum = 6U;
+inline constexpr wope::u8 kDestructibleKindCount = 7U;
+
 struct DestructiblePropDef {
     wope::Vec2 pos{0.0F, 0.0F};
     wope::f32 heading{0.0F};
     wope::f32 radius{5.0F};
-    wope::u8 kind{0U};  // 0 = TrafficCone, 1 = FoamBollard, 2 = WoodenCrate, 3 = ThemeCluster
+    wope::u8 kind{0U};  // 0=Cone, 1=Bollard, 2=Crate, 3=ThemeCluster, 4=TireStack, 5=SponsorBoard, 6=FuelDrum
     wope::u8 layer{kTrackLayerGround};
 };
 
