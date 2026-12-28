@@ -824,51 +824,17 @@ struct RefinedTrackSample {
         };
     }
 
-    const wope::usize center = static_cast<wope::usize>(coarse_cell.nearest_sample) % n;
-    wope::f32 best_d_sq = 1e30F;
-    wope::usize best_i = center;
-    wope::f32 best_t = 0.0F;
-    wope::Vec2 best_ab{1.0F, 0.0F};
-    wope::f32 best_ab_len_sq = 1.0F;
-    wope::Vec2 best_diff{0.0F, 0.0F};
-
-    for (wope::i32 delta = -3; delta <= 3; ++delta) {
-        const wope::usize i =
-            static_cast<wope::usize>(static_cast<wope::i32>(center + n) + delta) % n;
-        const auto& a = track.samples[i];
-        const auto& b = track.samples[(i + 1U) % n];
-        const wope::Vec2 ab = b.pos - a.pos;
-        const wope::f32 ab_len_sq = std::max(0.0001F, wope::length_sq(ab));
-        const wope::f32 t = std::clamp(wope::dot(world_pos - a.pos, ab) / ab_len_sq, 0.0F, 1.0F);
-        const wope::Vec2 proj = a.pos + ab * t;
-        const wope::Vec2 diff = world_pos - proj;
-        const wope::f32 d_sq = wope::length_sq(diff);
-        if (d_sq < best_d_sq) {
-            best_d_sq = d_sq;
-            best_i = i;
-            best_t = t;
-            best_ab = ab;
-            best_ab_len_sq = ab_len_sq;
-            best_diff = diff;
-        }
-    }
-
-    const wope::f32 seg_len = std::sqrt(best_ab_len_sq);
-    const wope::Vec2 seg_tan = best_ab * (1.0F / seg_len);
-    const wope::Vec2 seg_norm{-seg_tan.y, seg_tan.x};
-    const wope::f32 sign = wope::dot(best_diff, seg_norm) >= 0.0F ? 1.0F : -1.0F;
-    const wope::f32 signed_off = sign * std::sqrt(best_d_sq);
+    const wope::SplineProjection2D proj =
+        track.spline.project_point_near(world_pos, coarse_cell.nearest_sample, 3U);
+    const wope::f32 signed_off = proj.signed_offset;
     const wope::f32 abs_off = std::abs(signed_off);
-
-    const auto& a = track.samples[best_i];
-    const auto& b = track.samples[(best_i + 1U) % n];
-    const wope::f32 arc_s = a.arc_s + best_t * seg_len;
-    const wope::f32 curvature = a.curvature + best_t * (b.curvature - a.curvature);
+    const wope::f32 arc_s = proj.sample.arc_s;
+    const wope::f32 curvature = proj.sample.curvature;
     const wope::f32 abs_curv = std::abs(curvature);
     const bool outside_turn = (signed_off * curvature) < 0.0F;
-    const bool is_bridge = (best_t < 0.5F) ? a.is_bridge : b.is_bridge;
-    const wope::u8 layer = (best_t < 0.5F) ? a.layer : b.layer;
-    const wope::f32 elevation = a.elevation + best_t * (b.elevation - a.elevation);
+    const bool is_bridge = track.samples[proj.nearest_sample].is_bridge;
+    const wope::u8 layer = proj.sample.layer;
+    const wope::f32 elevation = proj.sample.elevation;
     const bool is_deck = is_bridge || (layer == kTrackLayerOverpass);
 
     SurfaceType surface = SurfaceType::Grass;

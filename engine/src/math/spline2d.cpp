@@ -225,6 +225,141 @@ SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
     return out;
 }
 
+namespace {
+
+[[nodiscard]] SplineProjection2D finalize_spline_projection(
+    const std::vector<SplineSample2D>& samples, f32 total_length, usize best_i, f32 best_t,
+    f32 best_d_sq, Vec2 best_ab, f32 best_ab_len_sq, Vec2 best_diff) noexcept {
+    const usize n = samples.size();
+    const usize next_i = (best_i + 1U) % n;
+    const SplineSample2D& a = samples[best_i];
+    const SplineSample2D& b = samples[next_i];
+
+    const f32 seg_len = std::sqrt(best_ab_len_sq);
+    const Vec2 seg_tan = (seg_len > 1.0e-4F) ? (best_ab * (1.0F / seg_len)) : a.tangent;
+    const Vec2 seg_norm{-seg_tan.y, seg_tan.x};
+    const f32 sign = (dot(best_diff, seg_norm) >= 0.0F) ? 1.0F : -1.0F;
+    const f32 signed_off = sign * std::sqrt(best_d_sq);
+
+    f32 arc_s = a.arc_s + best_t * seg_len;
+    if (total_length > 0.0F && arc_s >= total_length) {
+        arc_s = std::fmod(arc_s, total_length);
+        if (arc_s < 0.0F || arc_s >= total_length) {
+            arc_s = 0.0F;
+        }
+    }
+
+    SplineSample2D smp{};
+    smp.pos = a.pos + best_ab * best_t;
+    smp.tangent = normalized(lerp(a.tangent, b.tangent, best_t));
+    if (length_sq(smp.tangent) <= 0.0F) {
+        smp.tangent = a.tangent;
+    }
+    smp.normal = Vec2{-smp.tangent.y, smp.tangent.x};
+    smp.arc_s = arc_s;
+    smp.curvature = a.curvature + (b.curvature - a.curvature) * best_t;
+    smp.layer = (best_t < 0.5F) ? a.layer : b.layer;
+    smp.elevation = a.elevation + (b.elevation - a.elevation) * best_t;
+
+    return SplineProjection2D{
+        .segment_index = best_i,
+        .nearest_sample = (best_t >= 0.5F) ? next_i : best_i,
+        .segment_t = best_t,
+        .signed_offset = signed_off,
+        .distance_sq = best_d_sq,
+        .sample = smp,
+    };
+}
+
+}  // namespace
+
+SplineProjection2D ClosedSpline2D::project_point(Vec2 point) const noexcept {
+    const usize n = samples_.size();
+    if (n == 0U) {
+        return SplineProjection2D{};
+    }
+    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+        return SplineProjection2D{.sample = samples_.front()};
+    }
+
+    f32 best_d_sq = 1.0e30F;
+    usize best_i = 0U;
+    f32 best_t = 0.0F;
+    Vec2 best_ab{1.0F, 0.0F};
+    f32 best_ab_len_sq = 1.0F;
+    Vec2 best_diff{0.0F, 0.0F};
+
+    for (usize i = 0U; i < n; ++i) {
+        const auto& a = samples_[i];
+        const auto& b = samples_[(i + 1U) % n];
+        const Vec2 ab = b.pos - a.pos;
+        const f32 ab_len_sq = std::max(0.0001F, length_sq(ab));
+        const f32 t = std::clamp(dot(point - a.pos, ab) / ab_len_sq, 0.0F, 1.0F);
+        const Vec2 proj = a.pos + ab * t;
+        const Vec2 diff = point - proj;
+        const f32 d_sq = length_sq(diff);
+        if (d_sq < best_d_sq) {
+            best_d_sq = d_sq;
+            best_i = i;
+            best_t = t;
+            best_ab = ab;
+            best_ab_len_sq = ab_len_sq;
+            best_diff = diff;
+        }
+    }
+
+    return finalize_spline_projection(samples_, total_length_, best_i, best_t, best_d_sq, best_ab,
+                                      best_ab_len_sq, best_diff);
+}
+
+SplineProjection2D ClosedSpline2D::project_point_near(Vec2 point, usize center_sample,
+                                                      usize window_radius) const noexcept {
+    const usize n = samples_.size();
+    if (n == 0U) {
+        return SplineProjection2D{};
+    }
+    if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
+        return SplineProjection2D{.sample = samples_.front()};
+    }
+    if (window_radius >= (n - 1U) / 2U) {
+        return project_point(point);
+    }
+
+    const usize center = center_sample % n;
+    const usize start = (center + n - window_radius) % n;
+    const usize count = window_radius * 2U + 1U;
+
+    f32 best_d_sq = 1.0e30F;
+    usize best_i = center;
+    f32 best_t = 0.0F;
+    Vec2 best_ab{1.0F, 0.0F};
+    f32 best_ab_len_sq = 1.0F;
+    Vec2 best_diff{0.0F, 0.0F};
+
+    for (usize step = 0U; step < count; ++step) {
+        const usize i = (start + step) % n;
+        const auto& a = samples_[i];
+        const auto& b = samples_[(i + 1U) % n];
+        const Vec2 ab = b.pos - a.pos;
+        const f32 ab_len_sq = std::max(0.0001F, length_sq(ab));
+        const f32 t = std::clamp(dot(point - a.pos, ab) / ab_len_sq, 0.0F, 1.0F);
+        const Vec2 proj = a.pos + ab * t;
+        const Vec2 diff = point - proj;
+        const f32 d_sq = length_sq(diff);
+        if (d_sq < best_d_sq) {
+            best_d_sq = d_sq;
+            best_i = i;
+            best_t = t;
+            best_ab = ab;
+            best_ab_len_sq = ab_len_sq;
+            best_diff = diff;
+        }
+    }
+
+    return finalize_spline_projection(samples_, total_length_, best_i, best_t, best_d_sq, best_ab,
+                                      best_ab_len_sq, best_diff);
+}
+
 std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
                                                            usize ramp_overlap_samples,
                                                            f32 crossing_clearance,
