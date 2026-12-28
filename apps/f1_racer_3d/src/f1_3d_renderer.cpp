@@ -876,7 +876,7 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
         const wope::Vec2 pos_sim{tf.position.x, tf.position.y};
         wope::f32 pitch = 0.0F;
         const wope::f32 base_y = world_deck_y(track, pos_sim, phys.layer, &pitch, phys.heading);
-        const wope::Vec3 world_pos = sim_to_world_pos(pos_sim, base_y + 0.015F);
+        const wope::Vec3 world_pos = sim_to_world_pos(pos_sim, base_y);
         const wope::f32 yaw = sim_heading_to_yaw(phys.heading);
         const wope::Mat4 car_tr = wope::mat4_translation(world_pos) * wope::mat4_rotation_y(yaw) *
                                   wope::mat4_rotation_z(pitch);
@@ -1079,6 +1079,9 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     }
 
     // 2. Raised 3D ocean bridges, elevated overpass viaducts & ramps, kerbs, barriers, fences, and gantry.
+    if (!scene_.bridge_deck_mesh.empty()) {
+        rasterizer_.draw_mesh(scene_.bridge_deck_mesh);
+    }
     if (!scene_.bridges_mesh.empty()) {
         wope::DrawParams3D bp{};
         bp.texture = assets_.textures.bridge_rail.view();

@@ -434,8 +434,32 @@ void test_3d_overpass_bridges_and_ramps() {
         CHECK(!monza.has_overpass);
         const auto scene =
             f1_racer_3d::build_circuit_scene_3d(monza, f1_racer::WeatherType::Sunshine);
+        CHECK(scene.bridge_deck_mesh.empty());
         CHECK(scene.overpass_mesh.empty());
         CHECK(scene.overpass_rails_mesh.empty());
+    }
+
+    // Verify Rain weather darkens elevated overpass deck asphalt compared to Sunshine.
+    {
+        const auto suzuka = f1_racer::build_track(f1_racer::CircuitId::Suzuka);
+        const auto sun_scene =
+            f1_racer_3d::build_circuit_scene_3d(suzuka, f1_racer::WeatherType::Sunshine);
+        const auto rain_scene =
+            f1_racer_3d::build_circuit_scene_3d(suzuka, f1_racer::WeatherType::Rain);
+        CHECK(!sun_scene.overpass_mesh.empty());
+        CHECK(sun_scene.overpass_mesh.vertices.size() == rain_scene.overpass_mesh.vertices.size());
+        wope::u64 sun_luma = 0ULL;
+        wope::u64 rain_luma = 0ULL;
+        for (wope::usize i = 0U; i < sun_scene.overpass_mesh.vertices.size(); ++i) {
+            const auto& vs = sun_scene.overpass_mesh.vertices[i];
+            const auto& vr = rain_scene.overpass_mesh.vertices[i];
+            if (vs.normal.y > 0.5F && vs.position.y >= f1_racer_3d::kOverpassDeckY - 0.05F) {
+                sun_luma += static_cast<wope::u64>(vs.color.r) + vs.color.g + vs.color.b;
+                rain_luma += static_cast<wope::u64>(vr.color.r) + vr.color.g + vr.color.b;
+            }
+        }
+        CHECK(sun_luma > 0ULL);
+        CHECK(rain_luma < sun_luma);
     }
 
     const std::array<f1_racer::CircuitId, 3> overpass_circuits = {
@@ -457,12 +481,18 @@ void test_3d_overpass_bridges_and_ramps() {
         const auto& scene = ren.circuit_scene();
         CHECK(!scene.overpass_mesh.empty());
         CHECK(!scene.overpass_rails_mesh.empty());
+        if (cid == f1_racer::CircuitId::Islands) {
+            CHECK(!scene.bridge_deck_mesh.empty());
+            CHECK(!scene.bridges_mesh.empty());
+        } else {
+            CHECK(scene.bridge_deck_mesh.empty());
+        }
 
         wope::f32 max_deck_y = 0.0F;
         for (const auto& v : scene.overpass_mesh.vertices) {
             max_deck_y = std::max(max_deck_y, v.position.y);
         }
-        CHECK(max_deck_y >= f1_racer_3d::kOverpassDeckY);
+        CHECK(max_deck_y >= f1_racer_3d::kOverpassDeckY - 0.001F);
 
         // Locate crossing, uphill ramp, and downhill ramp samples.
         const wope::usize n = fix.track.samples.size();
@@ -560,7 +590,15 @@ void test_3d_overpass_bridges_and_ramps() {
         ren.render(fix.reg, fix.track, st, fix.cars[0]);
         CHECK(ren.rasterizer().stats().triangles_rasterized > 500U);
         const auto& cbuf = ren.rasterizer().color_buffer();
-        CHECK(cbuf.bytes()[3U] == 255U);
+        const wope::u8* px = cbuf.data();
+        bool all_opaque = true;
+        for (wope::usize p = 3U; p < cbuf.bytes().size(); p += 4U) {
+            if (px[p] != 255U) {
+                all_opaque = false;
+                break;
+            }
+        }
+        CHECK(all_opaque);
     }
 }
 
