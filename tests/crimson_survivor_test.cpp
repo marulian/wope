@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -905,6 +906,14 @@ int test_destructible_props_smoke_and_vfx() {
         !check_prop_cell(prop_index::kEmberDecal, 12U, "ember_decal")) {
         return 111;
     }
+    for (wope::u32 stage = 0U; stage < 4U; ++stage) {
+        const wope::u32 min_px = (stage == 3U) ? 16U : 30U;
+        if (!check_prop_cell(prop_index::kSmokeBase + stage, min_px, "smoke_ash_stage") ||
+            !check_prop_cell(prop_index::kSmokeCrimsonBase + stage, min_px,
+                             "smoke_crimson_stage")) {
+            return 111;
+        }
+    }
 
     // 2. Verify arena prop slots: 14 torches + 26 gothic props = 40 total destructibles, all on
     // non-solid tiles, clear of spawn center, covering all 4 new prop kinds.
@@ -1233,6 +1242,272 @@ int test_destructible_props_smoke_and_vfx() {
     return 0;
 }
 
+int test_crimson_review_fix_regressions() {
+    using namespace crimson_survivor;
+
+    auto make_clean_sim = [](wope::ecs::World& world, wope::EventBus& events, wope::u64 seed) {
+        CrimsonSimulation sim(world.registry(), events);
+        sim.initialize_world(seed);
+        sim.start_new_run(HeroId::Hunter, seed);
+        for (wope::u32 i = 0U; i < static_cast<wope::u32>(WeaponType::Count); ++i) {
+            sim.grant_weapon_level(static_cast<WeaponType>(i), 0U);
+        }
+        sim.player().max_hp = 500.0F;
+        sim.player().hp = 500.0F;
+        sim.state().spawn_timer = 999.0F;
+        sim.state().swarm_timer = 999.0F;
+        return sim;
+    };
+
+    // 1. Major #3: Piercing projectile hits a multi-HP CrackedGravestone & WoodenCrate only once
+    // (does not drain pierce across consecutive ticks while overlapping).
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 8101ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+
+        const auto grave = sim.spawn_destructible(DestructiblePropKind::CrackedGravestone,
+                                                  {pc.x + 24.0F, pc.y}, 91U);
+        const auto crate =
+            sim.spawn_destructible(DestructiblePropKind::WoodenCrate, {pc.x + 56.0F, pc.y}, 92U);
+
+        // Slow piercing bolt (120 px/s = 2 px/tick) traverses both props across ~10+ ticks each.
+        const auto bolt = world.registry().create();
+        world.registry().emplace<wope::components::TransformComponent>(
+            bolt, wope::components::TransformComponent{
+                      .position = {pc.x + 4.0F - 8.0F, pc.y - 8.0F, 0.0F}});
+        world.registry().emplace<ProjectileComponent>(
+            bolt, ProjectileComponent{
+                      .source_weapon = WeaponType::MagicWand,
+                      .velocity = {120.0F, 0.0F},
+                      .damage = 8.0F,
+                      .radius = 4.5F,
+                      .knockback = 40.0F,
+                      .lifetime = 1.5F,
+                      .pierce_left = 3,
+                      .evolved = false,
+                  });
+
+        for (int f = 0; f < 40; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+
+        if (!world.registry().valid(bolt)) {
+            std::fprintf(stderr, "Piercing bolt burned all pierce charges on multi-HP props\n");
+            return 140;
+        }
+        const auto& proj = world.registry().get<ProjectileComponent>(bolt);
+        const auto& gdp = world.registry().get<DestructiblePropComponent>(grave);
+        const auto& cdp = world.registry().get<DestructiblePropComponent>(crate);
+        if (proj.pierce_left != 1 || proj.last_hit != crate ||
+            std::abs(gdp.hp - (gdp.max_hp - 8.0F)) > 0.01F ||
+            std::abs(cdp.hp - (cdp.max_hp - 8.0F)) > 0.01F) {
+            std::fprintf(stderr,
+                         "Piercing projectile multi-hit prop (pierce=%d, grave_hp=%.1f, crate_hp=%.1f)\n",
+                         proj.pierce_left, static_cast<double>(gdp.hp),
+                         static_cast<double>(cdp.hp));
+            return 141;
+        }
+    }
+
+    // 2. Major #4: OrbitalBible respects orbital_hit_cd on multi-HP props (no 60 Hz melting).
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 8102ULL);
+        sim.grant_weapon_level(WeaponType::OrbitalBible, 1U);
+        sim.inventory().orbital_active_timer = 3.0F;
+        sim.inventory().orbital_angle = 0.0F;
+
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        // Orbit radius at Lv 1 is 36.0F; place CrackedGravestone (24 HP) right on angle ~0.
+        const auto grave = sim.spawn_destructible(DestructiblePropKind::CrackedGravestone,
+                                                  {pc.x + 36.0F, pc.y}, 93U);
+
+        // Step 5 consecutive frames (~0.083s < 0.32s cooldown); Grimoire overlaps all 5 ticks.
+        for (int f = 0; f < 5; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+
+        if (!world.registry().valid(grave)) {
+            std::fprintf(stderr, "OrbitalBible destroyed CrackedGravestone immediately\n");
+            return 142;
+        }
+        const wope::f32 expected_dmg = 14.0F * sim.compute_player_stats().might_mult;
+        const auto& dp = world.registry().get<DestructiblePropComponent>(grave);
+        if (dp.state != DestructibleState::Damaged || dp.orbital_hit_cd <= 0.15F ||
+            std::abs(dp.hp - (dp.max_hp - expected_dmg)) > 0.05F) {
+            std::fprintf(stderr,
+                         "OrbitalBible failed to enforce orbital_hit_cd on prop "
+                         "(state=%u, hp=%.1f, cd=%.3f)\n",
+                         static_cast<unsigned>(dp.state), static_cast<double>(dp.hp),
+                         static_cast<double>(dp.orbital_hit_cd));
+            return 143;
+        }
+    }
+
+    // 3. Minor #6 & #7: Barrel-to-barrel chain detonation breaks both safely without infinite
+    // recursion, does NOT attribute damage to WeaponType::Lightning, and suppresses barrel XP
+    // loot if blast kills FinalBoss -> Victory.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 8103ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const wope::Vec2 b1_pos{pc.x + 64.0F, pc.y};
+        const wope::Vec2 b2_pos{pc.x + 88.0F, pc.y};
+
+        const auto barrel1 =
+            sim.spawn_destructible(DestructiblePropKind::CursedBarrel, b1_pos, 94U);
+        const auto barrel2 =
+            sim.spawn_destructible(DestructiblePropKind::CursedBarrel, b2_pos, 95U);
+        (void)sim.spawn_enemy(EnemyKind::Skeleton, {b1_pos.x - 18.0F, b1_pos.y});
+        (void)sim.spawn_enemy(EnemyKind::Skeleton, {b2_pos.x + 18.0F, b2_pos.y});
+
+        sim.damage_destructible(barrel1, 30.0F);
+        if (!world.registry().valid(barrel1) || !world.registry().valid(barrel2) ||
+            world.registry().get<DestructiblePropComponent>(barrel1).state !=
+                DestructibleState::Breaking ||
+            world.registry().get<DestructiblePropComponent>(barrel2).state !=
+                DestructibleState::Breaking) {
+            std::fprintf(stderr, "Barrel-to-barrel chain did not break both barrels cleanly\n");
+            return 144;
+        }
+        if (sim.state().kill_count < 2U) {
+            std::fprintf(stderr, "Chained barrels did not kill nearby enemies (kills=%u)\n",
+                         sim.state().kill_count);
+            return 145;
+        }
+        const wope::u64 lightning_dmg =
+            sim.state().weapon_damage[static_cast<wope::usize>(WeaponType::Lightning)];
+        if (lightning_dmg != 0ULL) {
+            std::fprintf(stderr,
+                         "CursedBarrel blast erroneously attributed %llu dmg to Lightning\n",
+                         static_cast<unsigned long long>(lightning_dmg));
+            return 146;
+        }
+
+        // Victory guard: barrel killing FinalBoss must transition to Victory and NOT spawn loot.
+        const auto boss_ent = sim.spawn_enemy(EnemyKind::FinalBoss, {pc.x - 64.0F, pc.y});
+        world.registry().get<EnemyComponent>(boss_ent).hp = 10.0F;
+        sim.state().final_boss_spawned = true;
+        sim.state().final_boss_entity = boss_ent;
+        const auto boss_barrel =
+            sim.spawn_destructible(DestructiblePropKind::CursedBarrel, {pc.x - 48.0F, pc.y}, 96U);
+        const wope::u32 gems_before = sim.active_gem_count();
+
+        sim.damage_destructible(boss_barrel, 30.0F);
+        if (sim.state().phase != GamePhase::Victory || !sim.state().final_boss_defeated) {
+            std::fprintf(stderr, "CursedBarrel killing FinalBoss did not trigger Victory\n");
+            return 147;
+        }
+        if (sim.active_gem_count() != gems_before) {
+            std::fprintf(stderr, "CursedBarrel spawned XP loot after Victory transition\n");
+            return 148;
+        }
+    }
+
+    // 4. Prop/torch respawn after Rubble cleanup & start_new_run transient VFX reset.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 8104ULL);
+
+        // Break enough torches (< 10) and non-torch props (< 22) so respawn thresholds trigger.
+        std::vector<entt::entity> torches_to_break{};
+        std::vector<entt::entity> props_to_break{};
+        for (auto e : world.registry().view<DestructiblePropComponent>()) {
+            const auto& dp = world.registry().get<DestructiblePropComponent>(e);
+            if (dp.is_torch_slot && torches_to_break.size() < 3U) {
+                torches_to_break.push_back(e);
+            } else if (!dp.is_torch_slot && dp.kind != DestructiblePropKind::CursedBarrel &&
+                       props_to_break.size() < 6U) {
+                props_to_break.push_back(e);
+            }
+        }
+        for (auto e : torches_to_break) {
+            sim.damage_destructible(e, 50.0F);
+        }
+        for (auto e : props_to_break) {
+            sim.damage_destructible(e, 50.0F);
+        }
+
+        // Step past Breaking (~0.44s) + Rubble (~2.30s) cleanup (~3.2s total).
+        sim.state().torch_respawn_timer = 99.0F;
+        sim.state().prop_respawn_timer = 99.0F;
+        for (int f = 0; f < 195; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+
+        auto count_live = [&](bool torch_only) -> wope::u32 {
+            wope::u32 n = 0U;
+            for (auto e : world.registry().view<DestructiblePropComponent>()) {
+                const auto& dp = world.registry().get<DestructiblePropComponent>(e);
+                if (dp.is_torch_slot == torch_only &&
+                    (dp.state == DestructibleState::Intact ||
+                     dp.state == DestructibleState::Damaged)) {
+                    ++n;
+                }
+            }
+            return n;
+        };
+
+        const wope::u32 torches_before = count_live(true);
+        const wope::u32 props_before = count_live(false);
+
+        // Trigger both respawn timers.
+        sim.state().torch_respawn_timer = 0.01F;
+        sim.state().prop_respawn_timer = 0.01F;
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+
+        if (count_live(true) != torches_before + 1U || count_live(false) != props_before + 1U) {
+            std::fprintf(stderr,
+                         "Prop/torch respawn failed after rubble cleanup "
+                         "(torches %u->%u, props %u->%u)\n",
+                         torches_before, count_live(true), props_before, count_live(false));
+            return 149;
+        }
+
+        // Populate transient VFX then verify start_new_run clears all of them cleanly.
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto barrel =
+            sim.spawn_destructible(DestructiblePropKind::CursedBarrel, {pc.x + 30.0F, pc.y}, 97U);
+        (void)sim.spawn_enemy(EnemyKind::Skeleton, {pc.x + 20.0F, pc.y});
+        sim.damage_destructible(barrel, 50.0F);
+        sim.step(PlayerInputState{.move_dir = {1.0F, 0.0F}, .dash_pressed = true}, 1.0F / 60.0F);
+
+        if (sim.smoke_puffs().empty() || sim.impact_flashes().empty() ||
+            sim.radial_bursts().empty() || sim.pulse_rings().empty() || sim.explosions().empty() ||
+            sim.particles().empty()) {
+            std::fprintf(stderr, "Expected transient VFX to be populated before start_new_run\n");
+            return 150;
+        }
+
+        sim.start_new_run(HeroId::Arcanist, 8105ULL);
+        if (!sim.smoke_puffs().empty() || !sim.impact_flashes().empty() ||
+            !sim.radial_bursts().empty() || !sim.pulse_rings().empty() ||
+            !sim.explosions().empty() || !sim.slash_fx().empty() || !sim.lightning_fx().empty() ||
+            !sim.dash_telegraphs().empty() || !sim.particles().empty() ||
+            !sim.floating_text().empty() || sim.state().speedlines_timer > 0.0F ||
+            sim.state().lightning_flash_timer > 0.0F || sim.state().impact_flash_timer > 0.0F) {
+            std::fprintf(stderr, "start_new_run failed to clear all transient VFX buffers\n");
+            return 151;
+        }
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1264,6 +1539,9 @@ int main() {
         return r;
     }
     if (const int r = test_destructible_props_smoke_and_vfx(); r != 0) {
+        return r;
+    }
+    if (const int r = test_crimson_review_fix_regressions(); r != 0) {
         return r;
     }
     std::printf("wope_crimson_survivor_test: ALL CHECKS PASSED\n");

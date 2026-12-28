@@ -3,7 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "cs_art.hpp"
 #include "wope/ecs/components/camera.hpp"
@@ -657,7 +662,9 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
                     }
                 }
                 for (wope::u32 i = 0U; i < flock_size; ++i) {
-                    const wope::f32 angle = (static_cast<wope::f32>(i) / flock_size) * wope::kTwoPi;
+                    const wope::f32 angle =
+                        (static_cast<wope::f32>(i) / static_cast<wope::f32>(flock_size)) *
+                        wope::kTwoPi;
                     const wope::Vec2 offset{std::cos(angle) * 18.0F, std::sin(angle) * 18.0F};
                     (void)spawn_enemy(swarm_kind,
                                       {std::clamp(flock_center.x + offset.x, 32.0F,
@@ -1458,11 +1465,11 @@ void CrimsonSimulation::update_orbitals(const ComputedPlayerStats& stats, wope::
     const wope::f32 dmg =
         (evolved ? 34.0F : (14.0F + 5.0F * static_cast<wope::f32>(level - 1U))) * stats.might_mult;
 
-    std::vector<entt::entity> enemies{};
+    scratch_enemies_.clear();
     for (auto e : reg_.view<EnemyComponent>()) {
-        enemies.push_back(e);
+        scratch_enemies_.push_back(e);
     }
-    for (auto e : enemies) {
+    for (auto e : scratch_enemies_) {
         if (!reg_.valid(e)) {
             continue;
         }
@@ -1486,19 +1493,20 @@ void CrimsonSimulation::update_orbitals(const ComputedPlayerStats& stats, wope::
         }
     }
 
-    std::vector<entt::entity> props{};
+    scratch_props_.clear();
     for (auto t : reg_.view<DestructiblePropComponent>()) {
         const auto& dp = reg_.get<DestructiblePropComponent>(t);
         if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
-            props.push_back(t);
+            scratch_props_.push_back(t);
         }
     }
-    for (auto t : props) {
+    for (auto t : scratch_props_) {
         if (!reg_.valid(t)) {
             continue;
         }
-        const auto& dp = reg_.get<DestructiblePropComponent>(t);
-        if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
+        auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if ((dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) ||
+            dp.orbital_hit_cd > 0.0F) {
             continue;
         }
         const auto& ttf = reg_.get<wope::components::TransformComponent>(t);
@@ -1508,6 +1516,7 @@ void CrimsonSimulation::update_orbitals(const ComputedPlayerStats& stats, wope::
             const wope::f32 dx = tc.x - orb.pos.x;
             const wope::f32 dy = tc.y - orb.pos.y;
             if (dx * dx + dy * dy <= reach * reach) {
+                dp.orbital_hit_cd = evolved ? 0.24F : 0.32F;
                 damage_destructible(t, dmg);
                 break;
             }
@@ -1636,24 +1645,24 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
     const auto& tm = reg_.get<wope::components::TilemapComponent>(tilemap_entity_);
 
     // 1. Player projectiles
-    std::vector<entt::entity> doomed{};
-    std::vector<entt::entity> projs{};
+    scratch_doomed_.clear();
+    scratch_projectiles_.clear();
     for (auto e : reg_.view<ProjectileComponent>()) {
-        projs.push_back(e);
+        scratch_projectiles_.push_back(e);
     }
-    std::vector<entt::entity> enemies{};
+    scratch_enemies_.clear();
     for (auto e : reg_.view<EnemyComponent>()) {
-        enemies.push_back(e);
+        scratch_enemies_.push_back(e);
     }
-    std::vector<entt::entity> props{};
+    scratch_props_.clear();
     for (auto t : reg_.view<DestructiblePropComponent>()) {
         const auto& dp = reg_.get<DestructiblePropComponent>(t);
         if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
-            props.push_back(t);
+            scratch_props_.push_back(t);
         }
     }
 
-    for (auto p_ent : projs) {
+    for (auto p_ent : scratch_projectiles_) {
         if (!reg_.valid(p_ent)) {
             continue;
         }
@@ -1675,13 +1684,13 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
                 emit_burst_particles(pos, wope::Color{188U, 198U, 220U, 255U}, 3U, 18.0F, 52.0F,
                                      0.18F);
             }
-            doomed.push_back(p_ent);
+            scratch_doomed_.push_back(p_ent);
             continue;
         }
 
         // Check enemy collisions.
         bool destroyed = false;
-        for (auto e : enemies) {
+        for (auto e : scratch_enemies_) {
             if (!reg_.valid(e) || e == proj.last_hit) {
                 continue;
             }
@@ -1699,7 +1708,7 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
                 proj.last_hit = e;
                 --proj.pierce_left;
                 if (proj.pierce_left <= 0) {
-                    doomed.push_back(p_ent);
+                    scratch_doomed_.push_back(p_ent);
                     destroyed = true;
                     break;
                 }
@@ -1709,9 +1718,9 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
             continue;
         }
 
-        // Check destructible prop collisions.
-        for (auto t : props) {
-            if (!reg_.valid(t)) {
+        // Check destructible prop collisions (single-hit per prop via last_hit, matching enemies).
+        for (auto t : scratch_props_) {
+            if (!reg_.valid(t) || t == proj.last_hit) {
                 continue;
             }
             const auto& dp = reg_.get<DestructiblePropComponent>(t);
@@ -1724,17 +1733,18 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
             const wope::f32 dy = tc.y - pos.y;
             const wope::f32 reach = proj.radius + dp.radius;
             if (dx * dx + dy * dy <= reach * reach) {
+                proj.last_hit = t;
                 damage_destructible(t, proj.damage);
                 --proj.pierce_left;
                 if (proj.pierce_left <= 0) {
-                    doomed.push_back(p_ent);
+                    scratch_doomed_.push_back(p_ent);
                     break;
                 }
             }
         }
     }
 
-    for (auto e : doomed) {
+    for (auto e : scratch_doomed_) {
         if (reg_.valid(e)) {
             reg_.destroy(e);
         }
@@ -1743,7 +1753,7 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
     // 2. Enemy projectiles (Cultist & Boss orbs)
     const auto& ptf = reg_.get<wope::components::TransformComponent>(player_entity_);
     const wope::Vec2 pc = entity_center(ptf);
-    std::vector<entt::entity> doomed_ep{};
+    scratch_doomed_.clear();
     auto ep_view = reg_.view<EnemyProjectileComponent, wope::components::TransformComponent>();
     for (auto e : ep_view) {
         auto& ep = ep_view.get<EnemyProjectileComponent>(e);
@@ -1758,7 +1768,7 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
         if (ep.lifetime <= 0.0F || (!ep.from_boss && tm.is_tile_solid(tx, ty)) ||
             pos.x < 16.0F || pos.y < 16.0F || pos.x > kArenaWidthF - 16.0F ||
             pos.y > kArenaHeightF - 16.0F) {
-            doomed_ep.push_back(e);
+            scratch_doomed_.push_back(e);
             continue;
         }
 
@@ -1767,10 +1777,10 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
         const wope::f32 reach = ep.radius + kPlayerRadius;
         if (dx * dx + dy * dy <= reach * reach) {
             damage_player(ep.damage);
-            doomed_ep.push_back(e);
+            scratch_doomed_.push_back(e);
         }
     }
-    for (auto e : doomed_ep) {
+    for (auto e : scratch_doomed_) {
         if (reg_.valid(e)) {
             reg_.destroy(e);
         }
@@ -2372,7 +2382,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
 
 void CrimsonSimulation::damage_enemy(entt::entity entity, wope::f32 amount,
                                      WeaponType source_weapon, wope::Vec2 knockback_vec,
-                                     bool is_crit) {
+                                     bool is_crit, bool record_weapon_damage) {
     if (!reg_.valid(entity) || !reg_.all_of<EnemyComponent>(entity)) {
         return;
     }
@@ -2388,8 +2398,10 @@ void CrimsonSimulation::damage_enemy(entt::entity entity, wope::f32 amount,
     ec.knockback_vel.x += knockback_vec.x * kb_scale;
     ec.knockback_vel.y += knockback_vec.y * kb_scale;
 
-    state().weapon_damage[static_cast<wope::usize>(source_weapon)] +=
-        static_cast<wope::u64>(std::round(final_dmg));
+    if (record_weapon_damage) {
+        state().weapon_damage[static_cast<wope::usize>(source_weapon)] +=
+            static_cast<wope::u64>(std::round(final_dmg));
+    }
 
     push_damage_number(
         {pos.x + (rng_.next_unit_f32() - 0.5F) * 8.0F, pos.y - (ec.is_boss ? 14.0F : 7.0F)},
@@ -2804,21 +2816,28 @@ void CrimsonSimulation::begin_destructible_break(entt::entity entity) {
     if (!reg_.valid(entity) || !reg_.all_of<DestructiblePropComponent>(entity)) {
         return;
     }
-    auto& dp = reg_.get<DestructiblePropComponent>(entity);
-    if (dp.state == DestructibleState::Breaking || dp.state == DestructibleState::Rubble) {
-        return;
+
+    DestructiblePropKind kind = DestructiblePropKind::TorchBrazier;
+    bool should_spawn_loot = false;
+    wope::Vec2 pos{};
+    {
+        auto& dp = reg_.get<DestructiblePropComponent>(entity);
+        if (dp.state == DestructibleState::Breaking || dp.state == DestructibleState::Rubble) {
+            return;
+        }
+        kind = dp.kind;
+        should_spawn_loot = !dp.loot_spawned;
+        const auto& tf = reg_.get<wope::components::TransformComponent>(entity);
+        pos = entity_center(tf);
+
+        // Transition into multi-frame progressive destruction animation (never instant pop-out!).
+        dp.state = DestructibleState::Breaking;
+        dp.hp = 0.0F;
+        dp.anim_timer = 0.0F;
+        dp.smoke_emit_timer = 0.16F;
+        dp.shake_timer = 0.16F;
+        dp.loot_spawned = true;
     }
-
-    const DestructiblePropKind kind = dp.kind;
-    const auto& tf = reg_.get<wope::components::TransformComponent>(entity);
-    const wope::Vec2 pos = entity_center(tf);
-
-    // Transition into multi-frame progressive destruction animation (never instant pop-out!).
-    dp.state = DestructibleState::Breaking;
-    dp.hp = 0.0F;
-    dp.anim_timer = 0.0F;
-    dp.smoke_emit_timer = 0.16F;
-    dp.shake_timer = 0.16F;
 
     if (reg_.all_of<wope::components::SpriteComponent>(entity)) {
         auto& sp = reg_.get<wope::components::SpriteComponent>(entity);
@@ -2941,9 +2960,9 @@ void CrimsonSimulation::begin_destructible_break(entt::entity entity) {
             break;
     }
 
-    // Spawn loot once (preserving exact Torch Brazier loot table!).
-    if (!dp.loot_spawned) {
-        dp.loot_spawned = true;
+    // Spawn loot once (preserving exact Torch Brazier loot table!), skipping if a barrel blast
+    // already vanquished FinalBoss and transitioned to Victory.
+    if (should_spawn_loot && state().phase != GamePhase::Victory) {
         const wope::u32 roll = rng_.next_range(100U);
         switch (kind) {
             case DestructiblePropKind::TorchBrazier:
@@ -3061,7 +3080,7 @@ void CrimsonSimulation::detonate_cursed_barrel(wope::Vec2 center) {
         if (dx * dx + dy * dy <= reach * reach) {
             const wope::Vec2 dir = normalize_or_default({dx, dy});
             damage_enemy(e, blast_dmg, WeaponType::Lightning, {dir.x * 135.0F, dir.y * 135.0F},
-                         true);
+                         true, false);
         }
     }
 
@@ -3503,6 +3522,9 @@ void CrimsonSimulation::update_destructibles(wope::f32 dt) {
 
         if (dp.hit_flash_timer > 0.0F) {
             dp.hit_flash_timer = std::max(0.0F, dp.hit_flash_timer - dt);
+        }
+        if (dp.orbital_hit_cd > 0.0F) {
+            dp.orbital_hit_cd = std::max(0.0F, dp.orbital_hit_cd - dt);
         }
         if (dp.shake_timer > 0.0F) {
             dp.shake_timer = std::max(0.0F, dp.shake_timer - dt);

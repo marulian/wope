@@ -1,7 +1,10 @@
 #include "cs_arena.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 #include "wope/core/rng.hpp"
 
