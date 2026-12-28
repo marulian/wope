@@ -4522,5 +4522,801 @@ int main() {
             dummy_renderer, wope::RectF{0.0F, 24.0F, 480.0F, kNaN}, 0.9F, 2.0F);
     }
 
+    // 116. Shared kBayer4x4, bayer4x4_pass, and cutout-safe RGB color math.
+    {
+        static_assert(wope::kBayer4x4.size() == 16U);
+        static_assert(!wope::bayer4x4_pass(0U, 0U, 0U));
+        static_assert(wope::bayer4x4_pass(0U, 0U, 1U));
+        static_assert(wope::bayer4x4_pass(3U, 3U, 16U));
+        static_assert(wope::bayer4x4_pass(3U, 3U, 25U));
+        static_assert(wope::scale_color_rgb(wope::Color{100U, 150U, 200U, 255U}, 0.5F, 2.0F, 0.25F) ==
+                      wope::Color{50U, 255U, 50U, 255U});
+        static_assert(wope::shade_color(wope::Color{200U, 100U, 50U, 0U}, 0.5F) ==
+                      wope::Color{100U, 50U, 25U, 0U});
+        static_assert(wope::lerp_color_rgb(wope::Color{0U, 100U, 200U, 0U},
+                                           wope::Color{100U, 200U, 0U, 0U}, 0.5F) ==
+                      wope::Color{50U, 150U, 100U, 255U});
+
+        // Verify exact ordered coverage count == level for every level in 0..16 across a 4x4 tile.
+        for (wope::u8 lvl = 0U; lvl <= 16U; ++lvl) {
+            wope::u32 passed = 0U;
+            for (wope::u32 y = 0U; y < 4U; ++y) {
+                for (wope::u32 x = 0U; x < 4U; ++x) {
+                    if (wope::bayer4x4_pass(x, y, lvl)) {
+                        ++passed;
+                    }
+                }
+            }
+            if (passed != static_cast<wope::u32>(lvl)) {
+                return 116;
+            }
+        }
+
+        // Runtime edge/NaN checks for color math.
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        const wope::f32 kInf = std::numeric_limits<wope::f32>::infinity();
+        const wope::Color nan_scaled =
+            wope::scale_color_rgb(wope::Color{120U, 120U, 120U, 255U}, kNaN, -2.0F, kInf);
+        if (nan_scaled != wope::Color{0U, 0U, 255U, 255U}) {
+            return 116;
+        }
+        const wope::Color lerp_lo = wope::lerp_color_rgb(
+            wope::Color{10U, 20U, 30U, 0U}, wope::Color{210U, 220U, 230U, 0U}, kNaN);
+        const wope::Color lerp_hi = wope::lerp_color_rgb(
+            wope::Color{10U, 20U, 30U, 0U}, wope::Color{210U, 220U, 230U, 0U}, 5.0F, 0U);
+        if (lerp_lo != wope::Color{10U, 20U, 30U, 255U} ||
+            lerp_hi != wope::Color{210U, 220U, 230U, 0U}) {
+            return 116;
+        }
+    }
+
+    // 117. PixelBuffer::fill_rect_bayer, fill_circle_bayer, and bake_smoke_puff_strip.
+    {
+        const wope::Color solid{240U, 180U, 90U, 255U};
+        wope::PixelBuffer rect_buf(16U, 16U, wope::Color{0U, 0U, 0U, 0U});
+        rect_buf.fill_rect_bayer(0, 0, 16, 16, solid, 0U);
+        auto count_opaque = [](const wope::PixelBuffer& b, wope::u32 x0, wope::u32 y0, wope::u32 w,
+                               wope::u32 h) -> wope::u32 {
+            wope::u32 n = 0U;
+            for (wope::u32 y = y0; y < y0 + h; ++y) {
+                for (wope::u32 x = x0; x < x0 + w; ++x) {
+                    if (b.get_pixel(static_cast<wope::i32>(x), static_cast<wope::i32>(y)).a == 255U) {
+                        ++n;
+                    }
+                }
+            }
+            return n;
+        };
+        if (count_opaque(rect_buf, 0U, 0U, 16U, 16U) != 0U) {
+            return 117;
+        }
+        rect_buf.fill_rect_bayer(0, 0, 16, 16, solid, 8U);
+        if (count_opaque(rect_buf, 0U, 0U, 16U, 16U) != 128U) {
+            return 117;
+        }
+        rect_buf.fill_rect_bayer(-4, -4, 32, 32, solid, 16U);
+        if (count_opaque(rect_buf, 0U, 0U, 16U, 16U) != 256U) {
+            return 117;
+        }
+
+        wope::PixelBuffer circ_buf(32U, 32U, wope::Color{0U, 0U, 0U, 0U});
+        circ_buf.fill_circle_bayer(16, 16, 10, solid, 0U);
+        if (count_opaque(circ_buf, 0U, 0U, 32U, 32U) != 0U) {
+            return 117;
+        }
+        circ_buf.fill_circle_bayer(16, 16, 10, solid, 8U);
+        const wope::u32 half_circle_px = count_opaque(circ_buf, 0U, 0U, 32U, 32U);
+        wope::PixelBuffer circ_full(32U, 32U, wope::Color{0U, 0U, 0U, 0U});
+        circ_full.fill_circle_bayer(16, 16, 10, solid, 16U);
+        const wope::u32 full_circle_px = count_opaque(circ_full, 0U, 0U, 32U, 32U);
+        if (half_circle_px == 0U || half_circle_px >= full_circle_px) {
+            return 117;
+        }
+        // Verify every written circle pixel obeys circle equation and Bayer mask.
+        for (wope::i32 y = 0; y < 32; ++y) {
+            for (wope::i32 x = 0; x < 32; ++x) {
+                if (circ_buf.get_pixel(x, y).a == 255U) {
+                    const wope::i32 dx = x - 16;
+                    const wope::i32 dy = y - 16;
+                    if (dx * dx + dy * dy > 100 ||
+                        !wope::bayer4x4_pass(static_cast<wope::u32>(x), static_cast<wope::u32>(y),
+                                             8U)) {
+                        return 117;
+                    }
+                }
+            }
+        }
+
+        // Smoke puff strip: strict cutout alpha (0 or 255 only), even when inputs/buffer had semi-alpha.
+        wope::PixelBuffer smoke_buf(64U, 16U, wope::Color{50U, 50U, 50U, 99U});
+        const wope::Color dark_c{48U, 44U, 46U, 42U};
+        const wope::Color mid_c{124U, 122U, 128U, 120U};
+        const wope::Color light_c{216U, 218U, 224U, 200U};
+        smoke_buf.bake_smoke_puff_strip(0, 0, 16, dark_c, mid_c, light_c);
+
+        std::array<wope::u32, 4> stage_counts{};
+        bool saw_dark_in_stage0 = false;
+        bool saw_light_in_stage3 = false;
+        for (wope::u32 s = 0U; s < 4U; ++s) {
+            for (wope::u32 y = 0U; y < 16U; ++y) {
+                for (wope::u32 x = s * 16U; x < (s + 1U) * 16U; ++x) {
+                    const wope::Color px =
+                        smoke_buf.get_pixel(static_cast<wope::i32>(x), static_cast<wope::i32>(y));
+                    if (px.a != 0U && px.a != 255U) {
+                        return 117;
+                    }
+                    if (px.a == 255U) {
+                        ++stage_counts[s];
+                        if (s == 0U && px.r == dark_c.r && px.g == dark_c.g && px.b == dark_c.b) {
+                            saw_dark_in_stage0 = true;
+                        }
+                        if (s == 3U && px.r == light_c.r && px.g == light_c.g &&
+                            px.b == light_c.b) {
+                            saw_light_in_stage3 = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!(stage_counts[0] > stage_counts[1] && stage_counts[1] > stage_counts[2] &&
+              stage_counts[2] > stage_counts[3] && stage_counts[3] > 0U) ||
+            !saw_dark_in_stage0 || !saw_light_in_stage3) {
+            return 117;
+        }
+    }
+
+    // 118. compute_bayer_fade_level, apply_bayer_fade, and Atmosphere3D + apply_atmosphere.
+    {
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        if (wope::compute_bayer_fade_level(0.50F, 0.65F, 16U, 0U) != 16U ||
+            wope::compute_bayer_fade_level(1.00F, 0.65F, 16U, 0U) != 0U ||
+            wope::compute_bayer_fade_level(0.50F, 0.00F, 16U, 0U) != 8U ||
+            wope::compute_bayer_fade_level(1.00F, 0.68F, 14U, 2U) != 2U ||
+            wope::compute_bayer_fade_level(0.84F, 0.68F, 14U, 2U) != 8U ||
+            wope::compute_bayer_fade_level(kNaN, 0.65F, 12U, 0U) != 12U ||
+            wope::compute_bayer_fade_level(0.95F, 0.50F, 10U, 14U) != 10U) {
+            return 118;
+        }
+
+        wope::DrawParams3D dp{};
+        if (!wope::apply_bayer_fade(dp, 0.20F, 0.65F, 16U, 0U) || dp.dither_stipple ||
+            dp.dither_level != 16U) {
+            return 118;
+        }
+        if (!wope::apply_bayer_fade(dp, 0.825F, 0.65F, 16U, 0U) || !dp.dither_stipple ||
+            dp.dither_level != 8U) {
+            return 118;
+        }
+        if (wope::apply_bayer_fade(dp, 1.0F, 0.65F, 16U, 0U) || dp.dither_level != 0U) {
+            return 118;
+        }
+
+        wope::Rasterizer3D rast(32U, 32U);
+        wope::Atmosphere3D atm{};
+        atm.sky_top = wope::Color{12U, 24U, 64U, 255U};
+        atm.sky_bottom = wope::Color{120U, 160U, 210U, 255U};
+        atm.light.direction = {0.0F, 1.0F, 0.0F};
+        atm.light.sun_color = wope::Color{255U, 40U, 40U, 255U};
+        atm.light.ambient_strength = 0.0F;
+        atm.light.diffuse_strength = 1.0F;
+        rast.apply_atmosphere(atm);
+        const wope::Color top_px = rast.color_buffer().get_pixel(16, 0);
+        const wope::Color bot_px = rast.color_buffer().get_pixel(16, 31);
+        if (top_px != atm.sky_top || bot_px != atm.sky_bottom) {
+            return 118;
+        }
+        // Confirm atmosphere.light took effect by drawing a white lit plane.
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 4.0F, 4.0F};
+        cam.target = {0.0F, 0.0F, 0.0F};
+        rast.set_camera(cam);
+        wope::Mesh3D plane{};
+        plane.append_plane_xz({0.0F, 0.0F, 0.0F}, {3.0F, 3.0F}, wope::Color{255U, 255U, 255U, 255U});
+        rast.draw_mesh(plane);
+        const wope::Color lit_px = rast.color_buffer().get_pixel(16, 16);
+        if (lit_px.r < 200U || lit_px.g > 80U || lit_px.a != 255U) {
+            return 118;
+        }
+    }
+
+    // 119. Structural procedural Mesh3D builders (CCW outward winding, unit normals, guards).
+    {
+        auto verify_ccw_and_normals = [](const wope::Mesh3D& m) -> bool {
+            if (m.vertices.empty() || m.indices.empty() || (m.indices.size() % 3U) != 0U) {
+                return false;
+            }
+            for (const auto& v : m.vertices) {
+                const wope::f32 nlen = wope::length(v.normal);
+                if (!std::isfinite(nlen) || std::abs(nlen - 1.0F) > 1.0e-3F) {
+                    return false;
+                }
+            }
+            for (wope::usize i = 0U; i < m.indices.size(); i += 3U) {
+                const wope::u32 i0 = m.indices[i + 0U];
+                const wope::u32 i1 = m.indices[i + 1U];
+                const wope::u32 i2 = m.indices[i + 2U];
+                if (i0 >= m.vertices.size() || i1 >= m.vertices.size() || i2 >= m.vertices.size()) {
+                    return false;
+                }
+                const auto& v0 = m.vertices[i0];
+                const auto& v1 = m.vertices[i1];
+                const auto& v2 = m.vertices[i2];
+                const wope::Vec3 face_cross =
+                    wope::cross(v1.position - v0.position, v2.position - v0.position);
+                const wope::Vec3 avg_n = v0.normal + v1.normal + v2.normal;
+                if (wope::dot(face_cross, avg_n) <= 0.0F) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        // 119a. append_cylinder_axis for X, Y, Z axes.
+        const wope::Color cyl_col{200U, 210U, 220U, 255U};
+        for (wope::Axis3D ax : {wope::Axis3D::X, wope::Axis3D::Y, wope::Axis3D::Z}) {
+            wope::Mesh3D cyl{};
+            cyl.append_cylinder_axis({1.0F, 2.0F, 3.0F}, 0.5F, 4.0F, 10U, ax, cyl_col, true, true);
+            if (!verify_ccw_and_normals(cyl)) {
+                return 119;
+            }
+            wope::f32 min_x = 1e9F, max_x = -1e9F, min_y = 1e9F, max_y = -1e9F, min_z = 1e9F,
+                      max_z = -1e9F;
+            for (const auto& v : cyl.vertices) {
+                min_x = std::min(min_x, v.position.x);
+                max_x = std::max(max_x, v.position.x);
+                min_y = std::min(min_y, v.position.y);
+                max_y = std::max(max_y, v.position.y);
+                min_z = std::min(min_z, v.position.z);
+                max_z = std::max(max_z, v.position.z);
+            }
+            const wope::f32 span_x = max_x - min_x;
+            const wope::f32 span_y = max_y - min_y;
+            const wope::f32 span_z = max_z - min_z;
+            if (ax == wope::Axis3D::X && (std::abs(span_x - 4.0F) > 0.01F || span_y > 1.05F)) {
+                return 119;
+            }
+            if (ax == wope::Axis3D::Y && (std::abs(span_y - 4.0F) > 0.01F || span_x > 1.05F)) {
+                return 119;
+            }
+            if (ax == wope::Axis3D::Z && (std::abs(span_z - 4.0F) > 0.01F || span_x > 1.05F)) {
+                return 119;
+            }
+        }
+        wope::Mesh3D bad_cyl{};
+        bad_cyl.append_cylinder_axis({0.0F, 0.0F, 0.0F}, -1.0F, 2.0F, 8U, wope::Axis3D::Z, cyl_col);
+        if (!bad_cyl.empty()) {
+            return 119;
+        }
+
+        // 119b. append_subdivided_plane_xz.
+        wope::Mesh3D sub_plane{};
+        sub_plane.append_subdivided_plane_xz({-2.0F, 0.5F, -3.0F}, {8.0F, 6.0F}, 4U, 3U, cyl_col,
+                                             {2.0F, 3.0F});
+        if (sub_plane.vertices.size() != 48U || sub_plane.indices.size() != 72U ||
+            !verify_ccw_and_normals(sub_plane)) {
+            return 119;
+        }
+
+        // 119c. append_oriented_wall_xz (with and without caps).
+        wope::Mesh3D wall_nocaps{};
+        wall_nocaps.append_oriented_wall_xz({0.0F, 0.0F}, {6.0F, 4.0F}, 0.4F, 0.0F, 2.0F,
+                                            wope::Color{120U, 120U, 120U, 255U},
+                                            wope::Color{200U, 200U, 200U, 255U}, false);
+        wope::Mesh3D wall_caps{};
+        wall_caps.append_oriented_wall_xz({0.0F, 0.0F}, {6.0F, 4.0F}, 0.4F, 0.0F, 2.0F,
+                                          wope::Color{120U, 120U, 120U, 255U},
+                                          wope::Color{200U, 200U, 200U, 255U}, true);
+        if (wall_nocaps.vertices.size() != 12U || wall_caps.vertices.size() != 20U ||
+            !verify_ccw_and_normals(wall_nocaps) || !verify_ccw_and_normals(wall_caps)) {
+            return 119;
+        }
+        wope::Mesh3D bad_wall{};
+        bad_wall.append_oriented_wall_xz({1.0F, 1.0F}, {1.0F, 1.0F}, 0.4F, 0.0F, 2.0F, cyl_col,
+                                         cyl_col);
+        if (!bad_wall.empty()) {
+            return 119;
+        }
+
+        // 119d. append_sloped_ribbon_quad (deck up vs soffit down).
+        wope::Mesh3D rib_up{};
+        rib_up.append_sloped_ribbon_quad({0.0F, -1.0F}, {0.0F, 1.0F}, {8.0F, -1.0F}, {8.0F, 1.0F},
+                                         0.0F, 2.0F, cyl_col, false);
+        wope::Mesh3D rib_down{};
+        rib_down.append_sloped_ribbon_quad({0.0F, -1.0F}, {0.0F, 1.0F}, {8.0F, -1.0F},
+                                           {8.0F, 1.0F}, 0.0F, 2.0F, cyl_col, true);
+        if (!verify_ccw_and_normals(rib_up) || !verify_ccw_and_normals(rib_down) ||
+            rib_up.vertices[0].normal.y <= 0.0F || rib_down.vertices[0].normal.y >= 0.0F ||
+            wope::dot(rib_up.vertices[0].normal, rib_down.vertices[0].normal) > -0.99F) {
+            return 119;
+        }
+    }
+
+    // 120. TransientLightBuffer3D (O(1) ring eviction, swap-pop expiry, focus prioritization, XZ cull).
+    {
+        wope::fx::TransientLightBuffer3D lights(4U);
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        lights.emit(wope::fx::TransientLight3D{.position = {kNaN, 1.0F, 0.0F}});
+        if (!lights.empty()) {
+            return 120;
+        }
+        for (int i = 0; i < 6; ++i) {
+            lights.emit(wope::fx::TransientLight3D{
+                .position = {static_cast<wope::f32>(i), 1.0F, 0.0F},
+                .color = wope::Color{255U, 180U, 90U, 33U},
+                .radius = 6.0F,
+                .intensity = 1.5F,
+                .life = 0.0F,
+                .max_life = (i == 5) ? 0.05F : 0.40F,
+            });
+        }
+        if (lights.size() != 4U) {
+            return 120;
+        }
+        for (const auto& tl : lights.items()) {
+            if (tl.color.a != 255U) {
+                return 120;
+            }
+        }
+        // Pause-safe update must not advance or expire.
+        lights.update(0.0F);
+        lights.update(-0.5F);
+        lights.update(kNaN);
+        if (lights.size() != 4U) {
+            return 120;
+        }
+        // Real update expires the 0.05s light via swap-pop.
+        lights.update(0.08F);
+        if (lights.size() != 3U) {
+            return 120;
+        }
+
+        // Prioritization & max_dist_xz cull when more lights exist than remaining point-light slots.
+        wope::fx::TransientLightBuffer3D many(16U);
+        // Far lights that should be culled at max_dist_xz = 20.
+        many.emit(wope::fx::TransientLight3D{
+            .position = {100.0F, 1.0F, 0.0F},
+            .color = wope::Color{255U, 0U, 0U, 255U},
+            .radius = 12.0F,
+            .intensity = 10.0F,
+            .max_life = 1.0F,
+        });
+        // Medium distance dim blue light.
+        many.emit(wope::fx::TransientLight3D{
+            .position = {6.0F, 1.0F, 0.0F},
+            .color = wope::Color{0U, 0U, 255U, 255U},
+            .radius = 12.0F,
+            .intensity = 1.0F,
+            .max_life = 1.0F,
+        });
+        // Closest bright green light right over the plane at origin.
+        many.emit(wope::fx::TransientLight3D{
+            .position = {0.0F, 1.2F, 0.0F},
+            .color = wope::Color{0U, 255U, 0U, 255U},
+            .radius = 8.0F,
+            .intensity = 3.0F,
+            .max_life = 1.0F,
+        });
+
+        wope::Rasterizer3D rast(32U, 32U);
+        const wope::Vec3 focus{0.0F, 0.0F, 0.0F};
+        rast.clear_point_lights();
+        many.submit(rast, &focus, 20.0F);
+        // Far light at x=100 must be culled -> only 2 submitted.
+        if (rast.point_light_count() != 2U) {
+            return 120;
+        }
+
+        // Fill 7 of 8 slots with distant dummy lights so only 1 slot remains; verify closest green wins!
+        rast.clear_point_lights();
+        for (wope::usize i = 0U; i < wope::Rasterizer3D::kMaxPointLights - 1U; ++i) {
+            (void)rast.add_point_light(wope::PointLight3D{
+                .position = {500.0F, 500.0F, 500.0F},
+                .color = wope::Color{255U, 255U, 255U, 255U},
+                .radius = 1.0F,
+                .intensity = 0.1F,
+            });
+        }
+        many.submit(rast, &focus, 20.0F);
+        if (rast.point_light_count() != wope::Rasterizer3D::kMaxPointLights) {
+            return 120;
+        }
+        wope::DirectionalLight3D dark_dir{};
+        dark_dir.ambient_strength = 0.0F;
+        dark_dir.diffuse_strength = 0.0F;
+        rast.set_light(dark_dir);
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 4.0F, 4.0F};
+        cam.target = {0.0F, 0.0F, 0.0F};
+        rast.set_camera(cam);
+        rast.clear(wope::Color{0U, 0U, 0U, 255U});
+        wope::Mesh3D floor{};
+        floor.append_subdivided_plane_xz({-3.0F, 0.0F, -3.0F}, {6.0F, 6.0F}, 4U, 4U,
+                                         wope::Color{255U, 255U, 255U, 255U});
+        rast.draw_mesh(floor);
+        const wope::Color center_px = rast.color_buffer().get_pixel(16, 16);
+        if (center_px.g < 100U || center_px.r > 20U || center_px.b > 20U) {
+            return 120;
+        }
+    }
+
+    // 121. FireballRenderer3D (lazy mesh cache, pixel output, Bayer fade, guards).
+    {
+        wope::Rasterizer3D rast(64U, 64U);
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 3.5F, 5.5F};
+        cam.target = {0.0F, 0.3F, 0.0F};
+        rast.set_camera(cam);
+
+        wope::fx::FireballRenderer3D fb{};
+        auto count_non_bg = [&](wope::Color bg) -> wope::u32 {
+            wope::u32 n = 0U;
+            for (wope::u32 y = 0U; y < 64U; ++y) {
+                for (wope::u32 x = 0U; x < 64U; ++x) {
+                    const wope::Color p = rast.color_buffer().get_pixel(
+                        static_cast<wope::i32>(x), static_cast<wope::i32>(y));
+                    if (p.a != 255U) {
+                        return 0U;
+                    }
+                    if (p != bg) {
+                        ++n;
+                    }
+                }
+            }
+            return n;
+        };
+
+        const wope::Color bg{8U, 10U, 16U, 255U};
+        rast.clear(bg);
+        fb.draw(rast, wope::fx::Fireball3DParams{
+                          .position = {0.0F, 0.2F, 0.0F},
+                          .radius = 1.4F,
+                          .progress_01 = 0.45F,
+                          .spin_rad = 0.5F,
+                      });
+        const wope::u32 peak_px = count_non_bg(bg);
+
+        rast.clear(bg);
+        fb.draw(rast, wope::fx::Fireball3DParams{
+                          .position = {0.0F, 0.2F, 0.0F},
+                          .radius = 1.4F,
+                          .progress_01 = 0.88F,
+                          .spin_rad = 0.5F,
+                      });
+        const wope::u32 fade_px = count_non_bg(bg);
+        if (peak_px < 100U || fade_px == 0U || fade_px >= peak_px) {
+            return 121;
+        }
+
+        // Completed / degenerate / NaN params must safely no-op.
+        rast.clear(bg);
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        fb.draw(rast, wope::fx::Fireball3DParams{.progress_01 = 1.0F});
+        fb.draw(rast, wope::fx::Fireball3DParams{.radius = 0.0F, .progress_01 = 0.5F});
+        fb.draw(rast, wope::fx::Fireball3DParams{.position = {kNaN, 0.0F, 0.0F}, .progress_01 = 0.5F});
+        if (count_non_bg(bg) != 0U) {
+            return 121;
+        }
+    }
+
+    // 122. Sloped Decal3D (pitch_x_rad, roll_z_rad) & DecalBuffer3D::render max_dist_xz cull.
+    {
+        wope::Rasterizer3D rast(64U, 64U);
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 2.0F, 6.0F};
+        cam.target = {0.0F, 0.0F, 0.0F};
+        rast.set_camera(cam);
+
+        const wope::Color bg{10U, 10U, 14U, 255U};
+        const wope::Color mark{240U, 60U, 60U, 255U};
+
+        wope::fx::DecalBuffer3D decals(16U);
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        decals.emit(wope::fx::Decal3D{.pitch_x_rad = kNaN});
+        decals.emit(wope::fx::Decal3D{.roll_z_rad = kNaN});
+        if (!decals.empty()) {
+            return 122;
+        }
+
+        // Flat vs pitched-up decal (45 deg pitch tilts the quad vertically so it occupies more screen rows).
+        decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.0F, 0.0F},
+            .half_extents = {1.2F, 1.2F},
+            .color = mark,
+            .max_life = 0.0F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Quad,
+            .pitch_x_rad = 0.0F,
+            .roll_z_rad = 0.0F,
+        });
+        rast.clear(bg);
+        decals.render(rast);
+        wope::u32 flat_px = 0U;
+        for (wope::u32 y = 0U; y < 64U; ++y) {
+            for (wope::u32 x = 0U; x < 64U; ++x) {
+                if (rast.color_buffer().get_pixel(static_cast<wope::i32>(x),
+                                                  static_cast<wope::i32>(y)) == mark) {
+                    ++flat_px;
+                }
+            }
+        }
+
+        decals.clear();
+        decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.0F, 0.0F},
+            .half_extents = {1.2F, 1.2F},
+            .color = mark,
+            .max_life = 0.0F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Quad,
+            .pitch_x_rad = 0.85F,
+            .roll_z_rad = 0.25F,
+        });
+        rast.clear(bg);
+        decals.render(rast);
+        wope::u32 sloped_px = 0U;
+        for (wope::u32 y = 0U; y < 64U; ++y) {
+            for (wope::u32 x = 0U; x < 64U; ++x) {
+                if (rast.color_buffer().get_pixel(static_cast<wope::i32>(x),
+                                                  static_cast<wope::i32>(y)) == mark) {
+                    ++sloped_px;
+                }
+            }
+        }
+        if (flat_px == 0U || sloped_px == 0U || sloped_px <= flat_px) {
+            return 122;
+        }
+
+        // max_dist_xz culling relative to camera.target ({0,0,0}).
+        decals.clear();
+        decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.0F, -12.0F},
+            .half_extents = {2.0F, 2.0F},
+            .color = mark,
+            .max_life = 0.0F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Quad,
+        });
+        rast.clear(bg);
+        decals.render(rast, -0.0004F, 5.0F);  // 12 > 5 -> culled
+        if (rast.stats().triangles_submitted != 0U) {
+            return 122;
+        }
+        rast.clear(bg);
+        decals.render(rast, -0.0004F, 20.0F);  // 12 <= 20 -> rendered
+        if (rast.stats().triangles_submitted == 0U) {
+            return 122;
+        }
+    }
+
+    // 123. ColorFlashState (stronger-only tint preservation, clamping, pause-safe update, apply).
+    {
+        wope::fx::ColorFlashState flash{};
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        const wope::Color red{255U, 30U, 20U, 255U};
+        const wope::Color blue{20U, 80U, 255U, 255U};
+        const wope::Color green{40U, 250U, 60U, 12U};
+
+        flash.trigger(kNaN, red);
+        flash.trigger(-0.5F, red);
+        if (flash.strength != 0.0F) {
+            return 123;
+        }
+        flash.trigger(0.70F, red);
+        flash.trigger(0.30F, blue);  // Weaker must NOT clobber red tint or strength!
+        if (std::abs(flash.strength - 0.70F) > 1.0e-5F || flash.color != red) {
+            return 123;
+        }
+        flash.trigger(2.0F, green);  // Stronger clamps to max_strength (0.85) and forces a = 255.
+        if (std::abs(flash.strength - 0.85F) > 1.0e-5F ||
+            flash.color != wope::Color{40U, 250U, 60U, 255U}) {
+            return 123;
+        }
+        // Pause-safe update.
+        flash.update(0.0F);
+        flash.update(-1.0F);
+        flash.update(kNaN);
+        if (std::abs(flash.strength - 0.85F) > 1.0e-5F) {
+            return 123;
+        }
+
+        wope::Rasterizer3D rast(16U, 16U);
+        const wope::Color bg{5U, 5U, 5U, 255U};
+        rast.clear(bg);
+        // Below threshold -> must not draw.
+        flash.apply(rast, 0.01F, 0.02F);
+        if (rast.color_buffer().get_pixel(0, 0) != bg) {
+            return 123;
+        }
+        // Above threshold -> must draw Bayer-dithered green pixels with a == 255.
+        flash.apply(rast, 1.0F, 0.01F);
+        wope::u32 flashed = 0U;
+        for (wope::i32 y = 0; y < 16; ++y) {
+            for (wope::i32 x = 0; x < 16; ++x) {
+                const wope::Color px = rast.color_buffer().get_pixel(x, y);
+                if (px.a != 255U) {
+                    return 123;
+                }
+                if (px == wope::Color{40U, 250U, 60U, 255U}) {
+                    ++flashed;
+                }
+            }
+        }
+        if (flashed == 0U) {
+            return 123;
+        }
+        // Decay to zero.
+        for (int i = 0; i < 20; ++i) {
+            flash.update(0.05F);
+        }
+        if (flash.strength != 0.0F) {
+            return 123;
+        }
+    }
+
+    // 124. VfxScene3D unified lifecycle (emit, update, submit_lights, render_ground, render_airborne, clear).
+    {
+        wope::fx::VfxScene3D vfx(wope::fx::VfxScene3DConfig{
+            .max_particles = 64U,
+            .max_shockwaves = 8U,
+            .max_decals = 16U,
+            .max_spark_streaks = 24U,
+            .max_lights = 8U,
+            .rng_seed = 0x123456789ABCDEF0ULL,
+        });
+        vfx.particles.emit_burst(wope::fx::ParticleBurstParams3D{
+            .origin = {0.0F, 0.5F, 0.0F},
+            .count = 8U,
+        });
+        vfx.shockwaves.emit(wope::fx::Shockwave3D{
+            .center = {0.0F, 0.05F, 0.0F},
+            .start_radius = 0.5F,
+            .end_radius = 3.0F,
+            .max_life = 0.5F,
+        });
+        vfx.decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.02F, 0.0F},
+            .half_extents = {1.0F, 1.0F},
+            .color = wope::Color{30U, 25U, 25U, 255U},
+            .max_life = 4.0F,
+        });
+        vfx.spark_streaks.emit_burst({0.0F, 0.6F, 0.0F}, {0.0F, 1.0F, 0.0F}, 6U);
+        vfx.lights.emit(wope::fx::TransientLight3D{
+            .position = {0.0F, 1.0F, 0.0F},
+            .radius = 6.0F,
+            .intensity = 1.5F,
+            .max_life = 0.5F,
+        });
+
+        vfx.update(0.05F, 0.0F);
+
+        wope::Rasterizer3D rast(64U, 64U);
+        wope::Camera3D cam{};
+        cam.eye = {0.0F, 5.0F, 6.0F};
+        cam.target = {0.0F, 0.0F, 0.0F};
+        rast.set_camera(cam);
+        rast.clear(wope::Color{12U, 14U, 20U, 255U});
+        rast.clear_point_lights();
+        const wope::Vec3 focus{0.0F, 0.0F, 0.0F};
+        vfx.submit_lights(rast, &focus, 20.0F);
+        if (rast.point_light_count() != 1U) {
+            return 124;
+        }
+        vfx.render_ground(rast);
+        const wope::u32 ground_px = rast.stats().pixels_shaded;
+        vfx.render_airborne(rast);
+        const wope::u32 total_px = rast.stats().pixels_shaded;
+        if (ground_px == 0U || total_px <= ground_px) {
+            return 124;
+        }
+        for (wope::i32 y = 0; y < 64; ++y) {
+            for (wope::i32 x = 0; x < 64; ++x) {
+                if (rast.color_buffer().get_pixel(x, y).a != 255U) {
+                    return 124;
+                }
+            }
+        }
+        vfx.clear();
+        if (!vfx.particles.empty() || !vfx.shockwaves.empty() || !vfx.decals.empty() ||
+            !vfx.spark_streaks.empty() || !vfx.lights.empty()) {
+            return 124;
+        }
+    }
+
+    // 125. DestructionAnimState::compose_collapse_matrix, BallisticBody3D, and ChassisSpringRig3D.
+    {
+        // 125a. compose_collapse_matrix
+        wope::DestructionAnimState d{};
+        d.trigger(0.0F, 1.0F, 1.0F);  // fall_yaw == 0
+        d.collapse_t = 0.5F;
+        const wope::Mat4 m_mid = d.compose_collapse_matrix({2.0F, 1.0F, 3.0F}, 0.20F, 0.18F);
+        const wope::Vec3 origin_mid = wope::transform_point(m_mid, {0.0F, 0.0F, 0.0F});
+        if (std::abs(origin_mid.x - 2.0F) > 1.0e-4F || origin_mid.y <= 1.0F ||
+            std::abs(origin_mid.z - 3.0F) > 1.0e-4F) {
+            return 125;
+        }
+        // Lateral expansion at t = 0.5 with expand = 0.20 -> X axis scale = 1.10.
+        const wope::Vec3 x_axis = wope::transform_point(m_mid, {1.0F, 0.0F, 0.0F}) - origin_mid;
+        if (std::abs(wope::length(x_axis) - 1.10F) > 1.0e-3F) {
+            return 125;
+        }
+        // min_squash_y clamp at t = 1.0.
+        d.collapse_t = 1.0F;
+        const wope::Mat4 m_end = d.compose_collapse_matrix({0.0F, 0.0F, 0.0F}, 0.0F, 0.35F);
+        const wope::Vec3 y_axis = wope::transform_point(m_end, {0.0F, 1.0F, 0.0F}) -
+                                  wope::transform_point(m_end, {0.0F, 0.0F, 0.0F});
+        if (std::abs(wope::length(y_axis) - 0.35F) > 1.0e-3F) {
+            return 125;
+        }
+
+        // 125b. BallisticBody3D launch, bounce, and clean settle to rest (at both 60Hz and 20Hz).
+        wope::BallisticBody3D body{};
+        body.launch({4.0F, 4.5F, -2.0F}, {5.0F, 2.0F, -3.0F});
+        wope::f32 max_y = 0.0F;
+        bool saw_bounce = false;
+        wope::f32 prev_vy = body.velocity.y;
+        for (int i = 0; i < 180; ++i) {
+            body.step(1.0F / 60.0F, 0.0F);
+            max_y = std::max(max_y, body.offset.y);
+            if (prev_vy < -0.5F && body.velocity.y > 0.1F) {
+                saw_bounce = true;
+            }
+            prev_vy = body.velocity.y;
+        }
+        if (max_y < 0.4F || !saw_bounce || std::abs(body.offset.y) > 1.0e-4F ||
+            std::abs(body.velocity.y) > 1.0e-4F || std::abs(body.velocity.x) > 0.05F ||
+            wope::length_sq(body.rot) < 0.1F) {
+            return 125;
+        }
+        // Low-FPS 20Hz stability check: must settle cleanly without perpetual micro-bouncing.
+        body.launch({3.0F, 3.0F, 0.0F}, {4.0F, 0.0F, 0.0F});
+        for (int i = 0; i < 80; ++i) {
+            body.step(0.05F, 0.0F);
+        }
+        if (std::abs(body.offset.y) > 1.0e-4F || std::abs(body.velocity.y) > 1.0e-4F ||
+            std::abs(body.velocity.x) > 1.0e-3F) {
+            return 125;
+        }
+        body.reset();
+        if (wope::length_sq(body.offset) != 0.0F || wope::length_sq(body.velocity) != 0.0F) {
+            return 125;
+        }
+
+        // 125c. ChassisSpringRig3D impulse, step, clamping, and +X vs -Z forward conventions.
+        wope::ChassisSpringParams3D sp{};
+        sp.max_pitch_rad = 0.20F;
+        sp.max_roll_rad = 0.15F;
+        sp.max_heave = 0.10F;
+        sp.max_yaw_rad = 0.12F;
+
+        wope::ChassisSpringRig3D rig{};
+        rig.impulse(50.0F, -40.0F, 20.0F, 30.0F);
+        rig.step(0.0F, 0.0F, 0.0F, sp, 0.05F);
+        // Verify clamping on both conventions.
+        const wope::Mat4 m_neg_z = rig.local_matrix(sp, false);
+        const wope::Mat4 m_pos_x = rig.local_matrix(sp, true);
+        const wope::Vec3 t_neg_z = wope::transform_point(m_neg_z, {0.0F, 0.0F, 0.0F});
+        const wope::Vec3 t_pos_x = wope::transform_point(m_pos_x, {0.0F, 0.0F, 0.0F});
+        if (std::abs(t_neg_z.y) > sp.max_heave + 1.0e-4F ||
+            std::abs(t_pos_x.y) > sp.max_heave + 1.0e-4F) {
+            return 125;
+        }
+        // Isolate pure pitch to verify -Z vs +X axis convention and strict max_pitch_rad clamp.
+        rig.reset();
+        rig.pitch.value = 1.5F;  // Well beyond max_pitch_rad (0.20).
+        const wope::Mat4 p_neg_z = rig.local_matrix(sp, false);
+        const wope::Mat4 p_pos_x = rig.local_matrix(sp, true);
+        // For -Z forward (rot_x(0.20)), point (0, 0, -1) pitches up to y = +sin(0.20) while (1,0,0) stays y=0.
+        const wope::Vec3 fwd_neg_z = wope::transform_point(p_neg_z, {0.0F, 0.0F, -1.0F});
+        const wope::Vec3 right_neg_z = wope::transform_point(p_neg_z, {1.0F, 0.0F, 0.0F});
+        // For +X forward (rot_z(0.20)), point (1, 0, 0) pitches up to y = +sin(0.20) while (0,0,-1) stays y=0.
+        const wope::Vec3 fwd_pos_x = wope::transform_point(p_pos_x, {1.0F, 0.0F, 0.0F});
+        const wope::Vec3 side_pos_x = wope::transform_point(p_pos_x, {0.0F, 0.0F, -1.0F});
+        const wope::f32 sin_max = std::sin(sp.max_pitch_rad);
+        if (std::abs(fwd_neg_z.y - sin_max) > 1.0e-4F || std::abs(right_neg_z.y) > 1.0e-4F ||
+            std::abs(fwd_pos_x.y - sin_max) > 1.0e-4F || std::abs(side_pos_x.y) > 1.0e-4F) {
+            return 125;
+        }
+    }
+
     return 0;
 }
