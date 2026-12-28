@@ -778,7 +778,19 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
             camera_rig_.capture_previous();
         }
         camera_fixed_stepped_ = false;
-    } else if (paused || non_stepping_results) {
+    } else if (paused) {
+        // Keep camera focus anchored at the frozen pause position while still allowing F preset/zoom transitions.
+        if (snap_camera_next_) {
+            snap_camera_to_state(registry, track, state, local_car);
+        } else {
+            const wope::Vec3 frozen_focus = camera_rig_.current_focus();
+            camera_rig_.set_anchor_focus(frozen_focus);
+            camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
+            camera_rig_.update(clamped_dt, &frozen_focus);
+            camera_rig_.capture_previous();
+        }
+        camera_fixed_stepped_ = false;
+    } else if (non_stepping_results) {
         if (local_car != entt::null && registry.valid(local_car) &&
             registry.all_of<wope::components::TransformComponent, f1_racer::CarPhysicsComponent>(
                 local_car)) {
@@ -1260,7 +1272,8 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
          state.phase == f1_racer::RacePhase::Racing ||
          state.phase == f1_racer::RacePhase::CheckeredFlag ||
          (state.is_multiplayer && state.phase == f1_racer::RacePhase::Results));
-    const wope::f32 effective_alpha = sim_stepping ? clamped_alpha : 1.0F;
+    const bool use_passed_alpha = sim_stepping || (state.phase == f1_racer::RacePhase::Paused);
+    const wope::f32 effective_alpha = use_passed_alpha ? clamped_alpha : 1.0F;
     const wope::f32 cam_alpha = (sim_stepping && camera_fixed_stepped_) ? effective_alpha : 1.0F;
 
     ThemeAtmosphere3D atm = build_theme_atmosphere(scene_.theme, state.weather);

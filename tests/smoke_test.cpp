@@ -3666,6 +3666,19 @@ int main() {
             wope::distance(cam_1.eye, cam_default.eye) > 1e-5F) {
             return 111;
         }
+
+        // Trauma / screen shake interpolates smoothly across sub-tick alpha (120/240FPS).
+        interp_rig.snap_to_target();
+        interp_rig.add_trauma(0.9F);
+        interp_rig.capture_previous();
+        interp_rig.update(1.0F / 60.0F);
+        const wope::Camera3D sh_0 = interp_rig.build_camera(0.0F);
+        const wope::Camera3D sh_half = interp_rig.build_camera(0.5F);
+        const wope::Camera3D sh_1 = interp_rig.build_camera(1.0F);
+        if (wope::distance(sh_0.target, sh_half.target) < 1e-3F ||
+            wope::distance(sh_half.target, sh_1.target) < 1e-3F) {
+            return 111;
+        }
     }
 
     return 0;

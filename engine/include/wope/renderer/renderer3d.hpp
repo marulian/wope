@@ -191,9 +191,11 @@ private:
     Vec3 prev_focus_{0.0F, 0.0F, 0.0F};
     f32 blend_speed_{7.5F};
     f32 trauma_{0.0F};
+    f32 prev_trauma_{0.0F};
     f32 trauma_decay_{1.9F};
     f32 shake_amplitude_{0.65F};
     f32 shake_clock_{0.0F};
+    f32 prev_shake_clock_{0.0F};
 };
 
 struct DirectionalLight3D {
