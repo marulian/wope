@@ -866,11 +866,19 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
         ta.seen_this_frame = true;
 
         if (tank.facing != ta.last_facing) {
-            // Subtle lateral turn lean impulse when changing heading.
-            const wope::f32 sign = (static_cast<int>(tank.facing) > static_cast<int>(ta.last_facing))
-                                       ? 1.0F
-                                       : -1.0F;
-            ta.chassis_rig.impulse(0.0F, sign * 1.45F * 0.16F);
+            // Outward lateral turn lean (+roll banks right, matching ChassisSpringRig3D):
+            // left turn (CCW in XZ, cross < 0) rolls outward right (+roll);
+            // right turn (CW in XZ, cross > 0) rolls outward left (-roll).
+            const wope::Vec2 prev_dir = direction_to_vec(ta.last_facing);
+            const wope::Vec2 curr_dir = direction_to_vec(tank.facing);
+            const wope::f32 cross = prev_dir.x * curr_dir.y - prev_dir.y * curr_dir.x;
+            if (cross != 0.0F) {
+                const wope::f32 roll_sign = (cross < 0.0F) ? 1.0F : -1.0F;
+                ta.chassis_rig.impulse(0.0F, roll_sign * 1.45F * 0.16F);
+            } else {
+                // 180-degree reversal: subtle nose dip instead of arbitrary sideways lean.
+                ta.chassis_rig.impulse(-0.85F * 0.24F, 0.0F);
+            }
             ta.last_facing = tank.facing;
         }
 

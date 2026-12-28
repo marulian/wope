@@ -1215,13 +1215,6 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                 });
                 vfx_.spark_streaks.emit_burst(wreck_origin, {0.0F, 0.75F, 0.0F}, 18U, 12.0F,
                                               {255U, 232U, 124U, 255U}, 0.40F);
-                vfx_.lights.emit(wope::fx::TransientLight3D{
-                    .position = wreck_origin + wope::Vec3{0.0F, 0.75F, 0.0F},
-                    .color = {255U, 168U, 52U, 255U},
-                    .radius = 11.5F,
-                    .intensity = 1.70F,
-                    .max_life = 0.55F,
-                });
 
                 if (e == local_car) {
                     camera_rig_.add_trauma(0.85F);
@@ -1501,17 +1494,11 @@ void F1Racer3DRenderer::update_dynamic_point_lights(const entt::registry& regist
     rasterizer_.clear_point_lights();
     const wope::f32 cull_dist_sq = cull_radius * cull_radius;
 
-    // Priority 1: Transient blast/collision/explosion point lights managed by VfxScene3D.
-    vfx_.submit_lights(rasterizer_, &cam_focus, cull_radius);
-    if (rasterizer_.point_light_count() >= wope::Rasterizer3D::kMaxPointLights) {
-        return;
-    }
-
-    // Priority 2: Cars (wreck fires, ERS/backfire exhaust plumes, hard braking glow).
+    // Helper submitting a single car's dynamic light (wreck fire, ERS/backfire, or hot brakes).
     auto car_view = registry.view<const wope::components::TransformComponent,
                                   const f1_racer::CarIdentityComponent,
                                   const f1_racer::CarPhysicsComponent>();
-    for (auto e : car_view) {
+    auto submit_car_light = [&](entt::entity e) -> bool {
         const auto& id = car_view.get<const f1_racer::CarIdentityComponent>(e);
         const auto& phys = car_view.get<const f1_racer::CarPhysicsComponent>(e);
         const wope::usize ci = static_cast<wope::usize>(id.car_index % f1_racer::kCarCount);
@@ -1520,7 +1507,7 @@ void F1Racer3DRenderer::update_dynamic_point_lights(const entt::registry& regist
         const CarVisualPose3D pose = interpolated_car_pose(e, registry, track, alpha);
         const wope::Vec3 wpos = sim_to_world_pos(pose.pos, pose.base_y);
         if (dist_sq_xz(wpos, cam_focus) > cull_dist_sq) {
-            continue;
+            return true;
         }
         const wope::Vec2 fwd = wope::angle_to_vec2(pose.heading);
         const wope::Vec3 rear_w{wpos.x - fwd.x * 1.45F, wpos.y + 0.55F, wpos.z - fwd.y * 1.45F};
@@ -1529,38 +1516,60 @@ void F1Racer3DRenderer::update_dynamic_point_lights(const entt::registry& regist
             const wope::f32 flicker =
                 0.78F + 0.22F * std::sin(visual_clock_ * 24.0F + static_cast<wope::f32>(ci) * 2.1F);
             const wope::f32 boost = (phys.explosion_timer > 0.0F) ? 1.45F : 0.72F;
-            if (!rasterizer_.add_point_light(wope::PointLight3D{
-                    .position = wpos + wope::Vec3{0.0F, 1.10F, 0.0F},
-                    .color = {255U, 128U, 36U, 255U},
-                    .radius = (phys.explosion_timer > 0.0F) ? 9.5F : 5.5F,
-                    .intensity = boost * flicker,
-                })) {
-                return;
-            }
-        } else if (phys.ers_active || anim.backfire_timer > 0.0F) {
+            return rasterizer_.add_point_light(wope::PointLight3D{
+                .position = wpos + wope::Vec3{0.0F, 1.10F, 0.0F},
+                .color = {255U, 128U, 36U, 255U},
+                .radius = (phys.explosion_timer > 0.0F) ? 9.5F : 5.5F,
+                .intensity = boost * flicker,
+            });
+        }
+        if (phys.ers_active || anim.backfire_timer > 0.0F) {
             const bool pure_backfire = !phys.ers_active;
-            if (!rasterizer_.add_point_light(wope::PointLight3D{
-                    .position = rear_w,
-                    .color = pure_backfire ? wope::Color{255U, 176U, 58U, 255U}
-                                           : wope::Color{82U, 226U, 255U, 255U},
-                    .radius = pure_backfire ? 5.2F : 6.8F,
-                    .intensity = pure_backfire ? 0.85F : 0.95F,
-                })) {
-                return;
-            }
-        } else if (anim.brake_heat > 0.35F) {
-            if (!rasterizer_.add_point_light(wope::PointLight3D{
-                    .position = rear_w,
-                    .color = {255U, 64U, 36U, 255U},
-                    .radius = 4.6F,
-                    .intensity = 0.65F * anim.brake_heat,
-                })) {
+            return rasterizer_.add_point_light(wope::PointLight3D{
+                .position = rear_w,
+                .color = pure_backfire ? wope::Color{255U, 176U, 58U, 255U}
+                                       : wope::Color{82U, 226U, 255U, 255U},
+                .radius = pure_backfire ? 5.2F : 6.8F,
+                .intensity = pure_backfire ? 0.85F : 0.95F,
+            });
+        }
+        if (anim.brake_heat > 0.35F) {
+            return rasterizer_.add_point_light(wope::PointLight3D{
+                .position = rear_w,
+                .color = {255U, 64U, 36U, 255U},
+                .radius = 4.6F,
+                .intensity = 0.65F * anim.brake_heat,
+            });
+        }
+        return true;
+    };
+
+    // Priority 1: Local player car illumination (ERS/backfire/brake/wreck fire) so multi-car
+    // collision pileups cannot crowd out the player's own illumination.
+    for (auto e : car_view) {
+        if (car_view.get<const f1_racer::CarIdentityComponent>(e).is_player) {
+            if (!submit_car_light(e)) {
                 return;
             }
         }
     }
 
-    // Priority 3: Animated landmarks (Volcano lava vents & Islands rotating lighthouse beacon).
+    // Priority 2: Transient blast/collision point lights managed by VfxScene3D.
+    vfx_.submit_lights(rasterizer_, &cam_focus, cull_radius);
+    if (rasterizer_.point_light_count() >= wope::Rasterizer3D::kMaxPointLights) {
+        return;
+    }
+
+    // Priority 3: Rival cars (wreck fires, ERS/backfire exhaust plumes, hard braking glow).
+    for (auto e : car_view) {
+        if (!car_view.get<const f1_racer::CarIdentityComponent>(e).is_player) {
+            if (!submit_car_light(e)) {
+                return;
+            }
+        }
+    }
+
+    // Priority 4: Animated landmarks (Volcano lava vents & Islands rotating lighthouse beacon).
     if (scene_.theme == f1_racer::TrackTheme::Volcano ||
         scene_.theme == f1_racer::TrackTheme::Islands) {
         for (const auto& inst : scene_.props) {
@@ -1930,11 +1939,16 @@ void F1Racer3DRenderer::render_destructibles(const f1_racer::TrackData& track,
             const auto& inst = destructible_anims_[i];
             if (inst.anim.active && inst.anim.collapse_t < 1.0F) {
                 const wope::f32 ct = inst.anim.collapse_t;
+                const wope::f32 hop_y = std::max(0.0F, inst.anim.offset_y());
+                const wope::f32 sy = std::max(0.20F, inst.anim.squash_y());
+                const wope::Vec3 origin = wp + inst.ballistic.offset + wope::Vec3{0.0F, hop_y, 0.0F};
                 wope::DrawParams3D p{};
-                p.model = inst.anim.compose_collapse_matrix(wp + inst.ballistic.offset, 0.0F, 0.20F) *
-                          wope::mat4_rotation_y(inst.ballistic.rot.y) *
-                          wope::mat4_rotation_x(inst.ballistic.rot.x * 0.45F) *
-                          wope::mat4_rotation_z(inst.ballistic.rot.z * 0.45F);
+                p.model =
+                    wope::mat4_translation(origin) *
+                    wope::mat4_rotation_y(inst.anim.fall_yaw() + inst.ballistic.rot.y) *
+                    wope::mat4_rotation_x(inst.anim.tilt_angle() + inst.ballistic.rot.x * 0.45F) *
+                    wope::mat4_rotation_z(inst.ballistic.rot.z * 0.45F) *
+                    wope::mat4_scale({1.0F, sy, 1.0F});
                 if (wope::apply_bayer_fade(p, ct, 0.62F, 16U, 1U)) {
                     if (inst.kind == f1_racer::kDestructibleFuelDrum && ct < 0.42F) {
                         p.emissive = 0.85F;

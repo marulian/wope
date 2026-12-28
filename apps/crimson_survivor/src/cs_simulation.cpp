@@ -2499,7 +2499,7 @@ void CrimsonSimulation::kill_enemy(entt::entity entity, const EnemyComponent& en
                 ++gs.kill_count;
             }
         }
-        wope::ecs::destroy_all_with<EnemyProjectileComponent>(reg_, &scratch_doomed_);
+        wope::ecs::destroy_all_with<EnemyProjectileComponent>(reg_);
 
         trigger_banner("VICTORY - LORD MALAKOR VANQUISHED!", 5.0F,
                        wope::Color{252U, 214U, 72U, 255U});
@@ -2752,8 +2752,6 @@ void CrimsonSimulation::damage_destructible(entt::entity entity, wope::f32 amoun
     const bool destroyed = wope::components::apply_destructible_damage(
         dp.lifecycle, std::max(1.0F, amount), became_damaged, 0.09F, 0.14F, 0.16F);
     if (destroyed) {
-        dp.lifecycle.shake_timer = std::max(dp.lifecycle.shake_timer, 0.16F);
-        dp.lifecycle.smoke_interval = 0.16F;
         begin_destructible_break(entity);
         return;
     }

@@ -1507,6 +1507,86 @@ int test_crimson_review_fix_regressions() {
         }
     }
 
+    // 5. Major #2: Doomed player projectiles queued earlier in update_projectiles() must still be
+    //    destroyed even when another projectile kills FinalBoss in the same tick (no
+    //    scratch_doomed_ re-entrant aliasing with destroy_all_with<EnemyProjectileComponent>).
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 8106ULL);
+        auto& reg = world.registry();
+        const auto& ptf = reg.get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+
+        const wope::Vec2 boss_pos{pc.x + 48.0F, pc.y};
+        const auto boss_ent = sim.spawn_enemy(EnemyKind::FinalBoss, boss_pos);
+        reg.get<EnemyComponent>(boss_ent).hp = 10.0F;
+        sim.state().final_boss_spawned = true;
+        sim.state().final_boss_entity = boss_ent;
+
+        // Spawn an enemy orb so destroy_all_with<EnemyProjectileComponent> actively destroys work.
+        const auto enemy_orb = reg.create();
+        reg.emplace<wope::components::TransformComponent>(
+            enemy_orb, wope::components::TransformComponent{
+                           .position = {pc.x - 40.0F, pc.y - 4.0F, 0.0F},
+                       });
+        reg.emplace<EnemyProjectileComponent>(enemy_orb, EnemyProjectileComponent{
+                                                             .velocity = {-20.0F, 0.0F},
+                                                             .damage = 10.0F,
+                                                             .radius = 4.0F,
+                                                             .lifetime = 3.0F,
+                                                             .from_boss = true,
+                                                         });
+
+        // Flank the boss-killing projectile with two doomed player projectiles (expired + wall hit)
+        // so one is guaranteed to be pushed into scratch_doomed_ BEFORE killer_proj regardless of
+        // EnTT view iteration order.
+        const auto spawn_player_proj = [&](wope::Vec2 center, wope::f32 lifetime,
+                                           wope::f32 damage) -> entt::entity {
+            const auto e = reg.create();
+            reg.emplace<wope::components::TransformComponent>(
+                e, wope::components::TransformComponent{
+                       .position = {center.x - 8.0F, center.y - 8.0F, 0.0F},
+                   });
+            reg.emplace<ProjectileComponent>(e, ProjectileComponent{
+                                                    .source_weapon = WeaponType::MagicWand,
+                                                    .velocity = {0.0F, 0.0F},
+                                                    .damage = damage,
+                                                    .radius = 8.0F,
+                                                    .knockback = 0.0F,
+                                                    .lifetime = lifetime,
+                                                    .pierce_left = 1,
+                                                    .evolved = false,
+                                                });
+            return e;
+        };
+
+        const auto doomed_expired = spawn_player_proj({pc.x - 64.0F, pc.y}, 0.005F, 1.0F);
+        const auto killer_proj = spawn_player_proj(boss_pos, 1.0F, 50.0F);
+        // Perimeter tile (0, 0) is solid WallFence.
+        const auto doomed_wall = spawn_player_proj({8.0F, 8.0F}, 1.0F, 1.0F);
+
+        sim.step(PlayerInputState{}, 1.0F / 60.0F);
+
+        if (sim.state().phase != GamePhase::Victory || !sim.state().final_boss_defeated) {
+            std::fprintf(stderr, "Projectile killing FinalBoss did not trigger Victory\n");
+            return 152;
+        }
+        if (reg.valid(enemy_orb)) {
+            std::fprintf(stderr, "FinalBoss death did not purge enemy projectile orb\n");
+            return 153;
+        }
+        if (reg.valid(doomed_expired) || reg.valid(doomed_wall) || reg.valid(killer_proj)) {
+            std::fprintf(
+                stderr,
+                "FinalBoss kill leaked doomed player projectile(s) via scratch_doomed_ aliasing "
+                "(expired=%d wall=%d killer=%d)\n",
+                reg.valid(doomed_expired) ? 1 : 0, reg.valid(doomed_wall) ? 1 : 0,
+                reg.valid(killer_proj) ? 1 : 0);
+            return 154;
+        }
+    }
+
     return 0;
 }
 
