@@ -114,6 +114,10 @@ void test_asset_library_and_all_12_circuits() {
 
     for (wope::usize i = 0U; i < f1_racer::kCarCount; ++i) {
         CHECK(!lib.cars[i].chassis.empty());
+        CHECK(!lib.cars[i].rear_wing_flap.empty());
+        CHECK(!lib.cars[i].driver_helmet.empty());
+        CHECK(!lib.cars[i].rear_light.empty());
+        CHECK(!lib.cars[i].brake_glow.empty());
         CHECK(!lib.cars[i].wheel_front.empty());
         CHECK(!lib.cars[i].wheel_rear.empty());
         CHECK(!lib.cars[i].ers_flame.empty());
@@ -141,10 +145,15 @@ void test_asset_library_and_all_12_circuits() {
     CHECK(!lib.cloud_puff.empty());
     CHECK(!lib.planet_body.empty());
     CHECK(!lib.planet_ring.empty());
+    CHECK(!lib.park_fountain.empty());
+    CHECK(!lib.park_fountain_spray.empty());
     CHECK(!lib.windmill_tower.empty());
     CHECK(!lib.windmill_sails.empty());
     CHECK(!lib.lighthouse.empty());
+    CHECK(!lib.lighthouse_lamp.empty());
+    CHECK(!lib.lighthouse_beam.empty());
     CHECK(!lib.volcano_vent.empty());
+    CHECK(!lib.volcano_vent_lava.empty());
     CHECK(!lib.cloud_temple.empty());
     CHECK(!lib.asteroid.empty());
     CHECK(!lib.igloo.empty());
@@ -153,13 +162,33 @@ void test_asset_library_and_all_12_circuits() {
     CHECK(!lib.prop_bollard.empty());
     CHECK(!lib.prop_crate.empty());
     CHECK(!lib.prop_cluster.empty());
+    CHECK(!lib.prop_tire_stack.empty());
+    CHECK(!lib.prop_sponsor_board.empty());
+    CHECK(!lib.prop_fuel_drum.empty());
     CHECK(!lib.fireball_outer.empty());
     CHECK(!lib.fireball_core.empty());
 
-    // Build all 12 3D circuits across all 3 Cups.
+    // Build all 12 3D circuits across all 3 Cups and verify rich 7-kind destructible placement.
     for (wope::u32 id = 0U; id < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++id) {
         const auto cid = static_cast<f1_racer::CircuitId>(id);
         const auto track = f1_racer::build_track(cid);
+        CHECK(track.destructibles.size() >= 48U);
+        std::array<wope::u32, f1_racer::kDestructibleKindCount> kind_counts{};
+        bool any_on_asphalt = false;
+        for (const auto& prop : track.destructibles) {
+            CHECK(prop.kind < f1_racer::kDestructibleKindCount);
+            if (prop.kind < f1_racer::kDestructibleKindCount) {
+                ++kind_counts[prop.kind];
+            }
+            if (track.sample_at(prop.pos, prop.layer).surface == f1_racer::SurfaceType::Asphalt) {
+                any_on_asphalt = true;
+            }
+        }
+        CHECK(!any_on_asphalt);
+        for (wope::u8 k = 0U; k < f1_racer::kDestructibleKindCount; ++k) {
+            CHECK(kind_counts[k] > 0U);
+        }
+
         const auto weather = static_cast<f1_racer::WeatherType>(id % 3U);
         const auto scene = f1_racer_3d::build_circuit_scene_3d(track, weather);
         CHECK(scene.ground_texture.valid());
@@ -866,6 +895,208 @@ void test_3d_speed_based_camera_zoom() {
     CHECK(ren.zoom() <= f1_racer::kSpeedZoomStartZoom + 1.0e-4F);
 }
 
+void test_articulated_car_animations_and_visual_diff() {
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+              f1_racer::RacePhase::Racing, false, 1U, 0U);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+    ren.set_camera_preset(f1_racer_3d::CameraViewPreset3D::DynamicChase, true);
+
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    const entt::entity car = fix.cars[0];
+    auto& in = fix.reg.get<f1_racer::CarInputComponent>(car);
+    auto& phys = fix.reg.get<f1_racer::CarPhysicsComponent>(car);
+
+    auto check_all_opaque = [](const wope::PixelBuffer& buf) -> bool {
+        const auto& bytes = buf.bytes();
+        for (wope::usize i = 3U; i < bytes.size(); i += 4U) {
+            if (bytes[i] != 255U) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // 1. Baseline idle pose at fixed location.
+    in = f1_racer::CarInputComponent{};
+    phys.forward_speed = 0.0F;
+    phys.lateral_speed = 0.0F;
+    phys.ers_active = false;
+    phys.slipstream_factor = 0.0F;
+    ren.snap_all();
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+    ren.render(fix.reg, fix.track, st, car);
+    CHECK(check_all_opaque(ren.rasterizer().color_buffer()));
+    const std::vector<wope::u8> idle_frame = ren.rasterizer().color_buffer().bytes();
+    CHECK(ren.car_anim_state(0U).drs_spring.value < 0.05F);
+    CHECK(ren.car_anim_state(0U).brake_heat < 0.05F);
+
+    // 2. High-speed ERS + right steer + kerb surface -> DRS opens, pitch squats (+), roll leans, helmet turns, point light activates!
+    in.throttle = 1.0F;
+    in.brake = 0.0F;
+    in.steer = 0.85F;
+    in.ers = true;
+    phys.forward_speed = 178.0F;
+    phys.lateral_speed = 28.0F;
+    phys.ers_active = true;
+    phys.surface = f1_racer::SurfaceType::Kerb;
+    for (int tick = 0; tick < 30; ++tick) {
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+    }
+    ren.render(fix.reg, fix.track, st, car);
+    CHECK(check_all_opaque(ren.rasterizer().color_buffer()));
+    const std::vector<wope::u8> ers_frame = ren.rasterizer().color_buffer().bytes();
+    const auto ers_anim = ren.car_anim_state(0U);
+    CHECK(ers_anim.drs_spring.value > 0.70F);
+    CHECK(ers_anim.pitch_spring.value > 0.03F);
+    CHECK(ers_anim.roll_spring.value > 0.05F);
+    CHECK(ers_anim.helmet_yaw < -0.15F);
+    CHECK(ren.rasterizer().point_light_count() > 0U);
+
+    // 3. Heavy braking + left steer -> DRS snaps closed, pitch dives (-), helmet turns opposite, brake discs glow hot, rear light flares!
+    in.throttle = 0.0F;
+    in.brake = 1.0F;
+    in.steer = -0.85F;
+    in.ers = false;
+    phys.ers_active = false;
+    phys.forward_speed = 110.0F;
+    phys.lateral_speed = -24.0F;
+    phys.surface = f1_racer::SurfaceType::Asphalt;
+    for (int tick = 0; tick < 30; ++tick) {
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+    }
+    ren.render(fix.reg, fix.track, st, car);
+    CHECK(check_all_opaque(ren.rasterizer().color_buffer()));
+    const std::vector<wope::u8> brake_frame = ren.rasterizer().color_buffer().bytes();
+    const auto brake_anim = ren.car_anim_state(0U);
+    CHECK(brake_anim.drs_spring.value < 0.20F);
+    CHECK(brake_anim.pitch_spring.value < -0.04F);
+    CHECK(brake_anim.roll_spring.value < -0.04F);
+    CHECK(brake_anim.helmet_yaw > 0.15F);
+    CHECK(brake_anim.brake_heat > 0.65F);
+    CHECK(brake_anim.rear_light_glow >= 0.90F);
+    CHECK(ren.rasterizer().point_light_count() > 0U);
+
+    // Confirm rendered pixels visibly differ between idle, ERS+steer, and heavy braking states!
+    wope::usize diff_idle_ers = 0U;
+    wope::usize diff_ers_brake = 0U;
+    for (wope::usize i = 0U; i < idle_frame.size(); i += 4U) {
+        if (idle_frame[i] != ers_frame[i] || idle_frame[i + 1U] != ers_frame[i + 1U] ||
+            idle_frame[i + 2U] != ers_frame[i + 2U]) {
+            ++diff_idle_ers;
+        }
+        if (ers_frame[i] != brake_frame[i] || ers_frame[i + 1U] != brake_frame[i + 1U] ||
+            ers_frame[i + 2U] != brake_frame[i + 2U]) {
+            ++diff_ers_brake;
+        }
+    }
+    CHECK(diff_idle_ers > 250U);
+    CHECK(diff_ers_brake > 250U);
+}
+
+void test_destructible_animations_smoke_and_vfx() {
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+              f1_racer::RacePhase::Racing, false, 1U, 0U);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    const entt::entity car = fix.cars[0];
+    auto& tf = fix.reg.get<wope::components::TransformComponent>(car);
+    auto& phys = fix.reg.get<f1_racer::CarPhysicsComponent>(car);
+
+    // Locate one FuelDrum, one TireStack, and one Crate on Monza.
+    wope::usize idx_drum = fix.track.destructibles.size();
+    wope::usize idx_tire = fix.track.destructibles.size();
+    wope::usize idx_crate = fix.track.destructibles.size();
+    for (wope::usize i = 0U; i < fix.track.destructibles.size(); ++i) {
+        const wope::u8 k = fix.track.destructibles[i].kind;
+        if (k == f1_racer::kDestructibleFuelDrum && idx_drum == fix.track.destructibles.size()) {
+            idx_drum = i;
+        } else if (k == f1_racer::kDestructibleTireStack &&
+                   idx_tire == fix.track.destructibles.size()) {
+            idx_tire = i;
+        } else if (k == f1_racer::kDestructibleCrate &&
+                   idx_crate == fix.track.destructibles.size()) {
+            idx_crate = i;
+        }
+    }
+    CHECK(idx_drum < fix.track.destructibles.size());
+    CHECK(idx_tire < fix.track.destructibles.size());
+    CHECK(idx_crate < fix.track.destructibles.size());
+
+    // Position player car near the FuelDrum with velocity so impact vector & blast light are in-view.
+    const auto& drum = fix.track.destructibles[idx_drum];
+    tf.position = {drum.pos.x, drum.pos.y, 0.0F};
+    phys.velocity = {120.0F, 0.0F};
+    phys.forward_speed = 120.0F;
+    ren.snap_all();
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+
+    // Break FuelDrum, TireStack, and Crate -> triggers DestructionAnimState + burst + shockwave + decals + spark streaks!
+    st.destructibles_broken[idx_drum] = 1U;
+    st.destructibles_broken[idx_tire] = 1U;
+    st.destructibles_broken[idx_crate] = 1U;
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+
+    CHECK(ren.active_destruction_count() >= 3U);
+    CHECK(ren.active_particle_count() > 20U);
+    CHECK(ren.active_shockwave_count() >= 3U);
+    CHECK(ren.active_decal_count() >= 3U);
+    CHECK(ren.active_spark_streak_count() >= 10U);
+    CHECK(ren.destructible_anims()[idx_drum].flash_timer > 0.0F);
+
+    ren.render(fix.reg, fix.track, st, car);
+    CHECK(ren.rasterizer().point_light_count() > 0U);
+
+    // Verify strict a == 255 opaque invariant with active blast light, shockwaves, smoke, outline, vignette & flash!
+    const auto& cbuf = ren.rasterizer().color_buffer();
+    bool all_opaque = true;
+    for (wope::usize i = 3U; i < cbuf.bytes().size(); i += 4U) {
+        if (cbuf.bytes()[i] != 255U) {
+            all_opaque = false;
+            break;
+        }
+    }
+    CHECK(all_opaque);
+
+    // Advance 60 ticks (1s) and verify destruction animation progresses and emits lingering rising smoke plumes!
+    const wope::u64 emitted_after_hit = ren.total_particles_emitted();
+    for (int tick = 0; tick < 60; ++tick) {
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+    }
+    CHECK(ren.total_particles_emitted() > emitted_after_hit + 10ULL);
+    CHECK(ren.destructible_anims()[idx_drum].anim.collapse_t >= 0.99F);
+    CHECK(wope::length(ren.destructible_anims()[idx_drum].tumble_rot) > 0.5F);
+
+    // Verify Volcano and Islands animated landmarks render cleanly with dynamic lights & rising volcano smoke!
+    for (const auto cid : {f1_racer::CircuitId::Volcano, f1_racer::CircuitId::Islands}) {
+        HeadlessRaceFixture env_fix{};
+        env_fix.setup(cid, f1_racer::WeatherType::Sunshine, f1_racer::RacePhase::Racing, false, 1U,
+                      0U);
+        ren.load_circuit(env_fix.track, f1_racer::WeatherType::Sunshine, true);
+        auto& est = env_fix.reg.get<f1_racer::RaceStateComponent>(env_fix.state_e);
+        for (int tick = 0; tick < 30; ++tick) {
+            ren.update(1.0F / 60.0F, env_fix.reg, env_fix.track, est, env_fix.cars[0]);
+        }
+        ren.render(env_fix.reg, env_fix.track, est, env_fix.cars[0]);
+        CHECK(ren.rasterizer().stats().triangles_rasterized > 300U);
+        const auto& ebuf = ren.rasterizer().color_buffer();
+        bool env_opaque = true;
+        for (wope::usize i = 3U; i < ebuf.bytes().size(); i += 4U) {
+            if (ebuf.bytes()[i] != 255U) {
+                env_opaque = false;
+                break;
+            }
+        }
+        CHECK(env_opaque);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -877,12 +1108,14 @@ int main() {
     test_high_fps_interpolation_and_camera_phase_lock();
     test_fps_invariant_fx_and_smooth_bridge_elevation();
     test_3d_speed_based_camera_zoom();
+    test_articulated_car_animations_and_visual_diff();
+    test_destructible_animations_smoke_and_vfx();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
         return EXIT_FAILURE;
     }
     std::printf(
-        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, high-FPS interpolation, camera phase-lock, speed zoom, pause, AI takeover & rollback verified)\n");
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 7 destructible kinds, articulated F1 animations, destruction smoke/VFX, dynamic lights, post-FX, 3D overpasses/ramps, high-FPS interpolation, camera phase-lock, speed zoom, pause, AI takeover & rollback verified)\n");
     return EXIT_SUCCESS;
 }

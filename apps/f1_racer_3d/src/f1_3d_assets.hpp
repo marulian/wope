@@ -13,9 +13,13 @@
 
 namespace f1_racer_3d {
 
-/// Multi-part 3D Formula 1 car geometry oriented along +X (nose at +X, rear wing at -X).
+/// Multi-part articulated 3D Formula 1 car geometry oriented along +X (nose at +X, rear wing at -X).
 struct F1CarMeshParts {
     wope::Mesh3D chassis{};
+    wope::Mesh3D rear_wing_flap{};  // Pivoted at local origin for smooth DRS open/close actuation
+    wope::Mesh3D driver_helmet{};   // Pivoted at local origin for steering look & lateral G tilt
+    wope::Mesh3D rear_light{};      // Emissive rear crash-box rain / ERS / braking LED
+    wope::Mesh3D brake_glow{};      // Emissive glowing hot brake disc ring inside wheel hubs
     wope::Mesh3D wheel_front{};
     wope::Mesh3D wheel_rear{};
     wope::Mesh3D ers_flame{};
@@ -31,7 +35,7 @@ struct F1Textures3D {
     wope::Texture3D bridge_rail{};
 };
 
-/// Reusable static 3D prop meshes covering all 12 circuit themes, destructibles, spectators, and birds.
+/// Reusable static & articulated 3D prop meshes covering all 12 circuit themes, destructibles, spectators, and birds.
 struct F1AssetLibrary3D {
     std::array<F1CarMeshParts, f1_racer::kCarCount> cars{};
     F1Textures3D textures{};
@@ -63,25 +67,32 @@ struct F1AssetLibrary3D {
     wope::Mesh3D planet_body{};
     wope::Mesh3D planet_ring{};
 
-    // Scenic landmarks.
+    // Scenic landmarks (with animated sub-parts for windmills, lighthouse, fountain, and volcano vents).
     wope::Mesh3D park_fountain{};
+    wope::Mesh3D park_fountain_spray{};
     wope::Mesh3D park_flowerbed{};
     wope::Mesh3D beach_umbrella{};
     wope::Mesh3D windmill_tower{};
     wope::Mesh3D windmill_sails{};
     wope::Mesh3D lighthouse{};
+    wope::Mesh3D lighthouse_lamp{};
+    wope::Mesh3D lighthouse_beam{};
     wope::Mesh3D volcano_vent{};
+    wope::Mesh3D volcano_vent_lava{};
     wope::Mesh3D cloud_temple{};
     wope::Mesh3D asteroid{};
     wope::Mesh3D igloo{};
     wope::Mesh3D alpine_chalet{};
     wope::Mesh3D boulder{};
 
-    // Destructibles.
+    // Destructibles (all 7 distinct kinds: 0=Cone, 1=Bollard, 2=Crate, 3=ThemeCluster, 4=TireStack, 5=SponsorBoard, 6=FuelDrum).
     wope::Mesh3D prop_cone{};
     wope::Mesh3D prop_bollard{};
     wope::Mesh3D prop_crate{};
     wope::Mesh3D prop_cluster{};
+    wope::Mesh3D prop_tire_stack{};
+    wope::Mesh3D prop_sponsor_board{};
+    wope::Mesh3D prop_fuel_drum{};
 
     // Living world & FX meshes.
     wope::Mesh3D spectator_body{};

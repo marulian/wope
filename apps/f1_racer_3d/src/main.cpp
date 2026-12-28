@@ -606,6 +606,30 @@ protected:
         // Screen-space weather overlay (rain streaks & lightning border) over 3D viewport.
         render_weather_overlay(state);
 
+        // High-speed & ERS radial action speedlines framing the 3D viewport (HUD draws cleanly on top).
+        if (state.phase == f1_racer::RacePhase::Racing && player_entity_ != entt::null &&
+            reg.valid(player_entity_) && reg.all_of<f1_racer::CarPhysicsComponent>(player_entity_)) {
+            const auto& p_phys = reg.get<const f1_racer::CarPhysicsComponent>(player_entity_);
+            if (!p_phys.destroyed) {
+                const wope::f32 spd = std::abs(p_phys.forward_speed);
+                const wope::f32 base_spd_int = std::clamp((spd - 146.0F) / 72.0F, 0.0F, 1.0F);
+                const wope::f32 ers_bonus = p_phys.ers_active ? 0.55F : 0.0F;
+                const wope::f32 slip_bonus =
+                    std::clamp(p_phys.slipstream_factor * 0.25F, 0.0F, 0.25F);
+                const wope::f32 intensity =
+                    std::clamp(base_spd_int * 0.72F + ers_bonus + slip_bonus, 0.0F, 1.0F);
+                if (intensity > 0.04F) {
+                    const wope::Color line_col = p_phys.ers_active
+                                                     ? wope::Color{148U, 240U, 255U, 255U}
+                                                     : wope::Color{235U, 246U, 255U, 255U};
+                    wope::fx::draw_screen_speedlines(
+                        renderer(), static_cast<wope::i32>(kScreenWidth),
+                        static_cast<wope::i32>(kScreenHeight), intensity, state.visual_clock,
+                        line_col);
+                }
+            }
+        }
+
         // Top 480x24 broadcast F1 telemetry HUD bar.
         render_hud(reg, state);
 
@@ -864,6 +888,7 @@ private:
                 }
                 if (atten > 0.15F) {
                     renderer3d_.add_camera_trauma(0.75F * atten);
+                    renderer3d_.trigger_impact_flash(0.45F * atten, {255U, 154U, 52U, 255U});
                     flash_timer_ = std::max(flash_timer_, atten > 0.65F ? 0.135F : 0.085F);
                 }
                 audio_.play_tone({.freq_start_hz = 240.0F,

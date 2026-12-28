@@ -689,55 +689,160 @@ void build_destructible_props(TrackData& track) {
     }
 
     wope::DeterministicRng rng{0xD357B001ULL + static_cast<wope::u64>(track.id) * 911ULL};
-    const wope::u32 num_spots = 26U;
     const wope::f32 cover_clear_sq =
         (track.corridor_half_width + 10.0F) * (track.corridor_half_width + 10.0F);
-    for (wope::u32 i = 0U; i < num_spots; ++i) {
-        // Skip the start/finish straight grid area so spawning cars never hit props immediately.
-        const wope::f32 frac =
-            0.08F + (static_cast<wope::f32>(i) / static_cast<wope::f32>(num_spots)) * 0.84F;
-        const wope::f32 s = frac * track.total_length;
-        const SplineSample smp = track.sample_at_distance(s);
-        const wope::f32 side = (i % 2U == 0U) ? 1.0F : -1.0F;
-        const wope::f32 edge_band = track.road_half_width + 1.5F + rng.next_unit_f32() * 9.5F;
-        const wope::f32 max_safe =
-            std::max(track.road_half_width + 2.0F, track.corridor_half_width - 6.0F);
-        const wope::f32 off = std::min(edge_band, max_safe) * side;
-        const wope::Vec2 pos = smp.pos + smp.normal * off;
+    constexpr wope::f32 kMinPropSpacingSq = 8.5F * 8.5F;
+    const wope::f32 max_safe =
+        std::max(track.road_half_width + 2.4F, track.corridor_half_width - 5.4F);
+    const wope::f32 inner_verge = track.road_half_width + 2.2F;
+    const wope::f32 verge_span = std::max(1.0F, max_safe - inner_verge);
 
-        // Avoid placing ground props hidden directly underneath an elevated overpass deck.
-        if (track.has_overpass && smp.layer == kTrackLayerGround) {
-            bool covered = false;
-            for (const auto& os : track.samples) {
-                if (os.layer == kTrackLayerOverpass &&
-                    wope::distance_sq(pos, os.pos) < cover_clear_sq) {
-                    covered = true;
-                    break;
-                }
-            }
-            if (covered) {
-                continue;
+    auto is_covered_by_overpass = [&](const SplineSample& smp, wope::Vec2 pos) noexcept -> bool {
+        if (!track.has_overpass || smp.layer != kTrackLayerGround) {
+            return false;
+        }
+        for (const auto& os : track.samples) {
+            if (os.layer == kTrackLayerOverpass &&
+                wope::distance_sq(pos, os.pos) < cover_clear_sq) {
+                return true;
             }
         }
+        return false;
+    };
 
-        wope::u8 kind = static_cast<wope::u8>(i % 4U);
-        if (edge_band < track.road_half_width + 4.5F || smp.is_bridge ||
-            smp.layer == kTrackLayerOverpass) {
-            // Keep tight kerb edge and bridge shoulders to light cones and foam bollards.
-            kind = (i % 2U == 0U) ? 0U : 1U;
+    auto overlaps_existing = [&](wope::Vec2 pos, wope::u8 layer) noexcept -> bool {
+        for (const auto& existing : track.destructibles) {
+            if (existing.layer == layer &&
+                wope::distance_sq(pos, existing.pos) < kMinPropSpacingSq) {
+                return true;
+            }
         }
-        if (track.palette.has_water_backdrop && kind == 2U) {
-            kind = 1U;
-        }
+        return false;
+    };
 
-        const wope::f32 radius = (kind == 2U) ? 6.0F : ((kind == 3U) ? 6.5F : 4.5F);
+    auto prop_radius_for = [](wope::u8 kind) noexcept -> wope::f32 {
+        switch (kind) {
+            case kDestructibleCone:
+            case kDestructibleBollard:
+                return 4.5F;
+            case kDestructibleCrate:
+            case kDestructibleTireStack:
+                return 5.8F;
+            case kDestructibleThemeCluster:
+                return 6.2F;
+            case kDestructibleSponsorBoard:
+            case kDestructibleFuelDrum:
+                return 5.4F;
+            default:
+                return 4.8F;
+        }
+    };
+
+    auto try_place = [&](const SplineSample& smp, wope::f32 side, wope::f32 offset_abs,
+                         wope::u8 kind, wope::f32 heading_offset = 0.0F) -> bool {
+        const wope::f32 clamped_off = std::clamp(offset_abs, inner_verge, max_safe);
+        const wope::Vec2 pos = smp.pos + smp.normal * (clamped_off * side);
+        if (pos.x < 16.0F || pos.x > static_cast<wope::f32>(kTrackWidth) - 16.0F ||
+            pos.y < 16.0F || pos.y > static_cast<wope::f32>(kTrackHeight) - 16.0F) {
+            return false;
+        }
+        if (is_covered_by_overpass(smp, pos) || overlaps_existing(pos, smp.layer)) {
+            return false;
+        }
+        // Keep clean racing asphalt completely unobstructed (even near tight hairpins/chicanes).
+        const auto q = track.sample_at(pos, smp.layer);
+        if (q.surface == SurfaceType::Asphalt) {
+            return false;
+        }
+        if (track.sample_barrier(pos, smp.layer).signed_distance < 2.2F) {
+            return false;
+        }
+        const wope::f32 heading = std::atan2(smp.tangent.y, smp.tangent.x) + heading_offset;
         track.destructibles.push_back(DestructiblePropDef{
             .pos = pos,
-            .heading = std::atan2(smp.tangent.y, smp.tangent.x),
-            .radius = radius,
+            .heading = heading,
+            .radius = prop_radius_for(kind),
             .kind = kind,
             .layer = smp.layer,
         });
+        return true;
+    };
+
+    // Pass 1: Primary distributed ring of 52 trackside spots across all 7 kinds.
+    constexpr wope::u32 kPrimarySpots = 52U;
+    for (wope::u32 i = 0U; i < kPrimarySpots; ++i) {
+        // Skip the start/finish straight grid area so spawning cars never hit props immediately.
+        const wope::f32 frac =
+            0.075F + (static_cast<wope::f32>(i) / static_cast<wope::f32>(kPrimarySpots)) * 0.85F;
+        const wope::f32 s = frac * track.total_length;
+        const SplineSample smp = track.sample_at_distance(s);
+
+        const wope::f32 side = (i % 2U == 0U) ? 1.0F : -1.0F;
+        // Keep spot 0 conservatively placed on the verge so tests spawning on destructibles[0] stay clear of barriers.
+        const wope::f32 band_t = (i == 0U) ? 0.25F : rng.next_unit_f32();
+        wope::f32 edge_band = inner_verge + band_t * verge_span;
+
+        wope::u8 kind = static_cast<wope::u8>(i % kDestructibleKindCount);
+        const bool tight_elevated = (smp.is_bridge || smp.layer == kTrackLayerOverpass);
+        if (tight_elevated) {
+            // Keep bridges & overpass decks to lightweight kerb markers and chevron sponsor boards.
+            const wope::u32 sub = i % 3U;
+            kind = (sub == 0U) ? kDestructibleCone
+                               : ((sub == 1U) ? kDestructibleBollard : kDestructibleSponsorBoard);
+            edge_band = inner_verge + 0.25F * verge_span;
+        } else if (kind == kDestructibleCrate || kind == kDestructibleThemeCluster ||
+                   kind == kDestructibleTireStack || kind == kDestructibleFuelDrum) {
+            // Place heavier runoff props deeper in the verge/gravel band away from the kerb edge.
+            edge_band = inner_verge + std::max(0.42F, band_t) * verge_span;
+        } else if (kind == kDestructibleCone || kind == kDestructibleBollard) {
+            // Kerb cones & brake bollards hug the inner shoulder.
+            edge_band = inner_verge + std::min(0.45F, band_t) * verge_span;
+        }
+
+        // Angle sponsor boards slightly toward oncoming cars for clear 3D readability.
+        const wope::f32 yaw_off =
+            (kind == kDestructibleSponsorBoard) ? (side * 0.28F) : 0.0F;
+        if (!try_place(smp, side, edge_band, kind, yaw_off)) {
+            (void)try_place(smp, -side, edge_band, kind, -yaw_off);
+        }
+    }
+
+    // Pass 2: Extra chicane apex cones/bollards and outer-corner tire stacks / sponsor boards / fuel drums
+    // to reach a rich ~56-62 destructible count on every circuit.
+    constexpr wope::usize kTargetCount = 60U;
+    constexpr wope::u32 kBonusSpots = 28U;
+    for (wope::u32 i = 0U; i < kBonusSpots && track.destructibles.size() < kTargetCount; ++i) {
+        const wope::f32 frac =
+            0.095F + (static_cast<wope::f32>(i) / static_cast<wope::f32>(kBonusSpots)) * 0.81F;
+        const SplineSample smp = track.sample_at_distance(frac * track.total_length);
+        const wope::f32 curv = smp.curvature;
+        const bool sharp_corner = std::abs(curv) > 0.0038F;
+        const wope::f32 outside_side = (curv >= 0.0F) ? -1.0F : 1.0F;
+        const wope::f32 side = sharp_corner ? outside_side : ((i & 1U) == 0U ? -1.0F : 1.0F);
+
+        wope::u8 kind = kDestructibleCone;
+        wope::f32 offset_abs = inner_verge + 0.65F * verge_span;
+        if (smp.is_bridge || smp.layer == kTrackLayerOverpass) {
+            kind = (i & 1U) == 0U ? kDestructibleCone : kDestructibleBollard;
+            offset_abs = inner_verge + 0.20F * verge_span;
+        } else if (sharp_corner) {
+            // Outer-runoff impact zones: tire stacks, chevron boards, fuel drums, and crates.
+            static constexpr std::array<wope::u8, 4> kCornerKinds = {
+                kDestructibleTireStack,
+                kDestructibleSponsorBoard,
+                kDestructibleFuelDrum,
+                kDestructibleCrate,
+            };
+            kind = kCornerKinds[i % kCornerKinds.size()];
+            offset_abs = inner_verge + (0.55F + rng.next_unit_f32() * 0.42F) * verge_span;
+        } else {
+            kind = static_cast<wope::u8>((i * 3U + 1U) % kDestructibleKindCount);
+            offset_abs = inner_verge + (0.25F + rng.next_unit_f32() * 0.65F) * verge_span;
+        }
+
+        const wope::f32 yaw_off =
+            (kind == kDestructibleSponsorBoard) ? (side * 0.30F) : 0.0F;
+        (void)try_place(smp, side, offset_abs, kind, yaw_off);
     }
 }
 

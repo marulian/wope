@@ -466,11 +466,8 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
     car.chassis.append_box({-0.66F, 0.56F, 0.0F}, {0.28F, 0.085F, 0.03F}, sec,
                            wope::box_face::kTopAndSides);
 
-    // Cockpit tub + Halo safety arch + Driver helmet + visor.
+    // Cockpit tub + Halo safety arch (driver helmet is now articulated separately!).
     car.chassis.append_box({0.08F, 0.44F, 0.0F}, {0.22F, 0.035F, 0.17F}, carbon,
-                           wope::box_face::kTopAndSides);
-    car.chassis.append_octahedron({0.02F, 0.55F, 0.0F}, {0.14F, 0.12F, 0.13F}, driver.helmet_color);
-    car.chassis.append_box({0.11F, 0.55F, 0.0F}, {0.055F, 0.045F, 0.095F}, visor,
                            wope::box_face::kTopAndSides);
     // Halo central pillar + left/right hoop.
     car.chassis.append_box({0.26F, 0.52F, 0.0F}, {0.035F, 0.095F, 0.03F}, carbon_hi,
@@ -480,19 +477,45 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
     car.chassis.append_box({0.06F, 0.60F, 0.15F}, {0.21F, 0.025F, 0.028F}, carbon_hi,
                            wope::box_face::kTopAndSides);
 
-    // High-downforce rear wing + twin endplates + rain taillight.
+    // Rear wing central swan-neck pylon, lower mainplane, twin endplates, and rear crash box housing.
     car.chassis.append_box({-1.08F, 0.34F, 0.0F}, {0.05F, 0.18F, 0.04F}, carbon_hi,
                            wope::box_face::kTopAndSides);
-    car.chassis.append_box({-1.15F, 0.55F, 0.0F}, {0.17F, 0.042F, 0.64F}, sec,
-                           wope::box_face::kTopAndSides);
-    car.chassis.append_box({-1.22F, 0.62F, 0.0F}, {0.09F, 0.032F, 0.62F}, pri,
+    car.chassis.append_box({-1.14F, 0.51F, 0.0F}, {0.15F, 0.034F, 0.62F}, sec,
                            wope::box_face::kTopAndSides);
     car.chassis.append_box({-1.15F, 0.49F, -0.63F}, {0.20F, 0.18F, 0.035F}, pri_dk,
                            wope::box_face::kTopAndSides);
     car.chassis.append_box({-1.15F, 0.49F, 0.63F}, {0.20F, 0.18F, 0.035F}, pri_dk,
                            wope::box_face::kTopAndSides);
-    car.chassis.append_box({-1.23F, 0.24F, 0.0F}, {0.03F, 0.05F, 0.06F}, tail_red,
+    car.chassis.append_box({-1.20F, 0.24F, 0.0F}, {0.04F, 0.065F, 0.08F}, carbon,
                            wope::box_face::kTopAndSides);
+
+    // Articulated DRS rear wing flap (pivoted at local origin = upper rear hinge at (-1.18, 0.63, 0)).
+    car.rear_wing_flap.append_box({-0.05F, 0.01F, 0.0F}, {0.115F, 0.028F, 0.59F}, pri,
+                                  wope::box_face::kAll);
+    car.rear_wing_flap.append_box({-0.02F, 0.032F, 0.0F}, {0.045F, 0.012F, 0.56F}, sec,
+                                  wope::box_face::kTopAndSides);
+    car.rear_wing_flap.append_box({0.02F, 0.005F, 0.0F}, {0.035F, 0.025F, 0.035F}, carbon_hi,
+                                  wope::box_face::kTopAndSides);
+
+    // Articulated driver helmet + metallic visor + top racing crest (pivoted at neck center (0.02, 0.55, 0)).
+    car.driver_helmet.append_octahedron({0.0F, 0.0F, 0.0F}, {0.145F, 0.125F, 0.135F},
+                                        driver.helmet_color);
+    car.driver_helmet.append_box({0.095F, 0.0F, 0.0F}, {0.058F, 0.048F, 0.098F}, visor,
+                                 wope::box_face::kTopAndSides);
+    car.driver_helmet.append_box({-0.01F, 0.095F, 0.0F}, {0.085F, 0.024F, 0.034F}, sec,
+                                 wope::box_face::kTopAndSides);
+
+    // Emissive rear rain / ERS / braking LED pod (placed at (-1.245, 0.24, 0) on the crash box).
+    car.rear_light.append_box({0.0F, 0.0F, 0.0F}, {0.032F, 0.055F, 0.068F}, tail_red,
+                              wope::box_face::kAll);
+
+    // Emissive glowing hot brake rotor disc (built with append_ring_xz rotated into wheel XY plane).
+    {
+        wope::Mesh3D ring_xz{};
+        ring_xz.append_ring_xz({0.0F, 0.0F, 0.0F}, 0.075F, 0.175F, 10, {255U, 118U, 24U, 255U});
+        ring_xz.append_ring_xz({0.0F, 0.01F, 0.0F}, 0.105F, 0.155F, 10, {255U, 224U, 102U, 255U});
+        car.brake_glow.append_mesh(ring_xz, wope::mat4_rotation_x(kPi * 0.5F));
+    }
 
     // 3D wheels (front slightly narrower, rear wider).
     const wope::Color tire_col{26U, 28U, 34U, 255U};
@@ -500,10 +523,10 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
     append_cylinder_z(car.wheel_front, {0.0F, 0.0F, 0.0F}, 0.25F, 0.26F, 10U, tire_col, rim_col);
     append_cylinder_z(car.wheel_rear, {0.0F, 0.0F, 0.0F}, 0.28F, 0.33F, 10U, tire_col, rim_col);
 
-    // ERS exhaust boost plume (oriented behind rear diffuser along -X).
-    car.ers_flame.append_octahedron({-1.56F, 0.24F, 0.0F}, {0.42F, 0.13F, 0.15F},
+    // Nozzle-pivoted ERS / backfire exhaust plume extending backward along -X from local origin.
+    car.ers_flame.append_octahedron({-0.36F, 0.0F, 0.0F}, {0.42F, 0.135F, 0.155F},
                                     {68U, 232U, 255U, 255U});
-    car.ers_flame.append_octahedron({-1.44F, 0.24F, 0.0F}, {0.24F, 0.085F, 0.095F},
+    car.ers_flame.append_octahedron({-0.22F, 0.0F, 0.0F}, {0.25F, 0.09F, 0.10F},
                                     {255U, 236U, 124U, 255U});
 
     // Charred wreck mesh for exploded DNF cars.
@@ -799,7 +822,24 @@ void build_pit_garage_meshes(wope::Mesh3D& walls, wope::Mesh3D& roof) {
                       false);
     m.append_cylinder({0.0F, 0.46F, 0.0F}, 0.78F, 0.08F, 10U, {58U, 174U, 214U, 255U}, true, false);
     m.append_cylinder({0.0F, 0.78F, 0.0F}, 0.22F, 0.64F, 8U, {222U, 220U, 212U, 255U}, true, false);
-    m.append_octahedron({0.0F, 1.24F, 0.0F}, {0.26F, 0.30F, 0.26F}, {228U, 246U, 255U, 255U});
+    m.append_cylinder({0.0F, 0.88F, 0.0F}, 0.44F, 0.12F, 8U, {212U, 210U, 202U, 255U}, true, false);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_park_fountain_spray_mesh() {
+    wope::Mesh3D m{};
+    // Central bubbling plume + 6 arcing splash droplets around local origin (placed at y = 1.12).
+    m.append_octahedron({0.0F, 0.24F, 0.0F}, {0.22F, 0.36F, 0.22F}, {214U, 242U, 255U, 255U});
+    m.append_octahedron({0.0F, 0.56F, 0.0F}, {0.14F, 0.22F, 0.14F}, {244U, 252U, 255U, 255U});
+    for (int i = 0; i < 6; ++i) {
+        const wope::f32 a = static_cast<wope::f32>(i) * (kTwoPi / 6.0F);
+        const wope::f32 ca = std::cos(a);
+        const wope::f32 sa = std::sin(a);
+        m.append_octahedron({ca * 0.34F, 0.28F, sa * 0.34F}, {0.09F, 0.13F, 0.09F},
+                            {176U, 232U, 255U, 255U});
+        m.append_octahedron({ca * 0.56F, -0.06F, sa * 0.56F}, {0.08F, 0.11F, 0.08F},
+                            {224U, 246U, 255U, 255U});
+    }
     return m;
 }
 
@@ -847,9 +887,27 @@ void build_pit_garage_meshes(wope::Mesh3D& walls, wope::Mesh3D& roof) {
     m.append_cylinder({0.0F, 0.60F, 0.0F}, 0.68F, 1.20F, 8U, {242U, 244U, 248U, 255U}, true, false);
     m.append_cylinder({0.0F, 1.75F, 0.0F}, 0.56F, 1.10F, 8U, {218U, 42U, 38U, 255U}, true, false);
     m.append_cylinder({0.0F, 2.75F, 0.0F}, 0.46F, 0.90F, 8U, {242U, 244U, 248U, 255U}, true, false);
-    m.append_cylinder({0.0F, 3.45F, 0.0F}, 0.36F, 0.52F, 8U, {255U, 238U, 122U, 255U}, true, false);
+    // Gallery deck rim + red lantern roof (emissive lamp & rotating beam drawn separately).
+    m.append_cylinder({0.0F, 3.22F, 0.0F}, 0.54F, 0.08F, 8U, {54U, 60U, 72U, 255U}, true, false);
     m.append_tapered_box({0.0F, 3.92F, 0.0F}, {0.46F, 0.25F, 0.46F}, {0.06F, 0.25F, 0.06F}, 0.25F,
                          {218U, 42U, 38U, 255U}, wope::box_face::kTopAndSides);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_lighthouse_lamp_mesh() {
+    wope::Mesh3D m{};
+    m.append_cylinder({0.0F, 3.48F, 0.0F}, 0.36F, 0.48F, 8U, {255U, 244U, 152U, 255U}, true, false);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_lighthouse_beam_mesh() {
+    // Rotating golden beacon cone sweeping outward along +X (apex at origin, wide beam along +X).
+    wope::Mesh3D raw{};
+    raw.append_cone({0.0F, 0.0F, 0.0F}, 1.35F, 5.4F, 8, {255U, 242U, 148U, 255U}, false);
+    wope::Mesh3D m{};
+    const wope::Mat4 orient =
+        wope::mat4_rotation_z(kPi * 0.5F) * wope::mat4_translation({0.0F, -5.4F, 0.0F});
+    m.append_mesh(raw, orient);
     return m;
 }
 
@@ -857,8 +915,13 @@ void build_pit_garage_meshes(wope::Mesh3D& walls, wope::Mesh3D& roof) {
     wope::Mesh3D m{};
     m.append_tapered_box({0.0F, 0.42F, 0.0F}, {0.96F, 0.42F, 0.96F}, {0.62F, 0.42F, 0.62F}, 0.42F,
                          {48U, 38U, 42U, 255U}, wope::box_face::kTopAndSides);
-    m.append_cylinder({0.0F, 0.86F, 0.0F}, 0.48F, 0.12F, 8U, {236U, 72U, 22U, 255U}, true, false);
-    m.append_cylinder({0.0F, 0.94F, 0.0F}, 0.24F, 0.08F, 8U, {255U, 222U, 72U, 255U}, true, false);
+    return m;
+}
+
+[[nodiscard]] wope::Mesh3D build_volcano_vent_lava_mesh() {
+    wope::Mesh3D m{};
+    m.append_cylinder({0.0F, 0.86F, 0.0F}, 0.48F, 0.12F, 8U, {244U, 84U, 24U, 255U}, true, false);
+    m.append_cylinder({0.0F, 0.94F, 0.0F}, 0.25F, 0.09F, 8U, {255U, 228U, 88U, 255U}, true, false);
     return m;
 }
 
@@ -932,6 +995,50 @@ void build_destructible_meshes(F1AssetLibrary3D& lib) {
                                        {255U, 255U, 255U, 255U});
     lib.prop_cluster.append_octahedron({0.20F, 0.24F, -0.16F}, {0.22F, 0.22F, 0.22F},
                                        {222U, 222U, 222U, 255U});
+
+    // 4: Stacked F1 rubber tire barrier (3 stacked tires with crisp red/white compound sidewall rings).
+    const wope::Color rubber_a{28U, 30U, 36U, 255U};
+    const wope::Color rubber_b{42U, 46U, 54U, 255U};
+    const wope::Color tire_red{228U, 46U, 38U, 255U};
+    const wope::Color tire_wht{242U, 246U, 250U, 255U};
+    lib.prop_tire_stack.append_cylinder({0.0F, 0.12F, 0.0F}, 0.42F, 0.22F, 10U, rubber_a, true,
+                                        false);
+    lib.prop_tire_stack.append_cylinder({0.02F, 0.34F, -0.02F}, 0.41F, 0.22F, 10U, rubber_b, true,
+                                        false);
+    lib.prop_tire_stack.append_cylinder({-0.02F, 0.56F, 0.02F}, 0.40F, 0.22F, 10U, rubber_a, true,
+                                        false);
+    lib.prop_tire_stack.append_ring_xz({-0.02F, 0.68F, 0.02F}, 0.20F, 0.34F, 10, tire_red);
+    lib.prop_tire_stack.append_ring_xz({-0.02F, 0.685F, 0.02F}, 0.14F, 0.19F, 10, tire_wht);
+
+    // 5: Colorful F1 sponsor / chevron braking board on twin posts.
+    const wope::Color post_col{184U, 192U, 204U, 255U};
+    lib.prop_sponsor_board.append_box({-0.44F, 0.36F, 0.0F}, {0.045F, 0.36F, 0.045F}, post_col,
+                                      wope::box_face::kTopAndSides);
+    lib.prop_sponsor_board.append_box({0.44F, 0.36F, 0.0F}, {0.045F, 0.36F, 0.045F}, post_col,
+                                      wope::box_face::kTopAndSides);
+    lib.prop_sponsor_board.append_box({0.0F, 0.46F, 0.0F}, {0.62F, 0.26F, 0.055F},
+                                      {248U, 206U, 42U, 255U}, wope::box_face::kAll);
+    lib.prop_sponsor_board.append_box({-0.30F, 0.46F, 0.0F}, {0.14F, 0.24F, 0.068F},
+                                      {226U, 42U, 36U, 255U}, wope::box_face::kAll);
+    lib.prop_sponsor_board.append_box({0.04F, 0.46F, 0.0F}, {0.14F, 0.24F, 0.068F},
+                                      {244U, 246U, 252U, 255U}, wope::box_face::kAll);
+    lib.prop_sponsor_board.append_box({0.38F, 0.46F, 0.0F}, {0.14F, 0.24F, 0.068F},
+                                      {226U, 42U, 36U, 255U}, wope::box_face::kAll);
+
+    // 6: Explosive red hazard fuel drum with yellow hazard stripe & steel rims.
+    const wope::Color drum_red{218U, 36U, 32U, 255U};
+    const wope::Color drum_rim{196U, 204U, 216U, 255U};
+    const wope::Color drum_warn{252U, 212U, 46U, 255U};
+    lib.prop_fuel_drum.append_cylinder({0.0F, 0.40F, 0.0F}, 0.31F, 0.80F, 10U, drum_red, true,
+                                       false);
+    lib.prop_fuel_drum.append_cylinder({0.0F, 0.40F, 0.0F}, 0.325F, 0.20F, 10U, drum_warn, false,
+                                       false);
+    lib.prop_fuel_drum.append_cylinder({0.0F, 0.77F, 0.0F}, 0.33F, 0.06F, 10U, drum_rim, true,
+                                       false);
+    lib.prop_fuel_drum.append_cylinder({0.0F, 0.05F, 0.0F}, 0.33F, 0.06F, 10U, drum_rim, false,
+                                       false);
+    lib.prop_fuel_drum.append_cylinder({0.10F, 0.83F, 0.0F}, 0.06F, 0.06F, 6U,
+                                       {48U, 52U, 60U, 255U}, true, false);
 }
 
 void build_living_and_fx_meshes(F1AssetLibrary3D& lib) {
@@ -1570,12 +1677,16 @@ F1AssetLibrary3D build_f1_asset_library_3d() {
     lib.planet_ring = build_planet_ring_mesh();
 
     lib.park_fountain = build_park_fountain_mesh();
+    lib.park_fountain_spray = build_park_fountain_spray_mesh();
     lib.park_flowerbed = build_park_flowerbed_mesh();
     lib.beach_umbrella = build_beach_umbrella_mesh();
     lib.windmill_tower = build_windmill_tower_mesh();
     lib.windmill_sails = build_windmill_sails_mesh();
     lib.lighthouse = build_lighthouse_mesh();
+    lib.lighthouse_lamp = build_lighthouse_lamp_mesh();
+    lib.lighthouse_beam = build_lighthouse_beam_mesh();
     lib.volcano_vent = build_volcano_vent_mesh();
+    lib.volcano_vent_lava = build_volcano_vent_lava_mesh();
     lib.cloud_temple = build_cloud_temple_mesh();
     lib.asteroid = build_asteroid_mesh();
     lib.igloo = build_igloo_mesh();
