@@ -568,8 +568,9 @@ void draw_props(wope::PixelBuffer& buf, const TrackData& track, WeatherType weat
                     const wope::f32 ca = std::cos(ang);
                     const wope::f32 sa = std::sin(ang);
                     for (wope::i32 step = 1; step <= r; ++step) {
-                        const wope::i32 fx = cx + static_cast<wope::i32>(std::lround(ca * step));
-                        const wope::i32 fy = cy + static_cast<wope::i32>(std::lround(sa * step));
+                        const wope::f32 step_f = static_cast<wope::f32>(step);
+                        const wope::i32 fx = cx + static_cast<wope::i32>(std::lround(ca * step_f));
+                        const wope::i32 fy = cy + static_cast<wope::i32>(std::lround(sa * step_f));
                         prop_rect(fx + sh_off - 1, fy + sh_off - 1, 3, 3, p_shadow);
                     }
                 }
@@ -580,8 +581,9 @@ void draw_props(wope::PixelBuffer& buf, const TrackData& track, WeatherType weat
                     const wope::f32 ca = std::cos(ang);
                     const wope::f32 sa = std::sin(ang);
                     for (wope::i32 step = 1; step <= r; ++step) {
-                        const wope::i32 fx = cx + static_cast<wope::i32>(std::lround(ca * step));
-                        const wope::i32 fy = cy + static_cast<wope::i32>(std::lround(sa * step));
+                        const wope::f32 step_f = static_cast<wope::f32>(step);
+                        const wope::i32 fx = cx + static_cast<wope::i32>(std::lround(ca * step_f));
+                        const wope::i32 fy = cy + static_cast<wope::i32>(std::lround(sa * step_f));
                         const wope::i32 w = (step < r * 2 / 3) ? 4 : 3;
                         const wope::Color fc = (step > r / 2)
                                                    ? wope::Color{96U, 188U, 64U, 255U}
@@ -1266,8 +1268,8 @@ std::vector<wope::u8> build_track_texture_rgba(const TrackData& track, WeatherTy
                                 0.60F * std::cos(gx_w * 1.1F + 1.8F) * std::sin(gy_w * 1.3F - 0.5F) +
                                 0.40F * std::cos(gx_w * 0.9F + gy_w * 1.6F);
                             col = pal.turf_a;
-                            const bool dither_25 = ((x & 1U) == 0U) && ((y & 1U) == 0U);
-                            const bool dither_50 = ((x + y) & 1U) == 0U;
+                            const bool dither_25 = wope::bayer4x4_pass(x, y, 4U);
+                            const bool dither_50 = wope::bayer4x4_pass(x, y, 8U);
                             if (neb1 > 0.32F) {
                                 if (neb1 > 0.64F && dither_50) {
                                     col = {66U, 28U, 102U, 255U};

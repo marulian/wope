@@ -65,7 +65,7 @@ private:
     CarPhysicsSystem phys_sys_;
     RaceTimingSystem timing_sys_;
     F1SimConfig config_{};
-    wope::u32 highest_tick_{0U};
+    wope::net::ResimTracker resim_tracker_{};
     std::array<wope::u32, kCarCount> logged_laps_{};
     bool logged_final_{false};
     bool wreck_banner_shown_{false};

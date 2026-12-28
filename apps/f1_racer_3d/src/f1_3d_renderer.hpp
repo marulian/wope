@@ -18,13 +18,6 @@
 
 namespace f1_racer_3d {
 
-struct SkidMark3D {
-    wope::Vec3 pos{0.0F, 0.02F, 0.0F};
-    wope::f32 yaw{0.0F};
-    wope::f32 pitch{0.0F};
-    wope::Color color{24U, 26U, 30U, 255U};
-};
-
 struct CarVisualPose3D {
     wope::Vec2 pos{0.0F, 0.0F};
     wope::f32 heading{0.0F};
@@ -35,19 +28,16 @@ struct CarVisualPose3D {
 
 /// Visual-only per-car articulated animation & spring suspension state (never serialized in rollback).
 struct CarAnimState3D {
-    wope::Spring1D pitch_spring{};   // Braking nose dive (-) / throttle & ERS squat (+)
-    wope::Spring1D roll_spring{};    // Lateral cornering & drift chassis roll
-    wope::Spring1D heave_spring{};   // Kerb/gravel vibration & impact vertical heave
-    wope::Spring1D yaw_wobble{};     // Collision recoil wobble
-    wope::Spring1D drs_spring{};     // 0.0 = closed downforce flap, 1.0 = open DRS flap
-    wope::f32 helmet_yaw{0.0F};      // Driver helmet look-into-corner angle (rad)
-    wope::f32 helmet_roll{0.0F};     // Subtle lateral G-force head tilt (rad)
-    wope::f32 brake_heat{0.0F};      // 0..1 brake disc orange-red thermal glow
-    wope::f32 rear_light_glow{0.0F}; // 0..1 rear rain/ERS/braking LED intensity
-    wope::f32 backfire_timer{0.0F};  // Exhaust backfire pop timer (s)
+    wope::ChassisSpringRig3D chassis{};  // Pitch (dive/squat), roll (cornering), heave, yaw wobble
+    wope::Spring1D drs_spring{};         // 0.0 = closed downforce flap, 1.0 = open DRS flap
+    wope::f32 helmet_yaw{0.0F};          // Driver helmet look-into-corner angle (rad)
+    wope::f32 helmet_roll{0.0F};         // Subtle lateral G-force head tilt (rad)
+    wope::f32 brake_heat{0.0F};          // 0..1 brake disc orange-red thermal glow
+    wope::f32 rear_light_glow{0.0F};     // 0..1 rear rain/ERS/braking LED intensity
+    wope::f32 backfire_timer{0.0F};      // Exhaust backfire pop timer (s)
     wope::f32 wheel_heave_phase{0.0F};
     wope::f32 prev_speed{0.0F};
-    wope::f32 cached_decel{0.0F};    // Fixed-tick (60 Hz) forward deceleration rate (sim units/s^2)
+    wope::f32 cached_decel{0.0F};        // Fixed-tick (60 Hz) forward deceleration rate (sim units/s^2)
     wope::f32 prev_hit_cooldown{0.0F};
     wope::f32 prev_health{100.0F};
     bool prev_speed_valid{false};
@@ -57,12 +47,8 @@ struct CarAnimState3D {
 /// Visual-only per-prop flying/toppling/shattering destruction animation + lingering smoke state.
 struct DestructibleAnimInstance3D {
     wope::DestructionAnimState anim{};
+    wope::BallisticBody3D ballistic{};
     wope::Vec3 origin{0.0F, 0.0F, 0.0F};
-    wope::Vec3 launch_vel{0.0F, 0.0F, 0.0F};
-    wope::Vec3 pos_offset{0.0F, 0.0F, 0.0F};
-    wope::Vec3 tumble_rot{0.0F, 0.0F, 0.0F};
-    wope::Vec3 tumble_spin{0.0F, 0.0F, 0.0F};
-    wope::f32 flash_timer{0.0F};  // Dynamic orange blast light timer (FuelDrum)
     wope::u8 kind{0U};
 };
 
@@ -143,15 +129,20 @@ public:
     [[nodiscard]] const wope::OrbitCameraRig3D& camera_rig() const noexcept { return camera_rig_; }
     [[nodiscard]] const F1AssetLibrary3D& assets() const noexcept { return assets_; }
     [[nodiscard]] const CircuitScene3D& circuit_scene() const noexcept { return scene_; }
-    [[nodiscard]] wope::usize active_particle_count() const noexcept { return particles_.size(); }
+    [[nodiscard]] wope::usize active_particle_count() const noexcept {
+        return vfx_.particles.size();
+    }
     [[nodiscard]] wope::u64 total_particles_emitted() const noexcept {
         return total_particles_emitted_;
     }
-    [[nodiscard]] wope::usize active_shockwave_count() const noexcept { return shockwaves_.size(); }
-    [[nodiscard]] wope::usize active_decal_count() const noexcept { return decals_.size(); }
-    [[nodiscard]] wope::usize active_spark_streak_count() const noexcept {
-        return spark_streaks_.size();
+    [[nodiscard]] wope::usize active_shockwave_count() const noexcept {
+        return vfx_.shockwaves.size();
     }
+    [[nodiscard]] wope::usize active_decal_count() const noexcept { return vfx_.decals.size(); }
+    [[nodiscard]] wope::usize active_spark_streak_count() const noexcept {
+        return vfx_.spark_streaks.size();
+    }
+    [[nodiscard]] wope::usize active_light_count() const noexcept { return vfx_.lights.size(); }
     [[nodiscard]] wope::usize active_destruction_count() const noexcept;
     [[nodiscard]] const CarAnimState3D& car_anim_state(wope::usize car_index) const noexcept {
         return car_anims_[car_index % f1_racer::kCarCount];
@@ -179,9 +170,8 @@ private:
     void update_birds(wope::f32 dt, const entt::registry& registry,
                       const f1_racer::TrackData& track, f1_racer::RaceStateComponent& state);
     void update_dynamic_point_lights(const entt::registry& registry,
-                                     const f1_racer::TrackData& track,
-                                     wope::Vec3 cam_focus, wope::f32 cull_dist_sq,
-                                     wope::f32 alpha);
+                                     const f1_racer::TrackData& track, wope::Vec3 cam_focus,
+                                     wope::f32 cull_radius, wope::f32 alpha);
     void render_props(wope::Vec3 cam_focus, wope::f32 cull_radius,
                       f1_racer::WeatherType weather);
     void render_destructibles(const f1_racer::TrackData& track,
@@ -205,8 +195,12 @@ private:
     wope::f32 zoom_{f1_racer::kSpeedZoomStartZoom};
     wope::f32 visual_clock_{0.0F};
     wope::f32 lightning_flash_{0.0F};
-    wope::f32 impact_flash_strength_{0.0F};
-    wope::Color impact_flash_tint_{255U, 198U, 112U, 255U};
+    wope::fx::ColorFlashState impact_flash_{
+        .color = {255U, 198U, 112U, 255U},
+        .strength = 0.0F,
+        .decay_rate = 2.8F,
+        .max_strength = 0.85F,
+    };
     wope::f32 speed_vignette_level_{0.0F};
     wope::f32 env_smoke_timer_{0.0F};
     wope::Vec3 smooth_look_ahead_{0.0F, 0.0F, 0.0F};
@@ -230,14 +224,18 @@ private:
     std::vector<wope::u8> prev_broken_{};
     std::vector<DestructibleAnimInstance3D> destructible_anims_{};
 
-    // 3D VFX buffers & capped ring buffer of permanent tire skidmarks.
-    wope::fx::ParticleBuffer3D particles_{420U, 0xF13D9922A1B2C3D4ULL};
-    wope::fx::ShockwaveBuffer3D shockwaves_{24U};
-    wope::fx::DecalBuffer3D decals_{96U};
-    wope::fx::SparkStreakBuffer3D spark_streaks_{96U, 0xF13D57EA12345678ULL};
+    // Unified 3D VFX bundle, fireball renderer & capped sloped-decal ring buffer of tire skidmarks.
+    wope::fx::VfxScene3D vfx_{wope::fx::VfxScene3DConfig{
+        .max_particles = 420U,
+        .max_shockwaves = 24U,
+        .max_decals = 96U,
+        .max_spark_streaks = 96U,
+        .max_lights = 16U,
+        .rng_seed = 0xF13D9922A1B2C3D4ULL,
+    }};
+    wope::fx::FireballRenderer3D fireball_renderer_{};
     wope::u64 total_particles_emitted_{0ULL};
-    std::vector<SkidMark3D> skids_{};
-    wope::usize skid_write_idx_{0U};
+    wope::fx::DecalBuffer3D skids_{520U};
     wope::DeterministicRng fx_rng_{0xF13DF13D12345678ULL};
     wope::DeterministicRng bird_rng_{0xB18DF13D87654321ULL};
 };

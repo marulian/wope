@@ -180,31 +180,9 @@ enum class CameraViewPreset3D : wope::u8 {
     return -heading;
 }
 
-struct ThemeAtmosphere3D {
-    wope::Color sky_top{26U, 52U, 88U, 255U};
-    wope::Color sky_bottom{68U, 108U, 146U, 255U};
-    wope::DirectionalLight3D light{};
-};
-
-[[nodiscard]] inline wope::Color scale_color_rgb(wope::Color c, wope::f32 r_mul, wope::f32 g_mul,
-                                                 wope::f32 b_mul) noexcept {
-    auto clamp_ch = [](wope::f32 v) noexcept -> wope::u8 {
-        if (v < 0.0F) {
-            return 0U;
-        }
-        if (v > 255.0F) {
-            return 255U;
-        }
-        return static_cast<wope::u8>(v);
-    };
-    return {clamp_ch(static_cast<wope::f32>(c.r) * r_mul),
-            clamp_ch(static_cast<wope::f32>(c.g) * g_mul),
-            clamp_ch(static_cast<wope::f32>(c.b) * b_mul), c.a};
-}
-
-[[nodiscard]] inline ThemeAtmosphere3D build_theme_atmosphere(
+[[nodiscard]] inline wope::Atmosphere3D build_theme_atmosphere(
     f1_racer::TrackTheme theme, f1_racer::WeatherType weather) noexcept {
-    ThemeAtmosphere3D atm{};
+    wope::Atmosphere3D atm{};
     atm.light.direction = {0.38F, 0.84F, 0.39F};
     atm.light.sun_color = {255U, 248U, 230U, 255U};
     atm.light.sky_ambient = {124U, 148U, 178U, 255U};
@@ -314,21 +292,21 @@ struct ThemeAtmosphere3D {
     }
 
     if (weather == f1_racer::WeatherType::Cloudy) {
-        atm.sky_top = scale_color_rgb(atm.sky_top, 0.78F, 0.82F, 0.90F);
-        atm.sky_bottom = scale_color_rgb(atm.sky_bottom, 0.82F, 0.86F, 0.92F);
-        atm.light.sun_color = scale_color_rgb(atm.light.sun_color, 0.84F, 0.88F, 0.96F);
+        atm.sky_top = wope::scale_color_rgb(atm.sky_top, 0.78F, 0.82F, 0.90F);
+        atm.sky_bottom = wope::scale_color_rgb(atm.sky_bottom, 0.82F, 0.86F, 0.92F);
+        atm.light.sun_color = wope::scale_color_rgb(atm.light.sun_color, 0.84F, 0.88F, 0.96F);
         atm.light.diffuse_strength *= 0.76F;
         atm.light.ambient_strength = std::min(0.62F, atm.light.ambient_strength + 0.08F);
-        atm.light.fog_color = scale_color_rgb(atm.light.fog_color, 0.82F, 0.86F, 0.94F);
+        atm.light.fog_color = wope::scale_color_rgb(atm.light.fog_color, 0.82F, 0.86F, 0.94F);
         atm.light.fog_start *= 0.88F;
     } else if (weather == f1_racer::WeatherType::Rain) {
-        atm.sky_top = scale_color_rgb(atm.sky_top, 0.52F, 0.58F, 0.70F);
-        atm.sky_bottom = scale_color_rgb(atm.sky_bottom, 0.58F, 0.66F, 0.78F);
-        atm.light.sun_color = scale_color_rgb(atm.light.sun_color, 0.70F, 0.78F, 0.94F);
-        atm.light.sky_ambient = scale_color_rgb(atm.light.sky_ambient, 0.72F, 0.80F, 0.94F);
+        atm.sky_top = wope::scale_color_rgb(atm.sky_top, 0.52F, 0.58F, 0.70F);
+        atm.sky_bottom = wope::scale_color_rgb(atm.sky_bottom, 0.58F, 0.66F, 0.78F);
+        atm.light.sun_color = wope::scale_color_rgb(atm.light.sun_color, 0.70F, 0.78F, 0.94F);
+        atm.light.sky_ambient = wope::scale_color_rgb(atm.light.sky_ambient, 0.72F, 0.80F, 0.94F);
         atm.light.diffuse_strength *= 0.62F;
         atm.light.ambient_strength = std::min(0.56F, atm.light.ambient_strength + 0.04F);
-        atm.light.fog_color = scale_color_rgb(atm.light.fog_color, 0.60F, 0.68F, 0.82F);
+        atm.light.fog_color = wope::scale_color_rgb(atm.light.fog_color, 0.60F, 0.68F, 0.82F);
         atm.light.fog_start = 40.0F;
         atm.light.fog_end = 98.0F;
     }

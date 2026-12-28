@@ -1087,25 +1087,15 @@ private:
 
     void render_weather_overlay(const f1_racer::RaceStateComponent& state) {
         if (state.weather == f1_racer::WeatherType::Rain) {
-            const wope::f32 t = state.visual_clock;
-            const wope::Color drop_a{176U, 214U, 246U, 255U};
-            const wope::Color drop_b{124U, 168U, 214U, 255U};
-            for (wope::u32 i = 0U; i < 64U; ++i) {
-                const wope::u32 h = wope::hash_2d(i + 17U, 89U);
-                const wope::f32 speed = 260.0F + static_cast<wope::f32>(h % 140U);
-                const wope::f32 sx =
-                    std::fmod(static_cast<wope::f32>((h >> 4U) % kViewportWidth) +
-                                  static_cast<wope::f32>(kViewportWidth) -
-                                  std::fmod(t * speed * 0.26F,
-                                            static_cast<wope::f32>(kViewportWidth)),
-                              static_cast<wope::f32>(kViewportWidth));
-                const wope::f32 sy =
-                    static_cast<wope::f32>(kHudHeight) +
-                    std::fmod(static_cast<wope::f32>((h >> 12U) % kViewportHeight) + t * speed,
-                              static_cast<wope::f32>(kViewportHeight));
-                renderer().draw_line({sx, sy}, {sx - 4.0F, sy + 12.0F},
-                                     (i & 1U) == 0U ? drop_a : drop_b);
-            }
+            const wope::RectF viewport_area{
+                0.0F,
+                static_cast<wope::f32>(kHudHeight),
+                static_cast<wope::f32>(kViewportWidth),
+                static_cast<wope::f32>(kViewportHeight),
+            };
+            wope::fx::draw_screen_rain(renderer(), viewport_area, state.visual_clock, 64U, 1.0F,
+                                       wope::Color{176U, 214U, 246U, 255U},
+                                       wope::Color{124U, 168U, 214U, 255U});
         }
     }
 

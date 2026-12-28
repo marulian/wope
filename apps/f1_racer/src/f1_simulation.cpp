@@ -31,7 +31,7 @@ void F1Simulation::reset(const F1SimConfig& cfg, const TrackData* track, entt::e
     car_entities_ = car_entities;
     timing_sys_.set_state_entity(state_entity_);
     set_track(track);
-    highest_tick_ = 0U;
+    resim_tracker_.reset();
     logged_laps_.fill(0U);
     logged_final_ = false;
     wreck_banner_shown_ = false;
@@ -88,11 +88,8 @@ void F1Simulation::advance_tick_with_context(const wope::net::TickContext& ctx,
 
     const wope::u32 tick = ctx.tick;
     auto& state = registry_.get<RaceStateComponent>(state_entity_);
-    const bool is_resim = ctx.is_resimulating || (tick < highest_tick_);
+    const bool is_resim = resim_tracker_.begin_tick(ctx);
     state.suppress_side_effects = is_resim;
-    if (!is_resim) {
-        highest_tick_ = tick + 1U;
-    }
 
     if (state.phase == RacePhase::Results || state.phase == RacePhase::CircuitSelect ||
         state.phase == RacePhase::MultiplayerLobby || state.phase == RacePhase::Paused) {

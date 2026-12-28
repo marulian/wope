@@ -12,7 +12,21 @@ namespace f1_racer_3d {
 namespace {
 
 constexpr wope::f32 kTwoPi = 6.28318530F;
-constexpr wope::usize kMaxSkidMarks = 520U;
+
+constexpr wope::ChassisSpringParams3D kChassisSpringParams{
+    .pitch_k = 165.0F,
+    .pitch_c = 15.0F,
+    .max_pitch_rad = 0.15F,
+    .roll_k = 145.0F,
+    .roll_c = 13.5F,
+    .max_roll_rad = 0.20F,
+    .heave_k = 210.0F,
+    .heave_c = 16.0F,
+    .max_heave = 0.14F,
+    .yaw_k = 185.0F,
+    .yaw_c = 12.5F,
+    .max_yaw_rad = 0.18F,
+};
 
 [[nodiscard]] bool is_valid_bird_perch_3d(const f1_racer::TrackData& track,
                                           const f1_racer::SplineSample& smp,
@@ -161,13 +175,9 @@ void F1Racer3DRenderer::load_circuit(const f1_racer::TrackData& track,
 }
 
 void F1Racer3DRenderer::clear_fx() noexcept {
-    particles_.clear();
-    shockwaves_.clear();
-    decals_.clear();
-    spark_streaks_.clear();
+    vfx_.clear();
     total_particles_emitted_ = 0ULL;
     skids_.clear();
-    skid_write_idx_ = 0U;
     wheel_spin_.fill(0.0F);
     steer_visual_.fill(0.0F);
     car_anims_.fill(CarAnimState3D{});
@@ -177,7 +187,7 @@ void F1Racer3DRenderer::clear_fx() noexcept {
         da = DestructibleAnimInstance3D{};
     }
     std::fill(prev_broken_.begin(), prev_broken_.end(), 0U);
-    impact_flash_strength_ = 0.0F;
+    impact_flash_.clear();
     speed_vignette_level_ = 0.0F;
     env_smoke_timer_ = 0.0F;
     smooth_look_ahead_ = {0.0F, 0.0F, 0.0F};
@@ -189,14 +199,7 @@ void F1Racer3DRenderer::clear_fx() noexcept {
 }
 
 void F1Racer3DRenderer::trigger_impact_flash(wope::f32 strength, wope::Color tint) noexcept {
-    if (!std::isfinite(strength) || strength <= 0.0F) {
-        return;
-    }
-    const wope::f32 clamped = std::clamp(strength, 0.0F, 0.85F);
-    if (clamped >= impact_flash_strength_) {
-        impact_flash_strength_ = clamped;
-        impact_flash_tint_ = tint;
-    }
+    impact_flash_.trigger(strength, tint);
 }
 
 wope::usize F1Racer3DRenderer::active_destruction_count() const noexcept {
@@ -369,13 +372,17 @@ void F1Racer3DRenderer::set_zoom(wope::f32 zoom) noexcept {
 
 void F1Racer3DRenderer::add_skid_mark(wope::Vec3 pos, wope::f32 yaw, wope::f32 pitch,
                                       wope::Color color) {
-    const SkidMark3D mark{.pos = pos, .yaw = yaw, .pitch = pitch, .color = color};
-    if (skids_.size() < kMaxSkidMarks) {
-        skids_.push_back(mark);
-    } else {
-        skids_[skid_write_idx_] = mark;
-        skid_write_idx_ = (skid_write_idx_ + 1U) % kMaxSkidMarks;
-    }
+    skids_.emit(wope::fx::Decal3D{
+        .center = pos,
+        .half_extents = {0.18F, 0.08F},
+        .yaw_rad = yaw,
+        .color = color,
+        .max_life = 0.0F,
+        .base_dither_level = 16U,
+        .shape = wope::fx::DecalShape3D::Quad,
+        .pitch_x_rad = 0.0F,
+        .roll_z_rad = pitch,
+    });
 }
 
 void F1Racer3DRenderer::update_birds(wope::f32 dt, const entt::registry& registry,
@@ -570,13 +577,15 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     burst.impact_dir = hit_dir3;
 
                     wope::f32 smoke_duration = 0.85F;
+                    wope::Vec3 launch_vel{};
+                    wope::Vec3 tumble_spin{};
                     if (prop.kind == f1_racer::kDestructibleCone) {
                         inst.anim.collapse_duration = 0.62F;
                         inst.anim.smoke_interval = 0.25F;
                         smoke_duration = 0.45F;
-                        inst.launch_vel = hit_dir3 * (5.8F * spd_factor) + side_dir * rand_side +
-                                          wope::Vec3{0.0F, 4.8F * spd_factor, 0.0F};
-                        inst.tumble_spin = {9.5F, 6.2F, 8.4F};
+                        launch_vel = hit_dir3 * (5.8F * spd_factor) + side_dir * rand_side +
+                                     wope::Vec3{0.0F, 4.8F * spd_factor, 0.0F};
+                        tumble_spin = {9.5F, 6.2F, 8.4F};
                         burst.debris_color_a = {252U, 126U, 26U, 255U};
                         burst.debris_color_b = {246U, 248U, 252U, 255U};
                         burst.smoke_start_color = {188U, 184U, 178U, 255U};
@@ -589,9 +598,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         inst.anim.collapse_duration = 0.58F;
                         inst.anim.smoke_interval = 0.24F;
                         smoke_duration = 0.55F;
-                        inst.launch_vel = hit_dir3 * (5.4F * spd_factor) + side_dir * rand_side +
-                                          wope::Vec3{0.0F, 4.4F * spd_factor, 0.0F};
-                        inst.tumble_spin = {8.2F, 5.4F, 9.0F};
+                        launch_vel = hit_dir3 * (5.4F * spd_factor) + side_dir * rand_side +
+                                     wope::Vec3{0.0F, 4.4F * spd_factor, 0.0F};
+                        tumble_spin = {8.2F, 5.4F, 9.0F};
                         burst.debris_color_a = {226U, 44U, 38U, 255U};
                         burst.debris_color_b = {246U, 248U, 252U, 255U};
                         burst.smoke_start_color = {182U, 184U, 192U, 255U};
@@ -604,9 +613,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         inst.anim.collapse_duration = 0.48F;
                         inst.anim.smoke_interval = 0.18F;
                         smoke_duration = 2.4F;
-                        inst.launch_vel = hit_dir3 * (3.6F * spd_factor) + side_dir * (rand_side * 0.6F) +
-                                          wope::Vec3{0.0F, 3.0F * spd_factor, 0.0F};
-                        inst.tumble_spin = {5.8F, 4.4F, 6.2F};
+                        launch_vel = hit_dir3 * (3.6F * spd_factor) + side_dir * (rand_side * 0.6F) +
+                                     wope::Vec3{0.0F, 3.0F * spd_factor, 0.0F};
+                        tumble_spin = {5.8F, 4.4F, 6.2F};
                         burst.debris_color_a = {174U, 122U, 66U, 255U};
                         burst.debris_color_b = {126U, 86U, 44U, 255U};
                         burst.smoke_start_color = {166U, 148U, 122U, 255U};
@@ -615,7 +624,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         burst.smoke_count = 6U;
                         burst.spark_count = 4U;
                         burst.scale = 0.96F;
-                        shockwaves_.emit(wope::fx::Shockwave3D{
+                        vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                             .center = origin + wope::Vec3{0.0F, 0.05F, 0.0F},
                             .color = {222U, 188U, 134U, 255U},
                             .end_color = {152U, 122U, 84U, 255U},
@@ -624,7 +633,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                             .max_life = 0.32F,
                             .emissive = 0.35F,
                         });
-                        decals_.emit(wope::fx::Decal3D{
+                        vfx_.decals.emit(wope::fx::Decal3D{
                             .center = origin + wope::Vec3{0.0F, 0.025F, 0.0F},
                             .half_extents = {0.72F, 0.72F},
                             .yaw_rad = sim_heading_to_yaw(prop.heading),
@@ -637,9 +646,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         inst.anim.collapse_duration = 0.50F;
                         inst.anim.smoke_interval = 0.20F;
                         smoke_duration = 1.6F;
-                        inst.launch_vel = hit_dir3 * (4.0F * spd_factor) + side_dir * (rand_side * 0.7F) +
-                                          wope::Vec3{0.0F, 3.2F * spd_factor, 0.0F};
-                        inst.tumble_spin = {6.0F, 7.2F, 5.4F};
+                        launch_vel = hit_dir3 * (4.0F * spd_factor) + side_dir * (rand_side * 0.7F) +
+                                     wope::Vec3{0.0F, 3.2F * spd_factor, 0.0F};
+                        tumble_spin = {6.0F, 7.2F, 5.4F};
                         burst.debris_color_a = theme_cluster_tint(track.palette.theme);
                         burst.debris_color_b = {246U, 248U, 252U, 255U};
                         burst.smoke_start_color = burst.debris_color_a;
@@ -652,9 +661,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         inst.anim.collapse_duration = 0.54F;
                         inst.anim.smoke_interval = 0.17F;
                         smoke_duration = 2.7F;
-                        inst.launch_vel = hit_dir3 * (4.2F * spd_factor) + side_dir * (rand_side * 0.8F) +
-                                          wope::Vec3{0.0F, 3.5F * spd_factor, 0.0F};
-                        inst.tumble_spin = {7.4F, 3.8F, 7.8F};
+                        launch_vel = hit_dir3 * (4.2F * spd_factor) + side_dir * (rand_side * 0.8F) +
+                                     wope::Vec3{0.0F, 3.5F * spd_factor, 0.0F};
+                        tumble_spin = {7.4F, 3.8F, 7.8F};
                         burst.debris_color_a = {32U, 34U, 40U, 255U};
                         burst.debris_color_b = {228U, 46U, 38U, 255U};
                         burst.smoke_start_color = {96U, 98U, 108U, 255U};
@@ -663,7 +672,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         burst.smoke_count = 7U;
                         burst.spark_count = 4U;
                         burst.scale = 1.05F;
-                        shockwaves_.emit(wope::fx::Shockwave3D{
+                        vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                             .center = origin + wope::Vec3{0.0F, 0.05F, 0.0F},
                             .color = {164U, 170U, 184U, 255U},
                             .end_color = {76U, 80U, 92U, 255U},
@@ -672,7 +681,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                             .max_life = 0.36F,
                             .emissive = 0.25F,
                         });
-                        decals_.emit(wope::fx::Decal3D{
+                        vfx_.decals.emit(wope::fx::Decal3D{
                             .center = origin + wope::Vec3{0.0F, 0.025F, 0.0F},
                             .half_extents = {0.92F, 0.92F},
                             .yaw_rad = sim_heading_to_yaw(prop.heading),
@@ -685,9 +694,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         inst.anim.collapse_duration = 0.56F;
                         inst.anim.smoke_interval = 0.22F;
                         smoke_duration = 1.2F;
-                        inst.launch_vel = hit_dir3 * (5.2F * spd_factor) + side_dir * rand_side +
-                                          wope::Vec3{0.0F, 4.2F * spd_factor, 0.0F};
-                        inst.tumble_spin = {10.2F, 5.6F, 7.2F};
+                        launch_vel = hit_dir3 * (5.2F * spd_factor) + side_dir * rand_side +
+                                     wope::Vec3{0.0F, 4.2F * spd_factor, 0.0F};
+                        tumble_spin = {10.2F, 5.6F, 7.2F};
                         burst.debris_color_a = {248U, 206U, 42U, 255U};
                         burst.debris_color_b = {226U, 42U, 36U, 255U};
                         burst.smoke_start_color = {210U, 214U, 224U, 255U};
@@ -696,18 +705,17 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         burst.smoke_count = 4U;
                         burst.spark_count = 7U;
                         burst.scale = 0.92F;
-                        spark_streaks_.emit_burst(origin + wope::Vec3{0.0F, 0.45F, 0.0F},
-                                                  hit_dir3 * 0.55F + wope::Vec3{0.0F, 0.5F, 0.0F},
-                                                  7U, 8.5F, {255U, 232U, 132U, 255U}, 0.26F);
+                        vfx_.spark_streaks.emit_burst(origin + wope::Vec3{0.0F, 0.45F, 0.0F},
+                                                      hit_dir3 * 0.55F + wope::Vec3{0.0F, 0.5F, 0.0F},
+                                                      7U, 8.5F, {255U, 232U, 132U, 255U}, 0.26F);
                     } else {
                         // kDestructibleFuelDrum: dramatic blast ring, scorch decal, spark streaks, point light flash & heavy smoke!
                         inst.anim.collapse_duration = 0.52F;
                         inst.anim.smoke_interval = 0.14F;
                         smoke_duration = 3.6F;
-                        inst.flash_timer = 0.40F;
-                        inst.launch_vel = hit_dir3 * (4.6F * spd_factor) + side_dir * (rand_side * 0.7F) +
-                                          wope::Vec3{0.0F, 5.4F * spd_factor, 0.0F};
-                        inst.tumble_spin = {8.8F, 6.4F, 9.6F};
+                        launch_vel = hit_dir3 * (4.6F * spd_factor) + side_dir * (rand_side * 0.7F) +
+                                     wope::Vec3{0.0F, 5.4F * spd_factor, 0.0F};
+                        tumble_spin = {8.8F, 6.4F, 9.6F};
                         burst.debris_color_a = {222U, 38U, 32U, 255U};
                         burst.debris_color_b = {252U, 212U, 46U, 255U};
                         burst.smoke_start_color = {255U, 138U, 36U, 255U};
@@ -718,7 +726,14 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         burst.spark_count = 12U;
                         burst.scale = 1.25F;
 
-                        shockwaves_.emit(wope::fx::Shockwave3D{
+                        vfx_.lights.emit(wope::fx::TransientLight3D{
+                            .position = origin + wope::Vec3{0.0F, 1.15F, 0.0F},
+                            .color = {255U, 192U, 72U, 255U},
+                            .radius = 9.5F,
+                            .intensity = 1.45F,
+                            .max_life = 0.40F,
+                        });
+                        vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                             .center = origin + wope::Vec3{0.0F, 0.08F, 0.0F},
                             .color = {255U, 236U, 118U, 255U},
                             .end_color = {236U, 64U, 22U, 255U},
@@ -727,7 +742,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                             .max_life = 0.46F,
                             .emissive = 1.0F,
                         });
-                        decals_.emit(wope::fx::Decal3D{
+                        vfx_.decals.emit(wope::fx::Decal3D{
                             .center = origin + wope::Vec3{0.0F, 0.028F, 0.0F},
                             .half_extents = {1.25F, 1.25F},
                             .yaw_rad = sim_heading_to_yaw(prop.heading),
@@ -736,9 +751,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                             .base_dither_level = 14U,
                             .shape = wope::fx::DecalShape3D::Disc,
                         });
-                        spark_streaks_.emit_burst(origin + wope::Vec3{0.0F, 0.45F, 0.0F},
-                                                  wope::Vec3{0.0F, 0.75F, 0.0F}, 16U, 11.5F,
-                                                  {255U, 224U, 112U, 255U}, 0.34F);
+                        vfx_.spark_streaks.emit_burst(origin + wope::Vec3{0.0F, 0.45F, 0.0F},
+                                                      wope::Vec3{0.0F, 0.75F, 0.0F}, 16U, 11.5F,
+                                                      {255U, 224U, 112U, 255U}, 0.34F);
 
                         const wope::f32 cam_d2 = dist_sq_xz(origin, cam_focus);
                         if (cam_d2 < 34.0F * 34.0F) {
@@ -749,8 +764,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         }
                     }
 
+                    inst.ballistic.launch(launch_vel, tumble_spin);
                     inst.anim.trigger(hit_dir3.x, hit_dir3.z, smoke_duration);
-                    particles_.emit_destruction_burst(burst);
+                    vfx_.particles.emit_destruction_burst(burst);
                     total_particles_emitted_ += static_cast<wope::u64>(
                         burst.debris_count + burst.smoke_count + burst.spark_count + 2U);
                 } else if (state.destructibles_broken[i] == 0U && prev_broken_[i] != 0U) {
@@ -767,34 +783,16 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
             if (!inst.anim.active) {
                 continue;
             }
-            if (inst.flash_timer > 0.0F) {
-                inst.flash_timer = std::max(0.0F, inst.flash_timer - step_dt);
-            }
             if (inst.anim.collapse_t < 1.0F) {
-                inst.pos_offset += inst.launch_vel * step_dt;
-                inst.launch_vel.y -= 15.0F * step_dt;
-                if (inst.pos_offset.y < 0.0F) {
-                    inst.pos_offset.y = 0.0F;
-                    if (inst.launch_vel.y < -0.5F) {
-                        inst.launch_vel.y = -inst.launch_vel.y * 0.32F;
-                        inst.launch_vel.x *= 0.62F;
-                        inst.launch_vel.z *= 0.62F;
-                        inst.tumble_spin = inst.tumble_spin * 0.58F;
-                    } else {
-                        inst.launch_vel.y = 0.0F;
-                        inst.launch_vel.x *= 0.80F;
-                        inst.launch_vel.z *= 0.80F;
-                    }
-                }
-                inst.tumble_rot += inst.tumble_spin * step_dt;
+                inst.ballistic.step(step_dt, 0.0F);
             }
 
             if (inst.anim.update(step_dt)) {
                 const bool is_fuel = (inst.kind == f1_racer::kDestructibleFuelDrum);
                 const bool is_tire = (inst.kind == f1_racer::kDestructibleTireStack);
                 wope::fx::SmokePlumeParams3D sp{};
-                sp.origin = inst.origin + wope::Vec3{inst.pos_offset.x * 0.25F, 0.22F,
-                                                     inst.pos_offset.z * 0.25F};
+                sp.origin = inst.origin + wope::Vec3{inst.ballistic.offset.x * 0.25F, 0.22F,
+                                                     inst.ballistic.offset.z * 0.25F};
                 if (is_fuel) {
                     const bool hot = inst.anim.smoke_timer > 1.8F;
                     sp.start_color = hot ? wope::Color{246U, 118U, 34U, 255U}
@@ -829,7 +827,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     sp.min_life = 0.62F;
                     sp.max_life = 1.15F;
                 }
-                particles_.emit_smoke_plume(sp);
+                vfx_.particles.emit_smoke_plume(sp);
                 total_particles_emitted_ += static_cast<wope::u64>(sp.count);
             }
         }
@@ -851,7 +849,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     const wope::f32 sc =
                         std::clamp(std::max(inst.half_extents_xz.x, inst.half_extents_xz.y) * 0.92F,
                                    0.75F, 1.65F);
-                    particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                    vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                         .origin = inst.world_pos + wope::Vec3{0.0F, 0.98F * sc, 0.0F},
                         .start_color = {104U, 64U, 46U, 255U},
                         .end_color = {132U, 128U, 136U, 255U},
@@ -885,7 +883,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                         std::clamp(std::max(inst.half_extents_xz.x, inst.half_extents_xz.y) * 0.92F,
                                    0.75F, 1.65F);
                     const wope::f32 ang = fx_rng_.next_unit_f32() * kTwoPi;
-                    particles_.emit(wope::fx::Particle3D{
+                    vfx_.particles.emit(wope::fx::Particle3D{
                         .pos = inst.world_pos + wope::Vec3{0.0F, 1.42F * sc, 0.0F},
                         .vel = {std::cos(ang) * 1.15F, 2.3F + fx_rng_.next_unit_f32() * 0.8F,
                                 std::sin(ang) * 1.15F},
@@ -950,22 +948,19 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
             anim.prev_speed = phys.forward_speed;
             anim.prev_speed_valid = true;
 
-            // Detect wall / car-to-car collision impact -> spring recoil wobble + sparks + shockwave + flash!
+            // Detect wall / car-to-car collision impact -> spring recoil wobble + sparks + shockwave + light + flash!
             const bool hit_triggered =
                 (phys.hit_cooldown > anim.prev_hit_cooldown + 0.05F) ||
                 (phys.health < anim.prev_health - 0.5F);
             if (hit_triggered) {
                 const wope::f32 hit_sign = (fx_rng_.next_u32() & 1U) == 0U ? 1.0F : -1.0F;
-                anim.pitch_spring.impulse(-0.65F);
-                anim.roll_spring.impulse(hit_sign * 1.15F);
-                anim.heave_spring.impulse(0.68F);
-                anim.yaw_wobble.impulse(hit_sign * 1.45F);
+                anim.chassis.impulse(-0.65F, hit_sign * 1.15F, 0.68F, hit_sign * 1.45F);
 
                 const wope::Vec3 hit_world = sim_to_world_pos(pos_sim, base_y + 0.34F);
                 const wope::Vec3 spark_bias{-fwd.x * 0.45F, 0.55F, -fwd.y * 0.45F};
-                spark_streaks_.emit_burst(hit_world, spark_bias, 10U, 9.5F,
-                                          {255U, 234U, 132U, 255U}, 0.28F);
-                particles_.emit_sparks(wope::fx::SparkBurstParams3D{
+                vfx_.spark_streaks.emit_burst(hit_world, spark_bias, 10U, 9.5F,
+                                              {255U, 234U, 132U, 255U}, 0.28F);
+                vfx_.particles.emit_sparks(wope::fx::SparkBurstParams3D{
                     .origin = hit_world,
                     .bias_dir = spark_bias,
                     .start_color = {255U, 248U, 196U, 255U},
@@ -981,7 +976,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                 });
                 total_particles_emitted_ += 8ULL;
 
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = sim_to_world_pos(pos_sim, base_y + 0.08F),
                     .color = {255U, 212U, 112U, 255U},
                     .end_color = {255U, 96U, 32U, 255U},
@@ -989,6 +984,13 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     .end_radius = 2.6F,
                     .max_life = 0.28F,
                     .emissive = 0.85F,
+                });
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = hit_world + wope::Vec3{0.0F, 0.45F, 0.0F},
+                    .color = {255U, 206U, 98U, 255U},
+                    .radius = 6.2F,
+                    .intensity = 0.95F,
+                    .max_life = 0.20F,
                 });
 
                 if (e == local_car) {
@@ -1004,11 +1006,11 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                  (fx_rng_.next_u32() & 15U) == 0U)) {
                 anim.backfire_timer = 0.14F;
                 const wope::Vec2 exhaust = pos_sim - fwd * 10.2F;
-                spark_streaks_.emit_burst(sim_to_world_pos(exhaust, rear_y + 0.24F),
-                                          {-fwd.x * 0.9F, 0.25F, -fwd.y * 0.9F}, 4U, 7.2F,
-                                          phys.ers_active ? wope::Color{96U, 238U, 255U, 255U}
-                                                          : wope::Color{255U, 198U, 88U, 255U},
-                                          0.16F);
+                vfx_.spark_streaks.emit_burst(sim_to_world_pos(exhaust, rear_y + 0.24F),
+                                              {-fwd.x * 0.9F, 0.25F, -fwd.y * 0.9F}, 4U, 7.2F,
+                                              phys.ers_active ? wope::Color{96U, 238U, 255U, 255U}
+                                                              : wope::Color{255U, 198U, 88U, 255U},
+                                              0.16F);
             }
             anim.prev_ers = phys.ers_active;
 
@@ -1040,7 +1042,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                  phys.surface == f1_racer::SurfaceType::Asphalt && !is_rain);
             if ((dry_drift || brake_lockup) && (fx_rng_.next_u32() & 3U) == 0U) {
                 const wope::Vec2 tire_2d = (fx_rng_.next_u32() & 4U) == 0U ? rear_l : rear_r;
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = sim_to_world_pos(tire_2d, rear_y + 0.14F),
                     .start_color = {210U, 214U, 222U, 255U},
                     .end_color = {240U, 242U, 248U, 255U},
@@ -1076,7 +1078,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     dcol = {196U, 118U, 254U, 255U};
                 }
                 const wope::Vec2 spawn_2d = (fx_rng_.next_u32() & 2U) == 0U ? rear_l : rear_r;
-                particles_.emit(wope::fx::Particle3D{
+                vfx_.particles.emit(wope::fx::Particle3D{
                     .pos = sim_to_world_pos(spawn_2d, rear_y + 0.14F),
                     .vel = {-fwd.x * 2.2F + (fx_rng_.next_unit_f32() - 0.5F) * 1.4F,
                             1.4F + fx_rng_.next_unit_f32() * 1.6F,
@@ -1094,7 +1096,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
 
             if (is_rain && speed_abs > 46.0F && (fx_rng_.next_u32() & 1U) == 0U) {
                 const wope::Vec2 spawn_2d = (fx_rng_.next_u32() & 2U) == 0U ? rear_l : rear_r;
-                particles_.emit(wope::fx::Particle3D{
+                vfx_.particles.emit(wope::fx::Particle3D{
                     .pos = sim_to_world_pos(spawn_2d, rear_y + 0.16F),
                     .vel = {-fwd.x * 3.4F + (fx_rng_.next_unit_f32() - 0.5F) * 1.6F,
                             1.8F + fx_rng_.next_unit_f32() * 1.4F,
@@ -1113,7 +1115,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
 
             if (phys.ers_active && (fx_rng_.next_u32() & 1U) == 0U) {
                 const wope::Vec2 exhaust = pos_sim - fwd * 10.5F;
-                particles_.emit(wope::fx::Particle3D{
+                vfx_.particles.emit(wope::fx::Particle3D{
                     .pos = sim_to_world_pos(exhaust, rear_y + 0.24F),
                     .vel = {-fwd.x * 5.2F + (fx_rng_.next_unit_f32() - 0.5F) * 1.2F,
                             0.6F + fx_rng_.next_unit_f32() * 0.9F,
@@ -1135,7 +1137,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                 phys.max_health > 0.0F ? (phys.health / phys.max_health) : 1.0F;
             if (hp_ratio < 0.45F && (fx_rng_.next_u32() & 3U) == 0U) {
                 const bool crit = hp_ratio < 0.25F;
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = sim_to_world_pos(pos_sim, base_y + 0.45F),
                     .start_color = crit ? wope::Color{56U, 58U, 66U, 255U}
                                         : wope::Color{148U, 154U, 164U, 255U},
@@ -1155,14 +1157,14 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                 ++total_particles_emitted_;
             }
         } else {
-            // Destroyed car: massive 3D debris/smoke burst, blast shockwave, scorch decal, spark streaks & smoldering plume.
+            // Destroyed car: massive 3D debris/smoke burst, blast shockwave, scorch decal, spark streaks, blast light & smoldering plume.
             anim.cached_decel = 0.0F;
             anim.prev_speed = 0.0F;
             anim.prev_speed_valid = false;
             if (!prev_destroyed_[ci]) {
                 prev_destroyed_[ci] = true;
                 const wope::Vec3 wreck_origin = sim_to_world_pos(pos_sim, base_y + 0.45F);
-                particles_.emit_burst(wope::fx::ParticleBurstParams3D{
+                vfx_.particles.emit_burst(wope::fx::ParticleBurstParams3D{
                     .origin = wreck_origin,
                     .color_a = {255U, 224U, 72U, 255U},
                     .color_b = {236U, 72U, 24U, 255U},
@@ -1177,7 +1179,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     .unlit = true,
                 });
                 total_particles_emitted_ += 24ULL;
-                particles_.emit_burst(wope::fx::ParticleBurstParams3D{
+                vfx_.particles.emit_burst(wope::fx::ParticleBurstParams3D{
                     .origin = sim_to_world_pos(pos_sim, base_y + 0.35F),
                     .color_a = {42U, 42U, 48U, 255U},
                     .color_b = {74U, 72U, 76U, 255U},
@@ -1193,7 +1195,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                 });
                 total_particles_emitted_ += 14ULL;
 
-                shockwaves_.emit(wope::fx::Shockwave3D{
+                vfx_.shockwaves.emit(wope::fx::Shockwave3D{
                     .center = sim_to_world_pos(pos_sim, base_y + 0.08F),
                     .color = {255U, 242U, 138U, 255U},
                     .end_color = {234U, 62U, 22U, 255U},
@@ -1202,7 +1204,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     .max_life = 0.52F,
                     .emissive = 1.0F,
                 });
-                decals_.emit(wope::fx::Decal3D{
+                vfx_.decals.emit(wope::fx::Decal3D{
                     .center = sim_to_world_pos(pos_sim, base_y + 0.028F),
                     .half_extents = {1.65F, 1.65F},
                     .yaw_rad = sim_heading_to_yaw(phys.heading),
@@ -1211,8 +1213,15 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     .base_dither_level = 15U,
                     .shape = wope::fx::DecalShape3D::Disc,
                 });
-                spark_streaks_.emit_burst(wreck_origin, {0.0F, 0.75F, 0.0F}, 18U, 12.0F,
-                                          {255U, 232U, 124U, 255U}, 0.40F);
+                vfx_.spark_streaks.emit_burst(wreck_origin, {0.0F, 0.75F, 0.0F}, 18U, 12.0F,
+                                              {255U, 232U, 124U, 255U}, 0.40F);
+                vfx_.lights.emit(wope::fx::TransientLight3D{
+                    .position = wreck_origin + wope::Vec3{0.0F, 0.75F, 0.0F},
+                    .color = {255U, 168U, 52U, 255U},
+                    .radius = 11.5F,
+                    .intensity = 1.70F,
+                    .max_life = 0.55F,
+                });
 
                 if (e == local_car) {
                     camera_rig_.add_trauma(0.85F);
@@ -1220,7 +1229,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                 }
             } else if ((fx_rng_.next_u32() & 3U) == 0U) {
                 const bool ember = (fx_rng_.next_u32() & 7U) == 0U;
-                particles_.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+                vfx_.particles.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
                     .origin = sim_to_world_pos(pos_sim, base_y + 0.42F),
                     .start_color = ember ? wope::Color{252U, 134U, 28U, 255U}
                                          : wope::Color{44U, 46U, 54U, 255U},
@@ -1287,16 +1296,11 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
     if (!paused) {
         visual_clock_ += clamped_dt;
         state.visual_clock = visual_clock_;
-        particles_.update(clamped_dt, 0.05F, 0.32F, 0.72F);
-        shockwaves_.update(clamped_dt);
-        decals_.update(clamped_dt);
-        spark_streaks_.update(clamped_dt, 0.04F, 0.42F);
-        if (impact_flash_strength_ > 0.0F) {
-            impact_flash_strength_ = std::max(0.0F, impact_flash_strength_ - clamped_dt * 2.8F);
-        }
+        vfx_.update(clamped_dt, 0.05F);
+        impact_flash_.update(clamped_dt);
         update_birds(clamped_dt, registry, track, state);
 
-        // Smooth render-rate wheel spin, visual steering, articulated car animations & Spring1D chassis suspension!
+        // Smooth render-rate wheel spin, visual steering, articulated car animations & ChassisSpringRig3D suspension!
         const wope::f32 steer_blend = wope::exp_decay_factor(14.0F, clamped_dt);
         const wope::f32 helmet_blend = wope::exp_decay_factor(11.0F, clamped_dt);
         const bool is_rain = (state.weather == f1_racer::WeatherType::Rain);
@@ -1321,7 +1325,7 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                 const wope::f32 target_steer = std::clamp(in.steer, -1.0F, 1.0F) * 0.38F;
                 steer_visual_[ci] += (target_steer - steer_visual_[ci]) * steer_blend;
 
-                // 1. Pitch spring: braking nose-dive (-) vs throttle/ERS squat (+).
+                // 1. Pitch target: braking nose-dive (-) vs throttle/ERS squat (+).
                 wope::f32 pitch_target = 0.0F;
                 if (in.brake > 0.08F && speed_abs > 10.0F) {
                     pitch_target = -0.095F * std::clamp(in.brake, 0.0F, 1.0F) *
@@ -1332,15 +1336,13 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                     pitch_target = 0.044F * std::clamp(in.throttle, 0.0F, 1.0F) *
                                    (1.15F - 0.55F * std::min(speed_norm, 1.0F));
                 }
-                anim.pitch_spring.step(pitch_target, 165.0F, 15.0F, clamped_dt);
 
-                // 2. Roll spring: outward lateral cornering / drift body lean (steering & lateral slip reinforce).
+                // 2. Roll target: outward lateral cornering / drift body lean (steering & lateral slip reinforce).
                 const wope::f32 lateral_g =
                     std::clamp(-in.steer * speed_norm * 0.115F + phys.lateral_speed * 0.0018F,
                                -0.16F, 0.16F);
-                anim.roll_spring.step(lateral_g, 145.0F, 13.5F, clamped_dt);
 
-                // 3. Heave spring: kerb / gravel suspension vibration + aero downforce squat.
+                // 3. Heave target: kerb / gravel suspension vibration + aero downforce squat.
                 const bool rough_surf = (phys.surface == f1_racer::SurfaceType::Kerb ||
                                          phys.surface == f1_racer::SurfaceType::Gravel ||
                                          phys.surface == f1_racer::SurfaceType::Grass);
@@ -1353,10 +1355,10 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                     heave_target += std::sin(anim.wheel_heave_phase) * bump_amp *
                                     std::clamp(speed_abs / 90.0F, 0.35F, 1.0F);
                 }
-                anim.heave_spring.step(heave_target, 210.0F, 16.0F, clamped_dt);
 
-                // 4. Collision yaw wobble spring decays smoothly to 0.
-                anim.yaw_wobble.step(0.0F, 185.0F, 12.5F, clamped_dt);
+                // Step unified 4-DOF chassis spring rig (pitch, roll, heave, collision yaw wobble -> 0).
+                anim.chassis.step(pitch_target, lateral_g, heave_target, kChassisSpringParams,
+                                  clamped_dt);
 
                 // 5. DRS rear wing flap actuation: opens smoothly on straights / ERS / slipstream, snaps closed on braking!
                 const bool drs_open =
@@ -1368,7 +1370,7 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                 // 6. Driver helmet turns into corners & leans outward in sync with lateral G.
                 const wope::f32 target_h_yaw = -steer_visual_[ci] * 1.18F;
                 const wope::f32 target_h_roll =
-                    std::clamp(anim.roll_spring.value * 1.35F, -0.22F, 0.22F);
+                    std::clamp(anim.chassis.roll.value * 1.35F, -0.22F, 0.22F);
                 anim.helmet_yaw += (target_h_yaw - anim.helmet_yaw) * helmet_blend;
                 anim.helmet_roll += (target_h_roll - anim.helmet_roll) * helmet_blend;
 
@@ -1494,24 +1496,15 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
 
 void F1Racer3DRenderer::update_dynamic_point_lights(const entt::registry& registry,
                                                     const f1_racer::TrackData& track,
-                                                    wope::Vec3 cam_focus, wope::f32 cull_dist_sq,
+                                                    wope::Vec3 cam_focus, wope::f32 cull_radius,
                                                     wope::f32 alpha) {
     rasterizer_.clear_point_lights();
+    const wope::f32 cull_dist_sq = cull_radius * cull_radius;
 
-    // Priority 1: Active FuelDrum blast flashes.
-    for (const auto& inst : destructible_anims_) {
-        if (inst.flash_timer <= 0.0F || dist_sq_xz(inst.origin, cam_focus) > cull_dist_sq) {
-            continue;
-        }
-        const wope::f32 t = std::clamp(inst.flash_timer / 0.40F, 0.0F, 1.0F);
-        if (!rasterizer_.add_point_light(wope::PointLight3D{
-                .position = inst.origin + wope::Vec3{0.0F, 1.15F, 0.0F},
-                .color = {255U, 192U, 72U, 255U},
-                .radius = 9.5F,
-                .intensity = 1.45F * t,
-            })) {
-            return;
-        }
+    // Priority 1: Transient blast/collision/explosion point lights managed by VfxScene3D.
+    vfx_.submit_lights(rasterizer_, &cam_focus, cull_radius);
+    if (rasterizer_.point_light_count() >= wope::Rasterizer3D::kMaxPointLights) {
+        return;
     }
 
     // Priority 2: Cars (wreck fires, ERS/backfire exhaust plumes, hard braking glow).
@@ -1932,34 +1925,22 @@ void F1Racer3DRenderer::render_destructibles(const f1_racer::TrackData& track,
             continue;
         }
 
-        // Broken prop: animate flying/toppling/tumbling/squashing shatter via DestructionAnimState!
+        // Broken prop: animate flying/toppling/tumbling/squashing shatter via DestructionAnimState & BallisticBody3D!
         if (i < destructible_anims_.size()) {
             const auto& inst = destructible_anims_[i];
             if (inst.anim.active && inst.anim.collapse_t < 1.0F) {
                 const wope::f32 ct = inst.anim.collapse_t;
-                const wope::f32 tilt = inst.anim.tilt_angle();
-                const wope::f32 sy = std::max(0.20F, inst.anim.squash_y());
-                const wope::Vec3 anim_pos =
-                    wp + inst.pos_offset + wope::Vec3{0.0F, std::max(0.0F, inst.anim.offset_y()), 0.0F};
-
                 wope::DrawParams3D p{};
-                p.model = wope::mat4_translation(anim_pos) *
-                          wope::mat4_rotation_y(inst.anim.fall_yaw() + inst.tumble_rot.y) *
-                          wope::mat4_rotation_x(tilt + inst.tumble_rot.x * 0.45F) *
-                          wope::mat4_rotation_z(inst.tumble_rot.z * 0.45F) *
-                          wope::mat4_scale({1.0F, sy, 1.0F});
-                if (ct > 0.62F) {
-                    const wope::f32 fade_t = std::clamp((ct - 0.62F) / 0.38F, 0.0F, 1.0F);
-                    const wope::u8 dlevel = static_cast<wope::u8>(
-                        std::clamp(static_cast<wope::i32>(std::lround((1.0F - fade_t) * 16.0F)),
-                                   1, 16));
-                    p.dither_stipple = (dlevel < 16U);
-                    p.dither_level = dlevel;
+                p.model = inst.anim.compose_collapse_matrix(wp + inst.ballistic.offset, 0.0F, 0.20F) *
+                          wope::mat4_rotation_y(inst.ballistic.rot.y) *
+                          wope::mat4_rotation_x(inst.ballistic.rot.x * 0.45F) *
+                          wope::mat4_rotation_z(inst.ballistic.rot.z * 0.45F);
+                if (wope::apply_bayer_fade(p, ct, 0.62F, 16U, 1U)) {
+                    if (inst.kind == f1_racer::kDestructibleFuelDrum && ct < 0.42F) {
+                        p.emissive = 0.85F;
+                    }
+                    draw_prop_mesh(prop.kind, p);
                 }
-                if (inst.flash_timer > 0.18F) {
-                    p.emissive = 0.85F;
-                }
-                draw_prop_mesh(prop.kind, p);
             }
         }
     }
@@ -2036,42 +2017,23 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
             if (phys.explosion_timer > 0.0F) {
                 const wope::f32 progress =
                     1.0F - std::clamp(phys.explosion_timer / f1_racer::kExplosionDuration, 0.0F, 1.0F);
-                const wope::f32 radius = (progress < 0.22F)
-                                             ? (0.45F + (progress / 0.22F) * 1.45F)
-                                             : (1.90F * (1.0F - (progress - 0.22F) / 0.78F));
-                if (radius > 0.12F) {
-                    const wope::Mat4 fm =
-                        wope::mat4_translation(world_pos + wope::Vec3{0.0F, 0.55F + progress * 0.6F, 0.0F}) *
-                        wope::mat4_rotation_y(visual_clock_ * 4.5F) *
-                        wope::mat4_scale({radius, radius * 0.95F, radius});
-                    wope::DrawParams3D fo{};
-                    fo.model = fm;
-                    fo.unlit = true;
-                    fo.dither_stipple = progress > 0.55F;
-                    fo.dither_level = 9U;
-                    rasterizer_.draw_mesh(assets_.fireball_outer, fo);
-
-                    if (progress < 0.50F) {
-                        wope::DrawParams3D fc{};
-                        fc.model = fm;
-                        fc.unlit = true;
-                        rasterizer_.draw_mesh(assets_.fireball_core, fc);
-                    }
-                }
+                fireball_renderer_.draw(
+                    rasterizer_,
+                    wope::fx::Fireball3DParams{
+                        .position = world_pos + wope::Vec3{0.0F, 0.55F + progress * 0.6F, 0.0F},
+                        .radius = 1.65F,
+                        .progress_01 = progress,
+                        .spin_rad = visual_clock_ * 4.5F,
+                        .core_cutoff = 0.50F,
+                        .fade_start = 0.55F,
+                    });
             }
             continue;
         }
 
-        // Compose sprung chassis transform: Spring1D heave, collision yaw wobble, braking/squat pitch & cornering roll!
-        const wope::f32 susp_heave = std::clamp(anim.heave_spring.value, -0.08F, 0.14F);
-        const wope::f32 susp_pitch = std::clamp(anim.pitch_spring.value, -0.15F, 0.14F);
-        const wope::f32 susp_roll = std::clamp(anim.roll_spring.value, -0.20F, 0.20F);
-        const wope::f32 susp_yaw = std::clamp(anim.yaw_wobble.value, -0.18F, 0.18F);
-
+        // Compose sprung chassis transform via ChassisSpringRig3D (+X forward convention).
         const wope::Mat4 body_tr =
-            base_car_tr * wope::mat4_translation({0.0F, susp_heave, 0.0F}) *
-            wope::mat4_rotation_y(susp_yaw) * wope::mat4_rotation_z(susp_pitch) *
-            wope::mat4_rotation_x(susp_roll);
+            base_car_tr * anim.chassis.local_matrix(kChassisSpringParams, true);
 
         const bool boosted_rim = (phys.ers_active || phys.slipstream_factor > 0.10F);
         const wope::f32 car_rim = boosted_rim ? 0.46F : 0.28F;
@@ -2310,19 +2272,18 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     const wope::f32 effective_alpha = use_passed_alpha ? clamped_alpha : 1.0F;
     const wope::f32 cam_alpha = (sim_stepping && camera_fixed_stepped_) ? effective_alpha : 1.0F;
 
-    ThemeAtmosphere3D atm = build_theme_atmosphere(scene_.theme, state.weather);
+    wope::Atmosphere3D atm = build_theme_atmosphere(scene_.theme, state.weather);
     if (lightning_flash_ > 0.01F) {
         const wope::f32 boost = 1.0F + lightning_flash_ * 1.4F;
-        atm.sky_top = scale_color_rgb(atm.sky_top, boost, boost, boost * 1.15F);
-        atm.sky_bottom = scale_color_rgb(atm.sky_bottom, boost, boost, boost * 1.15F);
+        atm.sky_top = wope::scale_color_rgb(atm.sky_top, boost, boost, boost * 1.15F);
+        atm.sky_bottom = wope::scale_color_rgb(atm.sky_bottom, boost, boost, boost * 1.15F);
         atm.light.ambient_strength =
             std::min(0.88F, atm.light.ambient_strength + lightning_flash_ * 0.35F);
     }
 
-    rasterizer_.clear_vertical_gradient(atm.sky_top, atm.sky_bottom);
+    rasterizer_.apply_atmosphere(atm);
     const wope::Camera3D cam = camera_rig_.build_camera(cam_alpha);
     rasterizer_.set_camera(cam);
-    rasterizer_.set_light(atm.light);
 
     const wope::Vec3 cam_focus = cam.target;
     const wope::f32 base_cull =
@@ -2330,8 +2291,8 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     const wope::f32 cull_radius = base_cull / std::max(0.65F, zoom_);
     const wope::f32 cull_dist_sq = cull_radius * cull_radius;
 
-    // 0. Dynamic PointLight3Ds (fuel blasts, car ERS/braking/wreck fires, volcano vents, lighthouse beacon).
-    update_dynamic_point_lights(registry, track, cam_focus, cull_dist_sq, effective_alpha);
+    // 0. Dynamic PointLight3Ds (transient blasts/collisions, car ERS/braking/wreck fires, volcano vents, lighthouse beacon).
+    update_dynamic_point_lights(registry, track, cam_focus, cull_radius, effective_alpha);
 
     // 1. Textured circuit ground plane.
     {
@@ -2385,20 +2346,9 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
         render_gantry_lights(state);
     }
 
-    // 3. Permanent tire skidmarks & blast/rubber ground decals (no depth write).
-    for (const auto& skid : skids_) {
-        if (dist_sq_xz(skid.pos, cam_focus) > cull_dist_sq * 0.64F) {
-            continue;
-        }
-        wope::DrawParams3D sp{};
-        sp.model = wope::mat4_translation(skid.pos) * wope::mat4_rotation_y(skid.yaw) *
-                   wope::mat4_rotation_z(skid.pitch);
-        sp.tint = skid.color;
-        sp.unlit = true;
-        sp.write_depth = false;
-        rasterizer_.draw_mesh(assets_.skid_quad, sp);
-    }
-    decals_.render(rasterizer_, -0.0004F);
+    // 3. Permanent sloped tire skidmarks & blast/rubber ground decals (no depth write).
+    skids_.render(rasterizer_, -0.0003F, cull_radius * 0.80F);
+    vfx_.decals.render(rasterizer_, -0.0004F);
 
     // 4. Static & animated 3D trackside props, destructibles, spectators.
     render_props(cam_focus, cull_radius, state.weather);
@@ -2408,9 +2358,8 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     // 5. All 6 articulated 3D F1 cars + 3D ambient birds + 3D visual SFX (shockwaves, spark streaks, styled particles).
     render_cars(registry, track, state, effective_alpha);
     render_birds(state, cam_focus, cull_dist_sq);
-    shockwaves_.render(rasterizer_, -0.0006F);
-    spark_streaks_.render(rasterizer_, -0.002F);
-    particles_.render(rasterizer_, 0.70F, 8U);
+    vfx_.shockwaves.render(rasterizer_, -0.0006F);
+    vfx_.render_airborne(rasterizer_, -0.002F, 0.70F, 8U);
 
     // 6. CPU pixel-art post-FX polish (depth silhouettes, speed/impact Bayer vignette, impact/lightning color flash; strict a == 255).
     const wope::f32 outline_thresh =
@@ -2430,8 +2379,8 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
         rasterizer_.apply_bayer_vignette(speed_vignette_level_, vig_tint, 0.62F);
     }
 
-    if (impact_flash_strength_ > 0.04F) {
-        rasterizer_.apply_color_flash(impact_flash_tint_, impact_flash_strength_ * 0.42F);
+    if (impact_flash_.strength > 0.04F) {
+        impact_flash_.apply(rasterizer_, 0.42F, 0.01F);
     } else if (lightning_flash_ > 0.25F) {
         rasterizer_.apply_color_flash({216U, 236U, 255U, 255U}, (lightning_flash_ - 0.25F) * 0.35F);
     }
