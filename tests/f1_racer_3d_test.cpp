@@ -174,17 +174,18 @@ void test_asset_library_and_all_12_circuits() {
         const auto track = f1_racer::build_track(cid);
         CHECK(track.destructibles.size() >= 48U);
         std::array<wope::u32, f1_racer::kDestructibleKindCount> kind_counts{};
-        bool any_on_asphalt = false;
+        bool any_on_road = false;
         for (const auto& prop : track.destructibles) {
             CHECK(prop.kind < f1_racer::kDestructibleKindCount);
             if (prop.kind < f1_racer::kDestructibleKindCount) {
                 ++kind_counts[prop.kind];
             }
-            if (track.sample_at(prop.pos, prop.layer).surface == f1_racer::SurfaceType::Asphalt) {
-                any_on_asphalt = true;
+            const auto surf = track.sample_at(prop.pos, prop.layer).surface;
+            if (surf == f1_racer::SurfaceType::Asphalt || surf == f1_racer::SurfaceType::Ice) {
+                any_on_road = true;
             }
         }
-        CHECK(!any_on_asphalt);
+        CHECK(!any_on_road);
         for (wope::u8 k = 0U; k < f1_racer::kDestructibleKindCount; ++k) {
             CHECK(kind_counts[k] > 0U);
         }
@@ -933,15 +934,24 @@ void test_articulated_car_animations_and_visual_diff() {
     CHECK(ren.car_anim_state(0U).drs_spring.value < 0.05F);
     CHECK(ren.car_anim_state(0U).brake_heat < 0.05F);
 
-    // 2. High-speed ERS + right steer + kerb surface -> DRS opens, pitch squats (+), roll leans, helmet turns, point light activates!
+    // 2. High-speed ERS + right steer (+0.85) + realistic negative lateral slip (-28.0) + kerb surface:
+    //    DRS opens, pitch squats (+), roll & helmet lean OUTWARD left (-), helmet looks into corner (-), point light activates!
     in.throttle = 1.0F;
     in.brake = 0.0F;
     in.steer = 0.85F;
     in.ers = true;
     phys.forward_speed = 178.0F;
-    phys.lateral_speed = 28.0F;
+    phys.lateral_speed = 0.0F;
     phys.ers_active = true;
     phys.surface = f1_racer::SurfaceType::Kerb;
+    for (int tick = 0; tick < 30; ++tick) {
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+    }
+    const wope::f32 steer_only_roll = ren.car_anim_state(0U).roll_spring.value;
+    CHECK(steer_only_roll < -0.05F);
+
+    // Adding realistic negative lateral slip during a right turn reinforces outward roll (more negative, never cancels).
+    phys.lateral_speed = -28.0F;
     for (int tick = 0; tick < 30; ++tick) {
         ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
     }
@@ -951,18 +961,59 @@ void test_articulated_car_animations_and_visual_diff() {
     const auto ers_anim = ren.car_anim_state(0U);
     CHECK(ers_anim.drs_spring.value > 0.70F);
     CHECK(ers_anim.pitch_spring.value > 0.03F);
-    CHECK(ers_anim.roll_spring.value > 0.05F);
+    CHECK(ers_anim.roll_spring.value < -0.08F);
+    CHECK(ers_anim.roll_spring.value < steer_only_roll - 0.015F);
     CHECK(ers_anim.helmet_yaw < -0.15F);
+    CHECK(ers_anim.helmet_roll < -0.08F);
     CHECK(ren.rasterizer().point_light_count() > 0U);
 
-    // 3. Heavy braking + left steer -> DRS snaps closed, pitch dives (-), helmet turns opposite, brake discs glow hot, rear light flares!
+    // Verify DRS flap angle sign: closed (-0.34 rad) pitches trailing edge (-X) UP above leading edge (+X);
+    // open (~0.0 rad) flattens the flap horizontally.
+    {
+        const wope::f32 closed_ang = f1_racer_3d::F1Racer3DRenderer::drs_flap_angle_rad(0.0F);
+        const wope::f32 open_ang = f1_racer_3d::F1Racer3DRenderer::drs_flap_angle_rad(1.0F);
+        CHECK(closed_ang < -0.25F);
+        CHECK(std::abs(open_ang) <= 0.08F);
+
+        const auto& flap_verts = ren.assets().cars[0].rear_wing_flap.vertices;
+        CHECK(!flap_verts.empty());
+        wope::Vec3 trailing_pt = flap_verts.front().position;
+        wope::Vec3 leading_pt = flap_verts.front().position;
+        for (const auto& v : flap_verts) {
+            if (v.position.x < trailing_pt.x) {
+                trailing_pt = v.position;
+            }
+            if (v.position.x > leading_pt.x) {
+                leading_pt = v.position;
+            }
+        }
+        CHECK(trailing_pt.x < -0.10F);
+        CHECK(leading_pt.x > 0.04F);
+
+        const wope::Vec3 closed_trail =
+            wope::transform_point(wope::mat4_rotation_z(closed_ang), trailing_pt);
+        const wope::Vec3 closed_lead =
+            wope::transform_point(wope::mat4_rotation_z(closed_ang), leading_pt);
+        const wope::Vec3 open_trail =
+            wope::transform_point(wope::mat4_rotation_z(open_ang), trailing_pt);
+        const wope::Vec3 open_lead =
+            wope::transform_point(wope::mat4_rotation_z(open_ang), leading_pt);
+        // Closed high-downforce flap lifts trailing edge (-X) strictly higher than leading edge (+X).
+        CHECK(closed_trail.y > closed_lead.y + 0.05F);
+        // Open low-drag flap drops trailing edge back down level with leading edge.
+        CHECK(open_trail.y < closed_trail.y - 0.04F);
+        CHECK(std::abs(open_trail.y - open_lead.y) < 0.025F);
+    }
+
+    // 3. Heavy braking + left steer (-0.85) + realistic positive lateral slip (+24.0):
+    //    DRS snaps closed, pitch dives (-), roll & helmet lean outward right (+), brake discs glow hot, rear light flares!
     in.throttle = 0.0F;
     in.brake = 1.0F;
     in.steer = -0.85F;
     in.ers = false;
     phys.ers_active = false;
     phys.forward_speed = 110.0F;
-    phys.lateral_speed = -24.0F;
+    phys.lateral_speed = 24.0F;
     phys.surface = f1_racer::SurfaceType::Asphalt;
     for (int tick = 0; tick < 30; ++tick) {
         ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
@@ -973,8 +1024,9 @@ void test_articulated_car_animations_and_visual_diff() {
     const auto brake_anim = ren.car_anim_state(0U);
     CHECK(brake_anim.drs_spring.value < 0.20F);
     CHECK(brake_anim.pitch_spring.value < -0.04F);
-    CHECK(brake_anim.roll_spring.value < -0.04F);
+    CHECK(brake_anim.roll_spring.value > 0.08F);
     CHECK(brake_anim.helmet_yaw > 0.15F);
+    CHECK(brake_anim.helmet_roll > 0.08F);
     CHECK(brake_anim.brake_heat > 0.65F);
     CHECK(brake_anim.rear_light_glow >= 0.90F);
     CHECK(ren.rasterizer().point_light_count() > 0U);
@@ -994,6 +1046,148 @@ void test_articulated_car_animations_and_visual_diff() {
     }
     CHECK(diff_idle_ers > 250U);
     CHECK(diff_ers_brake > 250U);
+
+    // 4. Verify glowing brake discs are genuinely visible (NOT Z-occluded inside wheel cylinders):
+    //    (a) Full-renderer comparison at identical car pose/speed (BroadcastTilt & DynamicChase) with hot vs cool brakes,
+    //        detecting bright incandescent orange-gold brake rotor pixels (distinct from dark-blue livery & crimson rear LED).
+    auto count_hot_brake_pixels = [](const std::vector<wope::u8>& a,
+                                     const std::vector<wope::u8>& b) -> wope::usize {
+        wope::usize count = 0U;
+        for (wope::usize i = 0U; i < a.size(); i += 4U) {
+            const wope::u8 r = a[i];
+            const wope::u8 g = a[i + 1U];
+            const wope::u8 bl = a[i + 2U];
+            const bool is_hot_orange = (r >= 225U && g >= 85U && bl <= 75U);
+            const bool changed = (r != b[i] || g != b[i + 1U] || bl != b[i + 2U]);
+            if (is_hot_orange && changed) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    in.steer = 0.0F;
+    phys.lateral_speed = 0.0F;
+    phys.forward_speed = 110.0F;
+    for (const auto preset : {f1_racer_3d::CameraViewPreset3D::DynamicChase,
+                              f1_racer_3d::CameraViewPreset3D::BroadcastTilt}) {
+        ren.set_camera_preset(preset, true);
+        in.brake = 1.0F;
+        for (int tick = 0; tick < 30; ++tick) {
+            ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+        }
+        CHECK(ren.car_anim_state(0U).brake_heat > 0.70F);
+        ren.render(fix.reg, fix.track, st, car);
+        const std::vector<wope::u8> hot_brake_frame = ren.rasterizer().color_buffer().bytes();
+
+        in.brake = 0.0F;
+        for (int tick = 0; tick < 90; ++tick) {
+            ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+        }
+        CHECK(ren.car_anim_state(0U).brake_heat < 0.05F);
+        ren.render(fix.reg, fix.track, st, car);
+        const std::vector<wope::u8> cool_brake_frame = ren.rasterizer().color_buffer().bytes();
+
+        const wope::usize visible_brake_px =
+            count_hot_brake_pixels(hot_brake_frame, cool_brake_frame);
+        CHECK(visible_brake_px >= 12U);
+    }
+
+    //    (b) Direct isolated wheel + brake_glow depth-test visibility check for BOTH front & rear wheels from both faces.
+    {
+        wope::Rasterizer3D r{};
+        r.resize(160U, 120U);
+        const auto& car_meshes = ren.assets().cars[0];
+        const wope::Color clear_col{16U, 20U, 28U, 255U};
+        const std::array<wope::Vec3, 2> eyes = {{
+            {0.8F, 0.35F, 1.8F},   // +Z side
+            {0.8F, 0.35F, -1.8F},  // -Z side
+        }};
+        for (const bool is_front : {true, false}) {
+            const wope::Mesh3D& wheel_mesh =
+                is_front ? car_meshes.wheel_front : car_meshes.wheel_rear;
+            const wope::f32 face_off =
+                f1_racer_3d::F1Racer3DRenderer::brake_glow_face_offset(is_front);
+            for (const auto& eye : eyes) {
+                wope::Camera3D cam{};
+                cam.eye = eye;
+                cam.target = {0.0F, 0.0F, 0.0F};
+                cam.fov_y_rad = 45.0F * (wope::kPi / 180.0F);
+                cam.near_z = 0.2F;
+                cam.far_z = 20.0F;
+
+                r.clear(clear_col);
+                r.set_camera(cam);
+                r.draw_mesh(wheel_mesh, wope::DrawParams3D{});
+                const std::vector<wope::u8> wheel_only = r.color_buffer().bytes();
+
+                r.clear(clear_col);
+                r.set_camera(cam);
+                r.draw_mesh(wheel_mesh, wope::DrawParams3D{});
+                for (const wope::f32 side_sign : {-1.0F, 1.0F}) {
+                    wope::DrawParams3D bp{};
+                    const wope::Mat4 face_rot =
+                        (side_sign < 0.0F) ? wope::mat4_rotation_y(wope::kPi) : wope::Mat4{};
+                    bp.model = wope::mat4_translation({0.0F, 0.0F, side_sign * face_off}) *
+                               face_rot * wope::mat4_scale({1.10F, 1.10F, 1.0F});
+                    bp.emissive = 1.0F;
+                    bp.double_sided = true;
+                    bp.tint = {255U, 225U, 92U, 255U};
+                    r.draw_mesh(car_meshes.brake_glow, bp);
+                }
+                const std::vector<wope::u8> wheel_with_glow = r.color_buffer().bytes();
+                CHECK(count_hot_brake_pixels(wheel_with_glow, wheel_only) >= 120U);
+            }
+        }
+    }
+}
+
+void test_high_fps_coasting_brake_heat_invariance() {
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+              f1_racer::RacePhase::Racing, false, 1U, 0U);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    const entt::entity car = fix.cars[0];
+    auto& in = fix.reg.get<f1_racer::CarInputComponent>(car);
+    auto& phys = fix.reg.get<f1_racer::CarPhysicsComponent>(car);
+
+    // Prime car coasting cleanly at 160 units/s (no brake input).
+    in = f1_racer::CarInputComponent{};
+    phys.forward_speed = 160.0F;
+    phys.lateral_speed = 0.0F;
+    phys.ers_active = false;
+    ren.snap_all();
+    ren.fixed_update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+    ren.update_visuals(1.0F / 240.0F, fix.reg, fix.track, st, car);
+    CHECK(ren.car_anim_state(0U).brake_heat < 1.0e-5F);
+
+    // Simulate 30 fixed 60 Hz ticks of gentle coasting (-0.75 units/s per tick = 45 units/s^2 < 90 threshold)
+    // interleaved with 4x 240 Hz render-rate update_visuals(1/240) calls per physics tick.
+    // Previously dividing delta speed by 1/240 produced 180 > 90 and falsely spiked brake_heat!
+    for (int tick = 0; tick < 30; ++tick) {
+        phys.forward_speed -= 0.75F;
+        ren.fixed_update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+        CHECK(ren.car_anim_state(0U).cached_decel > 40.0F);
+        CHECK(ren.car_anim_state(0U).cached_decel < 50.0F);
+        for (int sub = 0; sub < 4; ++sub) {
+            ren.update_visuals(1.0F / 240.0F, fix.reg, fix.track, st, car);
+            CHECK(ren.car_anim_state(0U).brake_heat < 1.0e-5F);
+        }
+    }
+
+    // Conversely, genuine hard deceleration (-2.5 units/s per 60 Hz tick = 150 units/s^2 > 90 threshold)
+    // still heats brake discs consistently even when rendered at 240 Hz!
+    for (int tick = 0; tick < 15; ++tick) {
+        phys.forward_speed -= 2.5F;
+        ren.fixed_update(1.0F / 60.0F, fix.reg, fix.track, st, car);
+        for (int sub = 0; sub < 4; ++sub) {
+            ren.update_visuals(1.0F / 240.0F, fix.reg, fix.track, st, car);
+        }
+    }
+    CHECK(ren.car_anim_state(0U).brake_heat > 0.25F);
 }
 
 void test_destructible_animations_smoke_and_vfx() {
@@ -1109,6 +1303,7 @@ int main() {
     test_fps_invariant_fx_and_smooth_bridge_elevation();
     test_3d_speed_based_camera_zoom();
     test_articulated_car_animations_and_visual_diff();
+    test_high_fps_coasting_brake_heat_invariance();
     test_destructible_animations_smoke_and_vfx();
 
     if (g_failures > 0) {
@@ -1116,6 +1311,6 @@ int main() {
         return EXIT_FAILURE;
     }
     std::printf(
-        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 7 destructible kinds, articulated F1 animations, destruction smoke/VFX, dynamic lights, post-FX, 3D overpasses/ramps, high-FPS interpolation, camera phase-lock, speed zoom, pause, AI takeover & rollback verified)\n");
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 7 destructible kinds, articulated F1 animations, visible brake glow, 240 Hz decel invariance, destruction smoke/VFX, dynamic lights, post-FX, 3D overpasses/ramps, high-FPS interpolation, camera phase-lock, speed zoom, pause, AI takeover & rollback verified)\n");
     return EXIT_SUCCESS;
 }

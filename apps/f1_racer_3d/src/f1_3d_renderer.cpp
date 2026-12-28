@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 #include "wope/ecs/components/transform.hpp"
 
@@ -216,6 +217,10 @@ void F1Racer3DRenderer::snap_all() noexcept {
     curr_visual_y_.fill(0.0F);
     curr_visual_y_pos_.fill({0.0F, 0.0F});
     curr_visual_y_valid_.fill(false);
+    for (auto& anim : car_anims_) {
+        anim.cached_decel = 0.0F;
+        anim.prev_speed_valid = false;
+    }
     snap_camera_next_ = true;
     camera_fixed_stepped_ = false;
     camera_rig_.capture_previous();
@@ -747,7 +752,7 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
                     inst.anim.trigger(hit_dir3.x, hit_dir3.z, smoke_duration);
                     particles_.emit_destruction_burst(burst);
                     total_particles_emitted_ += static_cast<wope::u64>(
-                        burst.debris_count + burst.smoke_count + burst.spark_count + 1U);
+                        burst.debris_count + burst.smoke_count + burst.spark_count + 2U);
                 } else if (state.destructibles_broken[i] == 0U && prev_broken_[i] != 0U) {
                     destructible_anims_[i] = DestructibleAnimInstance3D{};
                 }
@@ -936,6 +941,14 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
         if (!phys.destroyed) {
             prev_destroyed_[ci] = false;
             const wope::f32 speed_abs = std::abs(phys.forward_speed);
+            if (anim.prev_speed_valid && step_dt > 1.0e-4F) {
+                anim.cached_decel =
+                    std::max(0.0F, (anim.prev_speed - phys.forward_speed) / step_dt);
+            } else {
+                anim.cached_decel = 0.0F;
+            }
+            anim.prev_speed = phys.forward_speed;
+            anim.prev_speed_valid = true;
 
             // Detect wall / car-to-car collision impact -> spring recoil wobble + sparks + shockwave + flash!
             const bool hit_triggered =
@@ -1143,6 +1156,9 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
             }
         } else {
             // Destroyed car: massive 3D debris/smoke burst, blast shockwave, scorch decal, spark streaks & smoldering plume.
+            anim.cached_decel = 0.0F;
+            anim.prev_speed = 0.0F;
+            anim.prev_speed_valid = false;
             if (!prev_destroyed_[ci]) {
                 prev_destroyed_[ci] = true;
                 const wope::Vec3 wreck_origin = sim_to_world_pos(pos_sim, base_y + 0.45F);
@@ -1318,9 +1334,9 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                 }
                 anim.pitch_spring.step(pitch_target, 165.0F, 15.0F, clamped_dt);
 
-                // 2. Roll spring: lateral cornering / drift body lean.
+                // 2. Roll spring: outward lateral cornering / drift body lean (steering & lateral slip reinforce).
                 const wope::f32 lateral_g =
-                    std::clamp(in.steer * speed_norm * 0.115F + phys.lateral_speed * 0.0018F,
+                    std::clamp(-in.steer * speed_norm * 0.115F + phys.lateral_speed * 0.0018F,
                                -0.16F, 0.16F);
                 anim.roll_spring.step(lateral_g, 145.0F, 13.5F, clamped_dt);
 
@@ -1349,18 +1365,15 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                      (phys.forward_speed > 134.0F && std::abs(in.steer) < 0.35F));
                 anim.drs_spring.step(drs_open ? 1.0F : 0.0F, 220.0F, 20.0F, clamped_dt);
 
-                // 6. Driver helmet turns into corners & leans slightly with lateral G.
+                // 6. Driver helmet turns into corners & leans outward in sync with lateral G.
                 const wope::f32 target_h_yaw = -steer_visual_[ci] * 1.18F;
                 const wope::f32 target_h_roll =
                     std::clamp(anim.roll_spring.value * 1.35F, -0.22F, 0.22F);
                 anim.helmet_yaw += (target_h_yaw - anim.helmet_yaw) * helmet_blend;
                 anim.helmet_roll += (target_h_roll - anim.helmet_roll) * helmet_blend;
 
-                // 7. Glowing hot brake discs heat under heavy braking and cool smoothly.
-                const wope::f32 decel = (clamped_dt > 1.0e-4F)
-                                            ? std::max(0.0F, (anim.prev_speed - phys.forward_speed) /
-                                                                 clamped_dt)
-                                            : 0.0F;
+                // 7. Glowing hot brake discs heat under heavy braking and cool smoothly (using 60 Hz cached decel).
+                const wope::f32 decel = anim.cached_decel;
                 if ((in.brake > 0.12F && speed_abs > 14.0F) || decel > 90.0F) {
                     const wope::f32 heat_rate =
                         3.6F * std::max(std::clamp(in.brake, 0.0F, 1.0F),
@@ -1384,7 +1397,6 @@ void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& regis
                 if (anim.backfire_timer > 0.0F) {
                     anim.backfire_timer = std::max(0.0F, anim.backfire_timer - clamped_dt);
                 }
-                anim.prev_speed = phys.forward_speed;
 
                 if (e == local_car && state.phase == f1_racer::RacePhase::Racing) {
                     const wope::f32 spd_v = std::clamp((speed_abs - 132.0F) / 90.0F, 0.0F, 1.0F);
@@ -1580,11 +1592,12 @@ void F1Racer3DRenderer::update_dynamic_point_lights(const entt::registry& regist
             } else {
                 const wope::f32 rot = visual_clock_ * 1.45F + inst.yaw;
                 const wope::Vec3 beam_lit =
-                    inst.world_pos + wope::Vec3{std::cos(rot) * 3.2F, 3.6F * sc, -std::sin(rot) * 3.2F};
+                    inst.world_pos + wope::Vec3{std::cos(rot) * 3.2F * sc, 3.48F * 1.25F * sc,
+                                                -std::sin(rot) * 3.2F * sc};
                 if (!rasterizer_.add_point_light(wope::PointLight3D{
                         .position = beam_lit,
                         .color = {255U, 236U, 138U, 255U},
-                        .radius = 10.5F,
+                        .radius = 10.5F * sc,
                         .intensity = 0.85F,
                     })) {
                     return;
@@ -2077,9 +2090,7 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
 
         // 2. Articulated DRS rear wing flap (pivots smoothly open on straights/ERS/slipstream, snaps shut under braking!).
         {
-            const wope::f32 drs_t = std::clamp(anim.drs_spring.value, 0.0F, 1.0F);
-            // Closed = +0.34 rad tilted down for high downforce; Open = -0.28 rad flat low-drag slot!
-            const wope::f32 flap_angle = 0.34F - drs_t * 0.62F;
+            const wope::f32 flap_angle = drs_flap_angle_rad(anim.drs_spring.value);
             wope::DrawParams3D fp{};
             fp.model = body_tr * wope::mat4_translation({-1.18F, 0.63F, 0.0F}) *
                        wope::mat4_rotation_z(flap_angle);
@@ -2090,7 +2101,7 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
             rasterizer_.draw_mesh(mesh_parts.rear_wing_flap, fp);
         }
 
-        // 3. Articulated driver helmet + visor (turns into corners with steering & leans subtly with lateral G!).
+        // 3. Articulated driver helmet + visor (turns into corners with steering & leans outward with lateral G!).
         {
             wope::DrawParams3D hp{};
             hp.model = body_tr * wope::mat4_translation({0.02F, 0.55F, 0.0F}) *
@@ -2143,22 +2154,29 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
             wp.rim_strength = 0.14F;
             rasterizer_.draw_mesh(is_front ? mesh_parts.wheel_front : mesh_parts.wheel_rear, wp);
 
-            // Emissive glowing hot brake discs flaring bright orange-red inside wheel hubs under heavy braking!
+            // Emissive glowing hot brake discs proud of wheel inboard & outboard faces (never Z-occluded by tires).
             if (anim.brake_heat > 0.08F) {
                 const wope::f32 heat = std::clamp(anim.brake_heat, 0.0F, 1.0F);
-                const wope::f32 inner_side = (woff.z < 0.0F) ? 0.11F : -0.11F;
-                wope::DrawParams3D bp{};
-                bp.model = hub_tr * wope::mat4_translation({0.0F, 0.0F, inner_side}) *
-                           wope::mat4_scale({0.85F + 0.25F * heat, 0.85F + 0.25F * heat, 1.0F});
-                bp.emissive = 1.0F;
-                bp.double_sided = true;
-                bp.tint = wope::Color{
+                const wope::f32 face_offset = brake_glow_face_offset(is_front);
+                const wope::f32 rotor_scale = 0.85F + 0.25F * heat;
+                const wope::Color glow_tint{
                     255U,
                     static_cast<wope::u8>(80U + static_cast<wope::u32>(heat * 145.0F)),
                     static_cast<wope::u8>(18U + static_cast<wope::u32>(heat * 74.0F)),
                     255U,
                 };
-                rasterizer_.draw_mesh(mesh_parts.brake_glow, bp);
+                for (const wope::f32 side_sign : {-1.0F, 1.0F}) {
+                    wope::DrawParams3D bp{};
+                    const wope::Mat4 face_rot =
+                        (side_sign < 0.0F) ? wope::mat4_rotation_y(wope::kPi) : wope::Mat4{};
+                    bp.model = hub_tr *
+                               wope::mat4_translation({0.0F, 0.0F, side_sign * face_offset}) *
+                               face_rot * wope::mat4_scale({rotor_scale, rotor_scale, 1.0F});
+                    bp.emissive = 1.0F;
+                    bp.double_sided = true;
+                    bp.tint = glow_tint;
+                    rasterizer_.draw_mesh(mesh_parts.brake_glow, bp);
+                }
             }
         }
 

@@ -749,9 +749,9 @@ void build_destructible_props(TrackData& track) {
         if (is_covered_by_overpass(smp, pos) || overlaps_existing(pos, smp.layer)) {
             return false;
         }
-        // Keep clean racing asphalt completely unobstructed (even near tight hairpins/chicanes).
+        // Keep clean racing surface (asphalt & Arctic ice) completely unobstructed (even near tight hairpins/chicanes).
         const auto q = track.sample_at(pos, smp.layer);
-        if (q.surface == SurfaceType::Asphalt) {
+        if (q.surface == SurfaceType::Asphalt || q.surface == SurfaceType::Ice) {
             return false;
         }
         if (track.sample_barrier(pos, smp.layer).signed_distance < 2.2F) {
