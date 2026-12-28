@@ -509,11 +509,12 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
     car.rear_light.append_box({0.0F, 0.0F, 0.0F}, {0.032F, 0.055F, 0.068F}, tail_red,
                               wope::box_face::kAll);
 
-    // Emissive glowing hot brake rotor disc (built with append_ring_xz rotated into wheel XY plane).
+    // Emissive glowing hot brake rotor disc (built with append_ring_xz rotated into wheel XY plane,
+    // with hot yellow-orange core slightly proud along +Z so it faces outward from whichever wheel face it mounts on).
     {
         wope::Mesh3D ring_xz{};
         ring_xz.append_ring_xz({0.0F, 0.0F, 0.0F}, 0.075F, 0.175F, 10, {255U, 118U, 24U, 255U});
-        ring_xz.append_ring_xz({0.0F, 0.01F, 0.0F}, 0.105F, 0.155F, 10, {255U, 224U, 102U, 255U});
+        ring_xz.append_ring_xz({0.0F, 0.008F, 0.0F}, 0.105F, 0.155F, 10, {255U, 224U, 102U, 255U});
         car.brake_glow.append_mesh(ring_xz, wope::mat4_rotation_x(kPi * 0.5F));
     }
 

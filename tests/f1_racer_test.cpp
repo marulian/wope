@@ -1476,12 +1476,18 @@ int test_world_effects() {
         return 120;
     }
 
-    // 2) All 12 circuits across 3 cups populate destructible trackside props.
+    // 2) All 12 circuits across 3 cups populate destructible trackside props off the clean racing line.
     for (wope::u32 raw = 0U; raw < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++raw) {
         const auto cid = static_cast<f1_racer::CircuitId>(raw);
         const auto tr = f1_racer::build_track(cid);
         if (tr.destructibles.size() < 12U) {
             return 121;
+        }
+        for (const auto& prop : tr.destructibles) {
+            const auto surf = tr.sample_at(prop.pos, prop.layer).surface;
+            if (surf == f1_racer::SurfaceType::Asphalt || surf == f1_racer::SurfaceType::Ice) {
+                return 122;
+            }
         }
     }
 

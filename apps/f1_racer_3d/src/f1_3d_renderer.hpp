@@ -47,8 +47,10 @@ struct CarAnimState3D {
     wope::f32 backfire_timer{0.0F};  // Exhaust backfire pop timer (s)
     wope::f32 wheel_heave_phase{0.0F};
     wope::f32 prev_speed{0.0F};
+    wope::f32 cached_decel{0.0F};    // Fixed-tick (60 Hz) forward deceleration rate (sim units/s^2)
     wope::f32 prev_hit_cooldown{0.0F};
     wope::f32 prev_health{100.0F};
+    bool prev_speed_valid{false};
     bool prev_ers{false};
 };
 
@@ -69,6 +71,19 @@ class F1Racer3DRenderer {
 public:
     /// Teleport distance threshold in 3D world units beyond which car render interpolation snaps cleanly.
     static constexpr wope::f32 kTeleportSnapWorldUnits = 20.0F;
+
+    /// Computes the Z-rotation angle (rad) for the articulated DRS rear wing flap.
+    /// Closed (`drs_t == 0`) pitches the rearward trailing edge (`-X`) UP (`-0.34 rad`) for high downforce;
+    /// Open (`drs_t == 1`) flattens the flap horizontally (`0.0 rad`) to open the low-drag slot.
+    [[nodiscard]] static constexpr wope::f32 drs_flap_angle_rad(wope::f32 drs_t) noexcept {
+        const wope::f32 t = (drs_t < 0.0F) ? 0.0F : (drs_t > 1.0F ? 1.0F : drs_t);
+        return -0.34F + t * 0.34F;
+    }
+
+    /// Returns the local hub Z offset (proud of wheel cap half-widths 0.13F front / 0.165F rear) for glowing brake discs.
+    [[nodiscard]] static constexpr wope::f32 brake_glow_face_offset(bool is_front) noexcept {
+        return is_front ? 0.145F : 0.180F;
+    }
 
     F1Racer3DRenderer() = default;
 

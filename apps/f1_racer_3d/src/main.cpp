@@ -597,16 +597,15 @@ protected:
         renderer().set_render_target(screen_canvas_);
         renderer().clear(kBgDark);
 
-        (void)viewport3d_.present(
-            renderer(), renderer3d_.rasterizer(),
-            wope::RectF{0.0F, static_cast<wope::f32>(kHudHeight),
-                        static_cast<wope::f32>(kViewportWidth),
-                        static_cast<wope::f32>(kViewportHeight)});
+        const wope::RectF viewport_rect{0.0F, static_cast<wope::f32>(kHudHeight),
+                                        static_cast<wope::f32>(kViewportWidth),
+                                        static_cast<wope::f32>(kViewportHeight)};
+        (void)viewport3d_.present(renderer(), renderer3d_.rasterizer(), viewport_rect);
 
         // Screen-space weather overlay (rain streaks & lightning border) over 3D viewport.
         render_weather_overlay(state);
 
-        // High-speed & ERS radial action speedlines framing the 3D viewport (HUD draws cleanly on top).
+        // High-speed & ERS radial action speedlines framing the 3D viewport (never overlapping HUD bar).
         if (state.phase == f1_racer::RacePhase::Racing && player_entity_ != entt::null &&
             reg.valid(player_entity_) && reg.all_of<f1_racer::CarPhysicsComponent>(player_entity_)) {
             const auto& p_phys = reg.get<const f1_racer::CarPhysicsComponent>(player_entity_);
@@ -622,10 +621,8 @@ protected:
                     const wope::Color line_col = p_phys.ers_active
                                                      ? wope::Color{148U, 240U, 255U, 255U}
                                                      : wope::Color{235U, 246U, 255U, 255U};
-                    wope::fx::draw_screen_speedlines(
-                        renderer(), static_cast<wope::i32>(kScreenWidth),
-                        static_cast<wope::i32>(kScreenHeight), intensity, state.visual_clock,
-                        line_col);
+                    wope::fx::draw_screen_speedlines(renderer(), viewport_rect, intensity,
+                                                     state.visual_clock, line_col);
                 }
             }
         }
