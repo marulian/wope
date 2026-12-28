@@ -1780,6 +1780,9 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
         giant.gait_phase = gait.phase;
         giant.gait_speed = gait.speed;
         giant.last_foot_side = gait.foot_side;
+    } else {
+        giant.sim_vel = {0.0F, 0.0F};
+        giant.gait_speed *= 0.85F;
     }
 
     // Catch-up stomp damage against alive player tanks!

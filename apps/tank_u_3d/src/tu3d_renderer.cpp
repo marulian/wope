@@ -98,7 +98,9 @@ void TankU3DRenderer::initialize(wope::u32 viewport_width, wope::u32 viewport_he
     rasterizer_.resize(viewport_width, viewport_height);
     assets_.build();
     terrain_built_ = false;
+    stage_cached_ = false;
     cached_map_revision_ = 0U;
+    cached_stage_index_ = 0U;
     particles_.set_capacity(kMaxParticles3D);
     shockwaves_.set_capacity(36U);
     decals_.set_capacity(128U);
@@ -709,6 +711,10 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
                 camera_rig_.add_trauma(1.0F);
                 break;
             }
+            case SimEventKind::StageStart: {
+                clear_fx();
+                break;
+            }
             default:
                 break;
         }
@@ -719,6 +725,12 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                              const TankU3DStateComponent& state) {
     const wope::f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
     anim_time_ += safe_dt;
+
+    if (stage_cached_ && cached_stage_index_ != state.stage_index) {
+        clear_fx();
+    }
+    cached_stage_index_ = state.stage_index;
+    stage_cached_ = true;
 
     // Track local player position for camera follow & Giant proximity danger/shake.
     wope::Vec3 follow_world{};
@@ -903,6 +915,9 @@ void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
     (void)giant_hit_spring_.step(0.0F, 90.0F, 10.5F, safe_dt);
     wope::f32 target_danger = 0.0F;
     if (state.giant.active && state.giant.alive && !state.giant.dying) {
+        if (giant_death_anim_.active || giant_death_anim_.destroyed) {
+            giant_death_anim_.reset();
+        }
         const wope::Vec3 gworld = sim_to_world_pos(state.giant.sim_pos.x, state.giant.sim_pos.y);
         // Twin dorsal reactor smokestack plumes while charging!
         giant_stack_smoke_acc_ += safe_dt;
@@ -1083,25 +1098,27 @@ void TankU3DRenderer::render_giant_enemy(const GiantEnemyState& giant) {
 
     wope::f32 left_leg = gait.left_leg_angle(0.76F);
     wope::f32 right_leg = gait.right_leg_angle(0.76F);
-    wope::f32 left_knee = std::max(0.0F, -left_leg) * 0.90F + 0.14F * stride_i;
-    wope::f32 right_knee = std::max(0.0F, -right_leg) * 0.90F + 0.14F * stride_i;
+    // In right-handed coords with local forward -Z, downward limbs (0, -L, 0) swing
+    // forward (-Z) for +theta and backward (+Z) for -theta.
+    wope::f32 left_knee = -(std::max(0.0F, -left_leg) * 0.90F + 0.14F * stride_i);
+    wope::f32 right_knee = -(std::max(0.0F, -right_leg) * 0.90F + 0.14F * stride_i);
     wope::f32 left_arm = gait.left_arm_angle(0.72F);
     wope::f32 right_arm = gait.right_arm_angle(0.72F);
-    wope::f32 left_elbow = -0.58F - 0.25F * std::max(0.0F, left_arm);
-    wope::f32 right_elbow = -0.58F - 0.25F * std::max(0.0F, right_arm);
+    wope::f32 left_elbow = 0.58F + 0.25F * std::max(0.0F, left_arm);
+    wope::f32 right_elbow = 0.58F + 0.25F * std::max(0.0F, right_arm);
     wope::f32 bob_y = giant.dying ? 0.0F : gait.body_bob(0.19F);
     wope::f32 torso_twist = giant.dying ? 0.0F : gait.torso_twist(0.18F);
     wope::f32 forward_lean = giant.dying ? 0.0F : gait.forward_lean(0.24F);
 
-    // Dramatic two-handed overhead slam when catching up to stomp the player!
+    // Dramatic two-handed overhead raise (+theta forward/up) & ground slam when catching the player!
     if (giant.stomp_anim_timer > 0.0F && !giant.dying) {
         const wope::f32 st = 1.0F - std::clamp(giant.stomp_anim_timer / 0.45F, 0.0F, 1.0F);
-        const wope::f32 slam_pitch = (st < 0.35F) ? (-1.35F * (st / 0.35F))
-                                                  : (-1.35F + 2.45F * ((st - 0.35F) / 0.65F));
+        const wope::f32 slam_pitch = (st < 0.35F) ? (2.25F * (st / 0.35F))
+                                                  : (2.25F - 2.00F * ((st - 0.35F) / 0.65F));
         left_arm = slam_pitch;
         right_arm = slam_pitch;
-        left_elbow = -0.35F;
-        right_elbow = -0.35F;
+        left_elbow = 0.35F;
+        right_elbow = 0.35F;
         forward_lean += (st > 0.35F) ? 0.26F : -0.12F;
     }
 

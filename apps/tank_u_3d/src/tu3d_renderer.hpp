@@ -98,7 +98,9 @@ private:
     Assets3D assets_{};
     TerrainMeshSet terrain_meshes_{};
     wope::u32 cached_map_revision_{0U};
+    wope::u32 cached_stage_index_{0U};
     bool terrain_built_{false};
+    bool stage_cached_{false};
 
     CameraPreset camera_preset_{CameraPreset::Tactical3D};
     wope::OrbitCameraRig3D camera_rig_{};

@@ -840,6 +840,36 @@ int test_explosive_barrel_chain_and_giant_damage() {
                      st.giant.hp, giant_hp_before, st.giant.stagger_timer);
         return 102;
     }
+
+    // Verify Stage 4 does NOT end prematurely when escort wave enemies are cleared while Giant lives.
+    st.enemies_remaining_to_spawn = 0U;
+    {
+        std::vector<entt::entity> escorts{};
+        for (auto ee : reg.view<tank_u_3d::EnemyTankComponent>()) {
+            escorts.push_back(ee);
+        }
+        for (auto ee : escorts) {
+            reg.destroy(ee);
+        }
+        std::vector<entt::entity> espawns{};
+        for (auto se : reg.view<tank_u_3d::SpawnEffectComponent>()) {
+            if (!reg.get<tank_u_3d::SpawnEffectComponent>(se).is_player) {
+                espawns.push_back(se);
+            }
+        }
+        for (auto se : espawns) {
+            reg.destroy(se);
+        }
+        st.enemies_alive = 0U;
+    }
+    sim.advance_tick(55U, idle);
+    (void)sim.drain_sim_events();
+    if (st.phase != tank_u_3d::GamePhase::Playing || !st.giant.alive) {
+        std::fprintf(stderr, "Stage 4 ended prematurely while Giant was still alive (phase=%u)\n",
+                     static_cast<wope::u32>(st.phase));
+        return 104;
+    }
+
     // Also verify killing the Giant Enemy triggers Victory after collapse sequence!
     st.giant.hp = 1;
     st.giant.stagger_timer = 0.0F;
@@ -857,7 +887,7 @@ int test_explosive_barrel_chain_and_giant_damage() {
         reg, kill_shot, {st.giant.sim_pos.x - 4.0F, st.giant.sim_pos.y - 2.0F, 0.0F});
 
     bool saw_giant_destroyed = false;
-    for (wope::u32 t = 55U; t < 180U; ++t) {
+    for (wope::u32 t = 56U; t < 185U; ++t) {
         sim.advance_tick(t, idle);
         for (const auto& ev : sim.drain_sim_events()) {
             if (ev.kind == tank_u_3d::SimEventKind::GiantDestroyed) {
@@ -1017,6 +1047,36 @@ int test_stage4_headless_rendering_and_vfx() {
         if (!std::isfinite(d)) {
             return 124;
         }
+    }
+
+    // Verify TankU3DRenderer clears decals, destructions, shockwaves, and particles on StageStart.
+    const std::array<tank_u_3d::SimEvent, 1> stage_start_ev = {{
+        tank_u_3d::SimEvent{.kind = tank_u_3d::SimEventKind::StageStart, .value = 0U},
+    }};
+    ren.consume_sim_events(stage_start_ev);
+    if (ren.active_particle_count() != 0U || ren.active_decal_count() != 0U ||
+        ren.active_destruction_count() != 0U || ren.active_shockwave_count() != 0U) {
+        std::fprintf(stderr, "Renderer did not clear FX on StageStart\n");
+        return 125;
+    }
+
+    // Re-populate FX on Stage 4, then change stage_index (as in rollback across stage boundary)
+    // and verify update() clears stale FX automatically.
+    const std::array<tank_u_3d::SimEvent, 1> brick_ev = {{
+        tank_u_3d::SimEvent{.kind = tank_u_3d::SimEventKind::BrickDestroyed,
+                            .sim_pos = {96.0F, 96.0F}},
+    }};
+    ren.consume_sim_events(brick_ev);
+    if (ren.active_decal_count() == 0U || ren.active_destruction_count() == 0U) {
+        return 126;
+    }
+    sim.advance_to_stage(0U, false);
+    (void)sim.drain_sim_events();  // Intentionally drop StageStart to test stage_index fallback!
+    ren.update(1.0F / 60.0F, reg, reg.get<tank_u_3d::TankU3DStateComponent>(state_e));
+    if (ren.active_particle_count() != 0U || ren.active_decal_count() != 0U ||
+        ren.active_destruction_count() != 0U || ren.active_shockwave_count() != 0U) {
+        std::fprintf(stderr, "Renderer did not clear FX on stage_index transition in update()\n");
+        return 127;
     }
     return 0;
 }
