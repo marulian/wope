@@ -334,4 +334,133 @@ void draw_screen_impact_flash(Renderer& renderer, const RectF& area, f32 remaini
     }
 }
 
+void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 intensity_01,
+                            f32 time_sec, Color color) {
+    if (width <= 0 || height <= 0 || !std::isfinite(intensity_01) || !std::isfinite(time_sec) ||
+        intensity_01 <= 0.01F) {
+        return;
+    }
+    const f32 intensity = std::clamp(intensity_01, 0.0F, 1.0F);
+    color.a = 255U;
+
+    const f32 fw = static_cast<f32>(width);
+    const f32 fh = static_cast<f32>(height);
+    const Vec2 center{fw * 0.5F, fh * 0.5F};
+    const f32 outer_r = std::hypot(center.x, center.y) + 2.0F;
+
+    const u32 ray_count = 16U + static_cast<u32>(std::lround(intensity * 28.0F));
+    const f32 step = kTwoPi / static_cast<f32>(ray_count);
+    const u32 frame_tick =
+        static_cast<u32>(std::max<i64>(0, static_cast<i64>(std::floor(time_sec * 18.0F))));
+
+    for (u32 i = 0U; i < ray_count; ++i) {
+        const u32 h = hash_2d(i, frame_tick, 0x5EED11U);
+        const f32 jitter = (static_cast<f32>(h & 255U) * (1.0F / 255.0F) - 0.5F) * step * 0.55F;
+        const f32 ang = static_cast<f32>(i) * step + jitter;
+
+        // Flicker gate so lines zip dynamically around the perimeter.
+        const f32 gate = static_cast<f32>((h >> 8U) & 255U) * (1.0F / 255.0F);
+        if (gate > 0.45F + 0.55F * intensity) {
+            continue;
+        }
+
+        const f32 len_var = static_cast<f32>((h >> 16U) & 255U) * (1.0F / 255.0F);
+        const f32 inner_ratio = std::clamp(0.84F - intensity * 0.24F - len_var * 0.14F, 0.48F, 0.92F);
+        const Vec2 dir{std::cos(ang), std::sin(ang)};
+        const Vec2 p0{std::round(center.x + dir.x * outer_r * inner_ratio),
+                      std::round(center.y + dir.y * outer_r * inner_ratio)};
+        const Vec2 p1{std::round(center.x + dir.x * outer_r),
+                      std::round(center.y + dir.y * outer_r)};
+        renderer.draw_line(p0, p1, color);
+
+        // At high intensity, thicken occasional primary rays by 1px perpendicularly.
+        if (intensity > 0.65F && (i % 3U) == 0U) {
+            const Vec2 perp{std::round(-dir.y), std::round(dir.x)};
+            renderer.draw_line(p0 + perp, p1 + perp, color);
+        }
+    }
+}
+
+void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 danger_01,
+                                 f32 time_sec, Color color) {
+    if (width <= 0 || height <= 0 || !std::isfinite(danger_01) || !std::isfinite(time_sec) ||
+        danger_01 <= 0.01F) {
+        return;
+    }
+    const f32 danger = std::clamp(danger_01, 0.0F, 1.0F);
+    color.a = 255U;
+
+    const f32 pulse_freq = 4.5F + danger * 7.5F;
+    const f32 pulse = 0.65F + 0.35F * std::sin(time_sec * pulse_freq);
+    const f32 effective = std::clamp(danger * pulse, 0.0F, 1.0F);
+    if (effective <= 0.01F) {
+        return;
+    }
+
+    const i32 min_dim = std::min(width, height);
+    const i32 max_band = std::max(2, min_dim / 4);
+    const i32 band = std::clamp(
+        static_cast<i32>(std::lround(static_cast<f32>(min_dim) * (0.04F + 0.12F * effective))), 2,
+        max_band);
+
+    // Crisp outer warning frame on the 1:1 pixel grid.
+    const RectF full_area{0.0F, 0.0F, static_cast<f32>(width), static_cast<f32>(height)};
+    ui::draw_border_flash(renderer, full_area, effective > 0.55F ? 2.0F : 1.0F, color);
+
+    // Ordered 4x4 Bayer-dithered fade along all 4 perimeter strips (no overlapping corner double-draws).
+    constexpr std::array<u8, 16> kBayer4x4 = {
+        0U,  8U,  2U,  10U,
+        12U, 4U,  14U, 6U,
+        3U,  11U, 1U,  9U,
+        15U, 7U,  13U, 5U,
+    };
+
+    const i32 cell = (min_dim >= 240) ? 2 : 1;
+    const f32 fcell = static_cast<f32>(cell);
+    const f32 inv_band = 1.0F / static_cast<f32>(band);
+
+    const auto draw_strip = [&](i32 x0, i32 y0, i32 x1, i32 y1) {
+        for (i32 y = y0; y < y1; y += cell) {
+            const u32 by = (static_cast<u32>(y / cell) & 3U) * 4U;
+            const i32 dy = std::min(y, (height - 1) - y);
+            for (i32 x = x0; x < x1; x += cell) {
+                const i32 dx = std::min(x, (width - 1) - x);
+                const i32 edge_dist = std::min(dx, dy);
+                if (edge_dist >= band) {
+                    continue;
+                }
+                const f32 edge_t = 1.0F - static_cast<f32>(edge_dist) * inv_band;
+                const f32 cov = std::clamp(edge_t * edge_t * effective * 0.92F, 0.0F, 1.0F);
+                const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
+                if (level > 0U && kBayer4x4[by + (static_cast<u32>(x / cell) & 3U)] < level) {
+                    if (cell == 1) {
+                        renderer.draw_point({static_cast<f32>(x), static_cast<f32>(y)}, color);
+                    } else {
+                        const f32 rw = std::min(fcell, static_cast<f32>(width - x));
+                        const f32 rh = std::min(fcell, static_cast<f32>(height - y));
+                        renderer.draw_rect_filled({static_cast<f32>(x), static_cast<f32>(y), rw, rh},
+                                                  color);
+                    }
+                }
+            }
+        }
+    };
+
+    // Top, bottom, left-mid, right-mid strips.
+    draw_strip(0, 0, width, std::min(band, height));
+    const i32 bot_y0 = std::max(band, height - band);
+    if (bot_y0 < height) {
+        draw_strip(0, bot_y0, width, height);
+    }
+    const i32 mid_y0 = std::min(band, height);
+    const i32 mid_y1 = bot_y0;
+    if (mid_y0 < mid_y1) {
+        draw_strip(0, mid_y0, std::min(band, width), mid_y1);
+        const i32 right_x0 = std::max(band, width - band);
+        if (right_x0 < width) {
+            draw_strip(right_x0, mid_y0, width, mid_y1);
+        }
+    }
+}
+
 }  // namespace wope::fx

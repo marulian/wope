@@ -3849,5 +3849,493 @@ int main() {
         rsys.update(reg, 0.0F);
     }
 
+    // 113. 3D Renderer visual polish: point lights, rim/emissive, Mesh3D builders, CPU post-FX.
+    {
+        const auto assert_all_opaque = [](const wope::PixelBuffer& buf) -> bool {
+            const wope::u8* px = buf.data();
+            const wope::usize count =
+                static_cast<wope::usize>(buf.width()) * static_cast<wope::usize>(buf.height());
+            for (wope::usize i = 0U; i < count; ++i) {
+                if (px[i * 4U + 3U] != 255U) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        // 113a. Extra Mesh3D builders (cone, ring_xz, sphere, append_mesh).
+        wope::Mesh3D cone{};
+        cone.append_cone({0.0F, 0.0F, 0.0F}, 1.0F, 2.0F, 8, {220U, 140U, 60U, 255U});
+        if (cone.vertices.empty() || cone.indices.size() != 8U * 2U * 3U) {
+            return 113;
+        }
+        wope::Mesh3D ring{};
+        ring.append_ring_xz({0.0F, 0.0F, 0.0F}, 0.5F, 1.0F, 12, {255U, 220U, 100U, 255U});
+        if (ring.vertices.empty() || ring.indices.size() != 12U * 6U) {
+            return 113;
+        }
+        wope::Mesh3D sphere{};
+        sphere.append_sphere({0.0F, 0.0F, 0.0F}, 1.0F, 6, 8, {200U, 200U, 200U, 255U});
+        if (sphere.vertices.empty() || sphere.indices.empty()) {
+            return 113;
+        }
+        wope::Mesh3D combined{};
+        combined.append_mesh(cone, wope::mat4_translation({2.0F, 1.0F, -1.0F}));
+        if (combined.vertices.size() != cone.vertices.size() ||
+            combined.indices.size() != cone.indices.size()) {
+            return 113;
+        }
+        // Self-append + mirrored scale must not corrupt memory and must double vertex/index count.
+        const wope::usize before_v = combined.vertices.size();
+        const wope::usize before_i = combined.indices.size();
+        combined.append_mesh(combined, wope::mat4_scale({-1.0F, 1.0F, 1.0F}));
+        if (combined.vertices.size() != before_v * 2U ||
+            combined.indices.size() != before_i * 2U) {
+            return 113;
+        }
+        // Check transformed normal remains unit length.
+        for (const auto& v : combined.vertices) {
+            const wope::f32 nlen = wope::length(v.normal);
+            if (!std::isfinite(nlen) || std::abs(nlen - 1.0F) > 0.02F) {
+                return 113;
+            }
+        }
+
+        // 113b. Dynamic point lights illuminate nearby dark geometry and respect kMaxPointLights.
+        wope::Rasterizer3D rast(64U, 64U);
+        const wope::Camera3D cam{
+            .eye = {0.0F, 3.0F, 6.0F},
+            .target = {0.0F, 0.0F, 0.0F},
+            .up = {0.0F, 1.0F, 0.0F},
+            .fov_y_rad = 0.8F,
+            .near_z = 0.2F,
+            .far_z = 50.0F,
+        };
+        rast.set_camera(cam);
+        wope::DirectionalLight3D dark_light{};
+        dark_light.ambient_strength = 0.12F;
+        dark_light.diffuse_strength = 0.0F;
+        rast.set_light(dark_light);
+
+        wope::Mesh3D box{};
+        box.append_box({0.0F, 0.0F, 0.0F}, {1.2F, 1.2F, 1.2F}, {200U, 200U, 200U, 255U});
+
+        rast.clear({10U, 12U, 18U, 255U});
+        rast.clear_point_lights();
+        rast.draw_mesh(box);
+        const wope::Color unlit_center = rast.color_buffer().get_pixel(32, 32);
+
+        // Add warm bright point light right in front of the box.
+        const bool added = rast.add_point_light(wope::PointLight3D{
+            .position = {0.0F, 0.5F, 2.8F},
+            .color = {255U, 180U, 80U, 255U},
+            .radius = 8.0F,
+            .intensity = 1.6F,
+        });
+        if (!added || rast.point_light_count() != 1U) {
+            return 113;
+        }
+        rast.clear({10U, 12U, 18U, 255U});
+        rast.draw_mesh(box);
+        const wope::Color lit_center = rast.color_buffer().get_pixel(32, 32);
+        if (lit_center.r <= unlit_center.r + 30U || lit_center.a != 255U) {
+            return 113;
+        }
+        // Capacity clamp at kMaxPointLights + invalid light rejection.
+        if (rast.add_point_light({.radius = 0.0F}) || rast.add_point_light({.intensity = -1.0F})) {
+            return 113;
+        }
+        for (wope::usize i = 1U; i < wope::Rasterizer3D::kMaxPointLights; ++i) {
+            if (!rast.add_point_light({.position = {0.0F, 2.0F, 2.0F}, .radius = 4.0F})) {
+                return 113;
+            }
+        }
+        if (rast.add_point_light({.position = {0.0F, 2.0F, 2.0F}, .radius = 4.0F})) {
+            return 113;
+        }
+        rast.clear_point_lights();
+        if (rast.point_light_count() != 0U) {
+            return 113;
+        }
+
+        // 113c. Emissive & rim light boost brightness cleanly.
+        rast.clear({10U, 12U, 18U, 255U});
+        rast.draw_mesh(box, wope::DrawParams3D{.emissive = 0.9F});
+        const wope::Color emissive_center = rast.color_buffer().get_pixel(32, 32);
+        if (emissive_center.r <= unlit_center.r + 80U) {
+            return 113;
+        }
+
+        wope::Mesh3D rim_sphere{};
+        rim_sphere.append_sphere({0.0F, 0.0F, 0.0F}, 1.4F, 8, 12, {40U, 40U, 40U, 255U});
+        rast.clear({10U, 12U, 18U, 255U});
+        rast.draw_mesh(rim_sphere);
+        const wope::PixelBuffer no_rim_copy = rast.color_buffer();
+
+        rast.clear({10U, 12U, 18U, 255U});
+        rast.draw_mesh(rim_sphere, wope::DrawParams3D{
+                                       .rim_strength = 1.0F,
+                                       .rim_color = {80U, 220U, 255U, 255U},
+                                   });
+        wope::u32 rim_brighter_pixels = 0U;
+        for (wope::i32 y = 0; y < 64; ++y) {
+            for (wope::i32 x = 0; x < 64; ++x) {
+                const wope::Color a = no_rim_copy.get_pixel(x, y);
+                const wope::Color b = rast.color_buffer().get_pixel(x, y);
+                if (b.b > a.b + 20U) {
+                    ++rim_brighter_pixels;
+                }
+            }
+        }
+        if (rim_brighter_pixels < 20U || !assert_all_opaque(rast.color_buffer())) {
+            return 113;
+        }
+
+        // 113d. CPU Post-FX: apply_depth_outline darkens silhouette edges without touching sky.
+        const wope::Color sky_col{120U, 160U, 210U, 255U};
+        rast.clear(sky_col);
+        rast.draw_mesh(box, wope::DrawParams3D{.unlit = true});
+        const wope::PixelBuffer before_outline = rast.color_buffer();
+        rast.apply_depth_outline(0.012F, {10U, 12U, 18U, 255U}, 0.995F);
+        if (!assert_all_opaque(rast.color_buffer())) {
+            return 113;
+        }
+        // Sky corner pixel must remain untouched.
+        const wope::Color corner_after = rast.color_buffer().get_pixel(1, 1);
+        if (corner_after.r != sky_col.r || corner_after.g != sky_col.g ||
+            corner_after.b != sky_col.b) {
+            return 113;
+        }
+        // Silhouette pixels of the bright box must have been darkened.
+        wope::u32 outlined_pixels = 0U;
+        for (wope::i32 y = 0; y < 64; ++y) {
+            for (wope::i32 x = 0; x < 64; ++x) {
+                const wope::Color before = before_outline.get_pixel(x, y);
+                const wope::Color after = rast.color_buffer().get_pixel(x, y);
+                if (before.r == 200U && after.r < 120U) {
+                    ++outlined_pixels;
+                }
+            }
+        }
+        if (outlined_pixels < 20U) {
+            return 113;
+        }
+
+        // 113e. apply_bayer_vignette leaves center untouched, darkens corners, keeps a == 255.
+        rast.clear({180U, 180U, 180U, 255U});
+        rast.apply_bayer_vignette(0.95F, {12U, 14U, 20U, 255U}, 0.50F);
+        if (!assert_all_opaque(rast.color_buffer())) {
+            return 113;
+        }
+        const wope::Color vig_center = rast.color_buffer().get_pixel(32, 32);
+        if (vig_center.r != 180U || vig_center.g != 180U || vig_center.b != 180U) {
+            return 113;
+        }
+        wope::u32 vig_corner_hits = 0U;
+        for (wope::i32 y = 0; y < 8; ++y) {
+            for (wope::i32 x = 0; x < 8; ++x) {
+                if (rast.color_buffer().get_pixel(x, y).r == 12U) {
+                    ++vig_corner_hits;
+                }
+            }
+        }
+        if (vig_corner_hits < 30U) {
+            return 113;
+        }
+
+        // 113f. apply_color_flash Bayer-dithers at 50% and fully tints at 100%, keeping a == 255.
+        rast.clear({40U, 40U, 40U, 255U});
+        rast.apply_color_flash({250U, 240U, 200U, 255U}, 0.5F);
+        if (!assert_all_opaque(rast.color_buffer())) {
+            return 113;
+        }
+        wope::u32 flash_half = 0U;
+        for (wope::i32 y = 0; y < 64; ++y) {
+            for (wope::i32 x = 0; x < 64; ++x) {
+                if (rast.color_buffer().get_pixel(x, y).r == 250U) {
+                    ++flash_half;
+                }
+            }
+        }
+        if (flash_half != 64U * 32U) {
+            return 113;
+        }
+        rast.apply_color_flash({255U, 100U, 50U, 255U}, 1.0F);
+        if (!assert_all_opaque(rast.color_buffer()) ||
+            rast.color_buffer().get_pixel(17, 29).r != 255U) {
+            return 113;
+        }
+    }
+
+    // 114. Upgraded 3D Visual SFX: ParticleBuffer3D (smoke/sparks/destruction), ShockwaveBuffer3D,
+    //      DecalBuffer3D, SparkStreakBuffer3D.
+    {
+        const auto assert_all_opaque = [](const wope::PixelBuffer& buf) -> bool {
+            const wope::u8* px = buf.data();
+            const wope::usize count =
+                static_cast<wope::usize>(buf.width()) * static_cast<wope::usize>(buf.height());
+            for (wope::usize i = 0U; i < count; ++i) {
+                if (px[i * 4U + 3U] != 255U) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        wope::Rasterizer3D rast(64U, 64U);
+        rast.set_camera(wope::Camera3D{
+            .eye = {0.0F, 6.0F, 8.0F},
+            .target = {0.0F, 0.5F, 0.0F},
+            .up = {0.0F, 1.0F, 0.0F},
+            .fov_y_rad = 0.8F,
+            .near_z = 0.2F,
+            .far_z = 60.0F,
+        });
+
+        // 114a. Progressive Bayer smoke plume + sparks + destruction burst.
+        wope::fx::ParticleBuffer3D pbuf(120U, 12345ULL);
+        pbuf.emit_smoke_plume(wope::fx::SmokePlumeParams3D{
+            .origin = {0.0F, 0.4F, 0.0F},
+            .count = 6U,
+        });
+        if (pbuf.size() != 6U) {
+            return 114;
+        }
+        // Verify smoke rises (positive y velocity + upward buoyancy) and fades via progressive_dither.
+        const wope::f32 start_y = pbuf.particles().front().pos.y;
+        pbuf.update(0.05F);
+        if (pbuf.empty() || pbuf.particles().front().pos.y <= start_y ||
+            !pbuf.particles().front().progressive_dither ||
+            pbuf.particles().front().mesh_kind != wope::fx::particle_mesh::kPuff) {
+            return 114;
+        }
+
+        // Progressive dither smoke renders more pixels early than near end-of-life.
+        wope::fx::ParticleBuffer3D fade_buf(4U, 1ULL);
+        fade_buf.emit(wope::fx::Particle3D{
+            .pos = {0.0F, 0.5F, 0.0F},
+            .color = {220U, 220U, 220U, 255U},
+            .size = 2.0F,
+            .life = 0.0F,
+            .max_life = 1.0F,
+            .gravity = 0.0F,
+            .unlit = true,
+            .end_size = 2.0F,
+            .progressive_dither = true,
+            .mesh_kind = wope::fx::particle_mesh::kPuff,
+        });
+        rast.clear({0U, 0U, 0U, 255U});
+        fade_buf.render(rast);
+        const wope::u32 early_px = rast.stats().pixels_shaded;
+
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);
+        fade_buf.update(0.08F);  // life = 0.64 -> ~36% Bayer coverage
+        rast.clear({0U, 0U, 0U, 255U});
+        fade_buf.render(rast);
+        const wope::u32 late_px = rast.stats().pixels_shaded;
+        if (early_px < 40U || late_px == 0U || late_px >= early_px ||
+            !assert_all_opaque(rast.color_buffer())) {
+            return 114;
+        }
+
+        pbuf.clear();
+        pbuf.emit_sparks(wope::fx::SparkBurstParams3D{.origin = {0.0F, 0.5F, 0.0F}, .count = 8U});
+        if (pbuf.size() != 8U) {
+            return 114;
+        }
+        pbuf.emit_destruction_burst(wope::fx::DestructionBurstParams3D{
+            .origin = {0.0F, 0.3F, 0.0F},
+            .impact_dir = {1.0F, 0.0F, 0.0F},
+            .debris_count = 6U,
+            .smoke_count = 4U,
+            .spark_count = 4U,
+        });
+        if (pbuf.size() != 8U + 2U + 6U + 4U + 4U) {
+            return 114;
+        }
+        rast.clear({12U, 14U, 20U, 255U});
+        pbuf.render(rast);
+        if (rast.stats().pixels_shaded == 0U || !assert_all_opaque(rast.color_buffer())) {
+            return 114;
+        }
+
+        // 114b. ShockwaveBuffer3D: ring eviction, expansion, progressive fade, pixel output.
+        wope::fx::ShockwaveBuffer3D waves(2U);
+        waves.emit(wope::fx::Shockwave3D{
+            .center = {0.0F, 0.1F, 0.0F},
+            .start_radius = 0.8F,
+            .end_radius = 3.2F,
+            .max_life = 0.4F,
+        });
+        waves.emit(wope::fx::Shockwave3D{
+            .center = {0.0F, 0.1F, 0.0F},
+            .start_radius = 1.0F,
+            .end_radius = 3.5F,
+            .max_life = 0.4F,
+        });
+        waves.emit(wope::fx::Shockwave3D{
+            .center = {0.0F, 0.1F, 0.0F},
+            .start_radius = 1.2F,
+            .end_radius = 4.0F,
+            .max_life = 0.4F,
+        });
+        if (waves.size() != 2U) {
+            return 114;
+        }
+        rast.clear({12U, 14U, 20U, 255U});
+        waves.render(rast);
+        if (rast.stats().pixels_shaded == 0U || !assert_all_opaque(rast.color_buffer())) {
+            return 114;
+        }
+        for (int i = 0; i < 6; ++i) {
+            waves.update(0.1F);
+        }
+        if (!waves.empty()) {
+            return 114;
+        }
+
+        // 114c. DecalBuffer3D: FIFO ring eviction, lifetime fade, pixel output, opaque alpha.
+        wope::fx::DecalBuffer3D decals(3U);
+        for (int i = 0; i < 5; ++i) {
+            decals.emit(wope::fx::Decal3D{
+                .center = {0.0F, 0.05F, 0.0F},
+                .half_extents = {1.5F, 1.5F},
+                .color = {200U, 60U, 40U, 255U},
+                .max_life = 0.3F,
+                .base_dither_level = 16U,
+                .shape = static_cast<wope::fx::DecalShape3D>(i % 3),
+            });
+        }
+        if (decals.size() != 3U) {
+            return 114;
+        }
+        rast.clear({12U, 14U, 20U, 255U});
+        decals.render(rast);
+        if (rast.stats().pixels_shaded == 0U || !assert_all_opaque(rast.color_buffer())) {
+            return 114;
+        }
+        for (int i = 0; i < 5; ++i) {
+            decals.update(0.1F);
+        }
+        if (!decals.empty()) {
+            return 114;
+        }
+
+        // 114d. SparkStreakBuffer3D: burst, bounce, draw_line_3d rendering, expiration.
+        wope::fx::SparkStreakBuffer3D streaks(16U, 999ULL);
+        streaks.emit_burst({0.0F, 0.5F, 0.0F}, {0.0F, 0.5F, 0.0F}, 10U, 12.0F);
+        if (streaks.size() != 10U) {
+            return 114;
+        }
+        rast.clear({10U, 10U, 14U, 255U});
+        streaks.render(rast);
+        wope::u32 lit_streak_px = 0U;
+        for (wope::i32 y = 0; y < 64; ++y) {
+            for (wope::i32 x = 0; x < 64; ++x) {
+                if (rast.color_buffer().get_pixel(x, y).r > 100U) {
+                    ++lit_streak_px;
+                }
+            }
+        }
+        if (lit_streak_px == 0U || !assert_all_opaque(rast.color_buffer())) {
+            return 114;
+        }
+        for (int i = 0; i < 10; ++i) {
+            streaks.update(0.08F);
+        }
+        if (!streaks.empty()) {
+            return 114;
+        }
+    }
+
+    // 115. Deterministic 3D animation/destruction math (anim3d.hpp) & 2D screen speedlines/danger vignette.
+    {
+        // 115a. mat4_trs transforms points accurately.
+        const wope::Mat4 trs = wope::mat4_trs({3.0F, 4.0F, 5.0F}, {0.0F, 0.0F, 0.0F},
+                                              {2.0F, 2.0F, 2.0F});
+        const wope::Vec3 pt = wope::transform_point(trs, {1.0F, -0.5F, 0.25F});
+        if (wope::distance(pt, {5.0F, 3.0F, 5.5F}) > 1.0e-4F) {
+            return 115;
+        }
+
+        // 115b. Spring1D converges deterministically, accepts impulses, and handles NaN/huge stiffness.
+        wope::Spring1D spr{};
+        spr.reset(0.0F);
+        spr.impulse(2.0F);
+        for (int i = 0; i < 120; ++i) {
+            (void)spr.step(1.0F, 120.0F, 18.0F, 1.0F / 60.0F);
+        }
+        if (!std::isfinite(spr.value) || std::abs(spr.value - 1.0F) > 0.01F) {
+            return 115;
+        }
+        // Extreme stiffness must remain unconditionally stable (implicit Euler).
+        (void)spr.step(0.0F, 1.0e6F, 10.0F, 0.05F);
+        if (!std::isfinite(spr.value) || std::abs(spr.value) > 2.0F) {
+            return 115;
+        }
+
+        // 115c. GaitCycle triggers alternating left/right footsteps and opposite limb swings.
+        wope::GaitCycle gait{};
+        wope::u32 left_steps = 0U;
+        wope::u32 right_steps = 0U;
+        bool saw_counter_swing = false;
+        for (int i = 0; i < 120; ++i) {
+            wope::i32 side = 0;
+            if (gait.advance(4.0F, 2.0F, 1.0F / 60.0F, &side)) {
+                if (side == -1) {
+                    ++left_steps;
+                } else if (side == 1) {
+                    ++right_steps;
+                }
+            }
+            if (gait.left_leg_angle() * gait.right_leg_angle() < -0.01F &&
+                gait.left_leg_angle() * gait.left_arm_angle() < -0.01F &&
+                gait.body_bob() >= 0.0F && gait.forward_lean() > 0.0F) {
+                saw_counter_swing = true;
+            }
+        }
+        if (left_steps < 3U || right_steps < 3U || !saw_counter_swing) {
+            return 115;
+        }
+
+        // 115d. DestructionAnimState collapses, emits periodic smoke ticks, then deactivates cleanly.
+        wope::DestructionAnimState dest{};
+        dest.trigger(3.0F, 4.0F, 0.80F);
+        if (!dest.active || !dest.destroyed || std::abs(dest.fall_dir_x - 0.6F) > 1.0e-4F ||
+            std::abs(dest.fall_dir_z - 0.8F) > 1.0e-4F) {
+            return 115;
+        }
+        wope::u32 smoke_ticks = 0U;
+        wope::f32 max_tilt = 0.0F;
+        wope::f32 min_squash = 1.0F;
+        for (int i = 0; i < 60; ++i) {
+            if (dest.update(1.0F / 30.0F)) {
+                ++smoke_ticks;
+            }
+            max_tilt = std::max(max_tilt, dest.tilt_angle());
+            min_squash = std::min(min_squash, dest.squash_y());
+        }
+        if (dest.active || !dest.destroyed || smoke_ticks < 3U || max_tilt < 1.2F ||
+            min_squash > 0.25F) {
+            return 115;
+        }
+
+        // 115e. 2D screen speedlines & danger vignette headless smoke & NaN resilience.
+        wope::Renderer dummy_renderer{};
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        wope::fx::draw_screen_speedlines(dummy_renderer, 480, 360, 0.85F, 1.25F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, 0, 360, 1.0F, 0.0F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, 480, 360, kNaN, 0.5F);
+        wope::fx::draw_screen_danger_vignette(dummy_renderer, 480, 360, 0.9F, 2.0F);
+        wope::fx::draw_screen_danger_vignette(dummy_renderer, 160, 144, 0.5F, 0.3F);
+        wope::fx::draw_screen_danger_vignette(dummy_renderer, 480, 360, kNaN, 0.3F);
+    }
+
     return 0;
 }

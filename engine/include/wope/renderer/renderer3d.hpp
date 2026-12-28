@@ -6,6 +6,7 @@
  *        nearest-neighbor UV texturing, directional hemisphere lighting, and cutout Bayer dithering.
  */
 
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -110,6 +111,19 @@ struct Mesh3D {
 
     /// Appends an octahedron/diamond centered at `center` with per-axis radii.
     void append_octahedron(Vec3 center, Vec3 radii, Color color);
+
+    /// Appends a vertical cone with circular base centered at `base_center` and apex at `base_center.y + height`.
+    void append_cone(Vec3 base_center, f32 radius, f32 height, i32 segments, Color color,
+                     bool cap_base = true);
+
+    /// Appends an upward-facing (+Y normal) flat annulus ring on the XZ plane centered at `center`.
+    void append_ring_xz(Vec3 center, f32 inner_radius, f32 outer_radius, i32 segments, Color color);
+
+    /// Appends a UV sphere centered at `center` with `radius`, `stacks`, and `slices`.
+    void append_sphere(Vec3 center, f32 radius, i32 stacks, i32 slices, Color color);
+
+    /// Appends another mesh transformed by `transform`, transforming both positions and normals.
+    void append_mesh(const Mesh3D& other, const Mat4& transform);
 };
 
 struct Camera3D {
@@ -212,6 +226,13 @@ struct DirectionalLight3D {
     bool enable_fog{false};
 };
 
+struct PointLight3D {
+    Vec3 position{0.0F, 0.0F, 0.0F};
+    Color color{255U, 220U, 160U, 255U};
+    f32 radius{8.0F};
+    f32 intensity{1.0F};
+};
+
 struct DrawParams3D {
     Mat4 model{mat4_identity()};
     Texture3DView texture{};
@@ -226,6 +247,11 @@ struct DrawParams3D {
     u8 dither_level{8U};
     u8 dither_phase{0U};
     bool write_depth{true};
+    /// Additive unlit albedo boost (0 = standard lit, 1 = full self-illuminated glow).
+    f32 emissive{0.0F};
+    /// Grazing-angle Fresnel rim highlight strength (0 = off).
+    f32 rim_strength{0.0F};
+    Color rim_color{255U, 255U, 255U, 255U};
 };
 
 struct Rasterizer3DStats {
@@ -237,6 +263,8 @@ struct Rasterizer3DStats {
 /// Crisp CPU perspective 3D rasterizer writing to an opaque PixelBuffer + float Z-buffer.
 class Rasterizer3D {
 public:
+    static constexpr usize kMaxPointLights = 8U;
+
     Rasterizer3D() = default;
     Rasterizer3D(u32 width, u32 height);
 
@@ -246,6 +274,10 @@ public:
 
     void set_camera(const Camera3D& camera) noexcept;
     void set_light(const DirectionalLight3D& light) noexcept;
+
+    void clear_point_lights() noexcept;
+    bool add_point_light(const PointLight3D& light) noexcept;
+    [[nodiscard]] usize point_light_count() const noexcept { return point_light_count_; }
 
     void draw_mesh(const Mesh3D& mesh, const DrawParams3D& params = {});
 
@@ -259,6 +291,18 @@ public:
 
     /// Draws a 3D wireframe axis-aligned bounding box (for collider/debug visualization).
     void draw_aabb_wireframe(Vec3 min_pt, Vec3 max_pt, Color color);
+
+    /// Scans the Z-buffer for 4-neighbor depth discontinuities and darkens silhouette edges (keeps a == 255).
+    void apply_depth_outline(f32 depth_threshold = 0.012F,
+                             Color outline_color = Color{14U, 16U, 22U, 255U},
+                             f32 max_depth = 0.995F) noexcept;
+
+    /// Applies an ordered 4x4 Bayer-dithered vignette around screen edges (keeps a == 255).
+    void apply_bayer_vignette(f32 intensity, Color tint = Color{10U, 12U, 18U, 255U},
+                              f32 inner_radius = 0.52F) noexcept;
+
+    /// Applies an ordered 4x4 Bayer-dithered full-screen color flash (keeps a == 255).
+    void apply_color_flash(Color tint, f32 strength) noexcept;
 
     [[nodiscard]] u32 width() const noexcept { return width_; }
     [[nodiscard]] u32 height() const noexcept { return height_; }
@@ -287,6 +331,8 @@ private:
     Mat4 view_proj_{mat4_identity()};
     DirectionalLight3D light_{};
     Vec3 light_dir_norm_{0.35F, 0.85F, 0.40F};
+    std::array<PointLight3D, kMaxPointLights> point_lights_{};
+    usize point_light_count_{0U};
     Rasterizer3DStats stats_{};
 
     // Reusable per-draw vertex cache & cached shadow quad to avoid per-call heap allocations.
