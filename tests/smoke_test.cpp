@@ -4242,6 +4242,116 @@ int main() {
             return 114;
         }
 
+        // 114c-2. DecalBuffer3D::set_capacity on wrapped ring (head_ != 0) preserves newest decals,
+        //         and permanent decals (max_life <= 0) survive updates indefinitely.
+        wope::fx::DecalBuffer3D wrap_decals(4U);
+        // Emit 6 decals so head_ wraps to 2; oldest surviving are #2, #3, newest are #4, #5.
+        for (int i = 0; i < 4; ++i) {
+            wrap_decals.emit(wope::fx::Decal3D{
+                .center = {0.0F, 0.05F, 0.0F},
+                .half_extents = {2.0F, 2.0F},
+                .color = {20U, 40U, 220U, 255U},  // Blue (older, should be dropped on shrink)
+                .max_life = 0.25F,
+                .base_dither_level = 16U,
+                .shape = wope::fx::DecalShape3D::Quad,
+            });
+        }
+        // #4: finite green decal (kept as oldest of the 2 newest)
+        wrap_decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.05F, 0.0F},
+            .half_extents = {2.0F, 2.0F},
+            .color = {30U, 210U, 40U, 255U},
+            .max_life = 0.25F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Quad,
+        });
+        // #5: permanent red decal (max_life == 0 -> never expires, drawn on top of #4)
+        wrap_decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.05F, 0.0F},
+            .half_extents = {2.0F, 2.0F},
+            .color = {225U, 30U, 30U, 255U},
+            .max_life = 0.0F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Quad,
+        });
+        if (wrap_decals.size() != 4U) {
+            return 114;
+        }
+        wrap_decals.set_capacity(2U);
+        if (wrap_decals.size() != 2U || wrap_decals.capacity() != 2U) {
+            return 114;
+        }
+        rast.clear({12U, 14U, 20U, 255U});
+        wrap_decals.render(rast);
+        const wope::Color center_decal_px = rast.color_buffer().get_pixel(32, 32);
+        // Newest decal (#5, red) must be drawn last on top; no blue older decal may remain.
+        if (center_decal_px.r < 180U || center_decal_px.g > 80U || center_decal_px.b > 80U) {
+            return 114;
+        }
+        // Advance past #4's lifetime: #4 expires, permanent #5 (max_life == 0) survives.
+        for (int i = 0; i < 6; ++i) {
+            wrap_decals.update(0.1F);
+        }
+        if (wrap_decals.size() != 1U) {
+            return 114;
+        }
+        // Also verify negative max_life permanent decals survive long update loops.
+        wrap_decals.emit(wope::fx::Decal3D{
+            .center = {0.0F, 0.05F, 0.0F},
+            .half_extents = {1.5F, 1.5F},
+            .color = {220U, 200U, 40U, 255U},
+            .max_life = -1.0F,
+            .base_dither_level = 16U,
+            .shape = wope::fx::DecalShape3D::Disc,
+        });
+        for (int i = 0; i < 12; ++i) {
+            wrap_decals.update(0.1F);
+        }
+        if (wrap_decals.size() != 2U) {
+            return 114;
+        }
+        wrap_decals.set_capacity(0U);
+        if (!wrap_decals.empty() || wrap_decals.capacity() != 0U) {
+            return 114;
+        }
+
+        // 114c-3. Camera-culling rejects far/behind-camera particles, shockwaves, and decals cleanly.
+        {
+            wope::fx::ParticleBuffer3D far_p(8U, 7ULL);
+            far_p.emit(wope::fx::Particle3D{
+                .pos = {0.0F, 6.0F, 24.0F},  // strictly behind eye (0, 6, 8)
+                .size = 0.5F,
+                .max_life = 1.0F,
+                .mesh_kind = wope::fx::particle_mesh::kPuff,
+            });
+            far_p.emit(wope::fx::Particle3D{
+                .pos = {0.0F, 0.0F, -120.0F},  // strictly beyond far_z = 60
+                .size = 0.5F,
+                .max_life = 1.0F,
+                .mesh_kind = wope::fx::particle_mesh::kCube,
+            });
+            wope::fx::ShockwaveBuffer3D far_w(4U);
+            far_w.emit(wope::fx::Shockwave3D{
+                .center = {0.0F, 0.1F, -120.0F},
+                .start_radius = 1.0F,
+                .end_radius = 2.0F,
+                .max_life = 0.5F,
+            });
+            wope::fx::DecalBuffer3D far_d(4U);
+            far_d.emit(wope::fx::Decal3D{
+                .center = {0.0F, 0.05F, 25.0F},
+                .half_extents = {1.0F, 1.0F},
+                .max_life = 1.0F,
+            });
+            rast.clear({12U, 14U, 20U, 255U});
+            far_p.render(rast);
+            far_w.render(rast);
+            far_d.render(rast);
+            if (rast.stats().triangles_submitted != 0U) {
+                return 114;
+            }
+        }
+
         // 114d. SparkStreakBuffer3D: burst, bounce, draw_line_3d rendering (write_depth=false), expiration.
         wope::fx::SparkStreakBuffer3D streaks(16U, 999ULL);
         streaks.emit_burst({0.0F, 0.5F, 0.0F}, {0.0F, 0.5F, 0.0F}, 10U, 12.0F);
@@ -4369,15 +4479,47 @@ int main() {
             min_squash > 0.25F) {
             return 115;
         }
+        // NaN smoke_timer / smoke_emit_acc must sanitize to 0 and allow active to clear cleanly.
+        dest.trigger(1.0F, 0.0F, 1.0F);
+        dest.smoke_timer = kNaN;
+        dest.smoke_emit_acc = kNaN;
+        for (int i = 0; i < 12; ++i) {
+            (void)dest.update(0.08F);
+        }
+        if (dest.active || !std::isfinite(dest.smoke_timer) ||
+            !std::isfinite(dest.smoke_emit_acc) || dest.collapse_t < 1.0F) {
+            return 115;
+        }
 
-        // 115e. 2D screen speedlines & danger vignette headless smoke & NaN resilience.
+        // 115e. 2D screen speedlines & danger vignette headless smoke, viewport-rect overloads & NaN resilience.
         wope::Renderer dummy_renderer{};
         wope::fx::draw_screen_speedlines(dummy_renderer, 480, 360, 0.85F, 1.25F);
         wope::fx::draw_screen_speedlines(dummy_renderer, 0, 360, 1.0F, 0.0F);
         wope::fx::draw_screen_speedlines(dummy_renderer, 480, 360, kNaN, 0.5F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, wope::RectF{0.0F, 24.0F, 480.0F, 336.0F},
+                                         0.85F, 1.25F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, wope::RectF{0.0F, 0.0F, 0.0F, 336.0F},
+                                         0.85F, 1.25F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, wope::RectF{0.0F, 24.0F, -10.0F, 100.0F},
+                                         0.85F, 1.25F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, wope::RectF{10.0F, 10.0F, 1.0F, 1.0F},
+                                         0.85F, 1.25F);
+        wope::fx::draw_screen_speedlines(dummy_renderer, wope::RectF{kNaN, 24.0F, 480.0F, 336.0F},
+                                         0.85F, 1.25F);
+
         wope::fx::draw_screen_danger_vignette(dummy_renderer, 480, 360, 0.9F, 2.0F);
         wope::fx::draw_screen_danger_vignette(dummy_renderer, 160, 144, 0.5F, 0.3F);
         wope::fx::draw_screen_danger_vignette(dummy_renderer, 480, 360, kNaN, 0.3F);
+        wope::fx::draw_screen_danger_vignette(
+            dummy_renderer, wope::RectF{0.0F, 24.0F, 480.0F, 336.0F}, 0.9F, 2.0F);
+        wope::fx::draw_screen_danger_vignette(
+            dummy_renderer, wope::RectF{12.0F, 16.0F, 161.0F, 145.0F}, 0.7F, 0.4F);
+        wope::fx::draw_screen_danger_vignette(
+            dummy_renderer, wope::RectF{0.0F, 0.0F, 0.0F, 0.0F}, 0.9F, 2.0F);
+        wope::fx::draw_screen_danger_vignette(
+            dummy_renderer, wope::RectF{0.0F, 24.0F, -32.0F, 100.0F}, 0.9F, 2.0F);
+        wope::fx::draw_screen_danger_vignette(
+            dummy_renderer, wope::RectF{0.0F, 24.0F, 480.0F, kNaN}, 0.9F, 2.0F);
     }
 
     return 0;

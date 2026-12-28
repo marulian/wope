@@ -1167,6 +1167,7 @@ void Rasterizer3D::apply_bayer_vignette(f32 intensity, Color tint, f32 inner_rad
     const f32 safe_intensity = std::clamp(intensity, 0.0F, 1.0F);
     const f32 safe_inner =
         std::isfinite(inner_radius) ? std::clamp(inner_radius, 0.0F, 1.35F) : 0.52F;
+    const f32 safe_inner_sq = safe_inner * safe_inner;
     const f32 outer = std::max(safe_inner + 0.05F, 1.41421356F);
     const f32 inv_w = 1.0F / static_cast<f32>(width_);
     const f32 inv_h = 1.0F / static_cast<f32>(height_);
@@ -1180,10 +1181,11 @@ void Rasterizer3D::apply_bayer_vignette(f32 intensity, Color tint, f32 inner_rad
 
         for (u32 x = 0U; x < width_; ++x) {
             const f32 nx = ((static_cast<f32>(x) + 0.5F) * inv_w - 0.5F) * 2.0F;
-            const f32 r = std::sqrt(nx * nx + ny2);
-            if (r <= safe_inner) {
+            const f32 r_sq = nx * nx + ny2;
+            if (r_sq <= safe_inner_sq) {
                 continue;
             }
+            const f32 r = std::sqrt(r_sq);
             const f32 edge_t = smoothstep(safe_inner, outer, r);
             const f32 cov = std::clamp(edge_t * safe_intensity, 0.0F, 1.0F);
             const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
