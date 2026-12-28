@@ -290,8 +290,9 @@ struct DestructionAnimState {
         const f32 hop_y = std::max(0.0F, offset_y());
         const f32 sy = std::max(safe_min_sy, squash_y());
         const f32 sxz = 1.0F + safe_expand * t;
+        const f32 yaw = fall_yaw();
         return mat4_translation(Vec3{safe_ox, safe_oy + hop_y, safe_oz}) *
-               mat4_rotation_y(fall_yaw()) * mat4_rotation_x(tilt_angle()) *
+               mat4_rotation_y(yaw) * mat4_rotation_x(tilt_angle()) * mat4_rotation_y(-yaw) *
                mat4_scale(Vec3{sxz, sy, sxz});
     }
 };
@@ -363,8 +364,10 @@ struct BallisticBody3D {
         const f32 safe_sdamp =
             std::isfinite(spin_damping) ? std::clamp(spin_damping, 0.0F, 1.0F) : 0.58F;
 
+        const f32 grav_step = std::max(0.0F, safe_grav) * safe_dt;
+        const f32 rest_v = std::max(0.5F, grav_step * 1.5F);
         const bool was_grounded =
-            (offset.y <= safe_floor + 1.0e-5F) && (velocity.y <= 0.0F) && (velocity.y >= -0.5F);
+            (offset.y <= safe_floor + 1.0e-5F) && (velocity.y <= 0.0F) && (velocity.y >= -rest_v);
         if (was_grounded) {
             offset.y = safe_floor;
             velocity.y = 0.0F;
@@ -388,8 +391,9 @@ struct BallisticBody3D {
             offset += velocity * safe_dt;
             if (offset.y <= safe_floor) {
                 offset.y = safe_floor;
-                if (velocity.y < -0.5F) {
-                    velocity.y = -velocity.y * safe_rest;
+                const f32 rebound_v = -velocity.y * safe_rest;
+                if (velocity.y < -rest_v && rebound_v > grav_step) {
+                    velocity.y = rebound_v;
                     velocity.x *= safe_bfric;
                     velocity.z *= safe_bfric;
                     spin *= safe_sdamp;
@@ -451,8 +455,10 @@ struct ChassisSpringRig3D {
     }
 
     /// Composes the clamped local suspension transform.
-    /// Set `forward_is_pos_x = true` for +X-forward meshes (pitch around Z, roll around X),
-    /// or `false` for -Z-forward meshes (pitch around X, roll around Z).
+    /// Set `forward_is_pos_x = true` for +X-forward/+Z-right meshes (`Rz(p) * Rx(r)`),
+    /// or `false` for -Z-forward/+X-right meshes (`Rx(p) * Rz(-r)`).
+    /// In both conventions, `+pitch` lifts the nose (`+Y`) and `+roll` banks right-hand around
+    /// `+Forward` (the right side drops toward `-Y`).
     [[nodiscard]] Mat4 local_matrix(const ChassisSpringParams3D& params,
                                     bool forward_is_pos_x = false) const noexcept {
         const auto safe_clamp = [](f32 v, f32 limit) noexcept -> f32 {
@@ -470,7 +476,7 @@ struct ChassisSpringRig3D {
         if (forward_is_pos_x) {
             return base * mat4_rotation_z(p) * mat4_rotation_x(r);
         }
-        return base * mat4_rotation_x(p) * mat4_rotation_z(r);
+        return base * mat4_rotation_x(p) * mat4_rotation_z(-r);
     }
 };
 

@@ -98,6 +98,8 @@ template <typename = void>
 
 /// Linearly interpolates RGB channels between `a` and `b` for clamped `t` in [0, 1],
 /// enforcing an explicit cutout-safe output `alpha` (default 255).
+/// Defaulted template parameter avoids ADL ambiguity with existing game-local helpers.
+template <typename = void>
 [[nodiscard]] constexpr Color lerp_color_rgb(Color a, Color b, f32 t,
                                              u8 alpha = 255U) noexcept {
     const f32 cl = !(t > 0.0F) ? 0.0F : (t >= 1.0F ? 1.0F : t);

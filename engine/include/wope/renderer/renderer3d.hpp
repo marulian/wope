@@ -298,11 +298,11 @@ struct DrawParams3D {
     }
     const f32 p = std::clamp(progress_01, 0.0F, 1.0F);
     const f32 start = std::isfinite(fade_start) ? std::clamp(fade_start, 0.0F, 1.0F) : 0.65F;
+    if (p >= 1.0F) {
+        return lo;
+    }
     if (p <= start) {
         return hi;
-    }
-    if (p >= 1.0F || start >= 1.0F) {
-        return lo;
     }
     const f32 span = std::max(1.0e-5F, 1.0F - start);
     const f32 remain = std::clamp((1.0F - p) / span, 0.0F, 1.0F);

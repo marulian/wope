@@ -8,11 +8,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <entt/entity/entity.hpp>
 #include <entt/entity/registry.hpp>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -30,13 +32,29 @@ struct SortedEntity {
 namespace detail {
 
 template <typename Key>
-[[nodiscard]] constexpr bool sorted_entity_less(const SortedEntity<Key>& a,
-                                                const SortedEntity<Key>& b) noexcept {
-    if (a.key < b.key) {
-        return true;
-    }
-    if (b.key < a.key) {
-        return false;
+[[nodiscard]] inline bool sorted_entity_less(const SortedEntity<Key>& a,
+                                             const SortedEntity<Key>& b) noexcept {
+    if constexpr (std::is_floating_point_v<Key>) {
+        const bool a_nan = std::isnan(a.key);
+        const bool b_nan = std::isnan(b.key);
+        if (a_nan != b_nan) {
+            return !a_nan;  // Order NaN keys strictly after finite/inf keys (valid SWO).
+        }
+        if (!a_nan) {
+            if (a.key < b.key) {
+                return true;
+            }
+            if (b.key < a.key) {
+                return false;
+            }
+        }
+    } else {
+        if (a.key < b.key) {
+            return true;
+        }
+        if (b.key < a.key) {
+            return false;
+        }
     }
     return entt::to_integral(a.entity) < entt::to_integral(b.entity);
 }
@@ -65,9 +83,10 @@ void collect_sorted_entities(const entt::registry& reg, std::vector<SortedEntity
     std::sort(scratch.begin(), scratch.end(), detail::sorted_entity_less<Key>);
 }
 
-/// Zero-heap-allocation fixed-buffer overload. Collects up to `out.size()` entities matching
-/// `Comps...`, sorts the written prefix deterministically by `(key, entity_id)`, and returns
-/// the number of entries written.
+/// Zero-heap-allocation fixed-buffer overload. Scans the full view of entities matching
+/// `Comps...`, retains the `out.size()` smallest entries by `(key, entity_id)` regardless of
+/// EnTT storage order (rollback-deterministic even on overflow), sorts the written prefix,
+/// and returns the number of entries written.
 template <typename... Comps, typename Key, typename KeyFn>
 [[nodiscard]] usize collect_sorted_entities(const entt::registry& reg,
                                             std::span<SortedEntity<Key>> out, KeyFn&& key_fn) {
@@ -77,21 +96,36 @@ template <typename... Comps, typename Key, typename KeyFn>
         return 0U;
     }
     usize count = 0U;
+    bool heap_built = false;
     const auto view = reg.view<const Comps...>();
     for (const entt::entity e : view) {
-        if (count >= out.size()) {
-            break;
-        }
         Key key{};
         if constexpr (std::invocable<KeyFn&, entt::entity, const Comps&...>) {
             key = static_cast<Key>(key_fn(e, view.template get<const Comps>(e)...));
         } else {
             key = static_cast<Key>(key_fn(e));
         }
-        out[count++] = SortedEntity<Key>{key, e};
+        const SortedEntity<Key> entry{key, e};
+        if (count < out.size()) {
+            out[count++] = entry;
+        } else {
+            if (!heap_built) {
+                std::make_heap(out.begin(), out.end(), detail::sorted_entity_less<Key>);
+                heap_built = true;
+            }
+            if (detail::sorted_entity_less(entry, out.front())) {
+                std::pop_heap(out.begin(), out.end(), detail::sorted_entity_less<Key>);
+                out.back() = entry;
+                std::push_heap(out.begin(), out.end(), detail::sorted_entity_less<Key>);
+            }
+        }
     }
-    std::sort(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(count),
-              detail::sorted_entity_less<Key>);
+    if (heap_built) {
+        std::sort_heap(out.begin(), out.end(), detail::sorted_entity_less<Key>);
+    } else {
+        std::sort(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(count),
+                  detail::sorted_entity_less<Key>);
+    }
     return count;
 }
 

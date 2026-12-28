@@ -245,14 +245,53 @@ inline void run_promo_2d_ecs_tests() {
         WOPE_PROMO2D_CHECK(scratch.size() == 2U);
         WOPE_PROMO2D_CHECK(scratch[0].entity == e3 && scratch[1].entity == e1);
 
-        // Fixed-buffer std::span overload (zero heap allocs)
+        // Fixed-buffer std::span overload (zero heap allocs) — deterministic smallest-K even on overflow!
         std::array<ecs::SortedEntity<u32>, 3> fixed_buf{};
         const usize written = ecs::collect_sorted_entities<SortTagA>(
             reg, std::span<ecs::SortedEntity<u32>>{fixed_buf},
             [](entt::entity, const SortTagA& a) { return a.sim_id; });
         WOPE_PROMO2D_CHECK(written == 3U);
-        WOPE_PROMO2D_CHECK(fixed_buf[0].key <= fixed_buf[1].key &&
-                           fixed_buf[1].key <= fixed_buf[2].key);
+        WOPE_PROMO2D_CHECK(fixed_buf[0].key == 10U && fixed_buf[0].entity == e2);
+        WOPE_PROMO2D_CHECK(fixed_buf[1].key == 20U && fixed_buf[2].key == 20U);
+        WOPE_PROMO2D_CHECK(entt::to_integral(fixed_buf[1].entity) <
+                           entt::to_integral(fixed_buf[2].entity));
+
+        // Floating-point keys with NaN must obey strict weak ordering (finite before NaN, no UB).
+        {
+            entt::registry f_reg{};
+            const entt::entity fc = f_reg.create();  // lowest ID, key 20
+            const entt::entity fa = f_reg.create();  // middle ID, key NaN
+            const entt::entity fb = f_reg.create();  // highest ID, key 10
+            const entt::entity fd = f_reg.create();  // second NaN to check tie-break
+            f_reg.emplace<SortTagA>(fc, SortTagA{2U});
+            f_reg.emplace<SortTagA>(fa, SortTagA{0U});
+            f_reg.emplace<SortTagA>(fb, SortTagA{1U});
+            f_reg.emplace<SortTagA>(fd, SortTagA{3U});
+            const f32 kNanKey = std::numeric_limits<f32>::quiet_NaN();
+            const auto key_fn = [&](entt::entity, const SortTagA& t) -> f32 {
+                if (t.sim_id == 1U) {
+                    return 10.0F;
+                }
+                if (t.sim_id == 2U) {
+                    return 20.0F;
+                }
+                return kNanKey;
+            };
+            std::vector<ecs::SortedEntity<f32>> f_vec{};
+            ecs::collect_sorted_entities<SortTagA>(f_reg, f_vec, key_fn);
+            WOPE_PROMO2D_CHECK(f_vec.size() == 4U);
+            WOPE_PROMO2D_CHECK(f_vec[0].entity == fb && approx_eq(f_vec[0].key, 10.0F));
+            WOPE_PROMO2D_CHECK(f_vec[1].entity == fc && approx_eq(f_vec[1].key, 20.0F));
+            WOPE_PROMO2D_CHECK(std::isnan(f_vec[2].key) && std::isnan(f_vec[3].key));
+            WOPE_PROMO2D_CHECK(entt::to_integral(f_vec[2].entity) <
+                               entt::to_integral(f_vec[3].entity));
+
+            std::array<ecs::SortedEntity<f32>, 2> f_span{};
+            const usize f_written = ecs::collect_sorted_entities<SortTagA>(
+                f_reg, std::span<ecs::SortedEntity<f32>>{f_span}, key_fn);
+            WOPE_PROMO2D_CHECK(f_written == 2U);
+            WOPE_PROMO2D_CHECK(f_span[0].entity == fb && f_span[1].entity == fc);
+        }
 
         // Singleton lookup (absent -> present -> mutable & const)
         WOPE_PROMO2D_CHECK(ecs::find_singleton<SingletonState>(reg) == nullptr);
@@ -309,17 +348,18 @@ inline void run_promo_2d_ecs_tests() {
         WOPE_PROMO2D_CHECK(saw_commit);
         WOPE_PROMO2D_CHECK(reached);
 
-        // Anti-stuck progress watchdog & completely boxed-in bias flip
+        // Anti-stuck progress watchdog & completely boxed-in bias flip (must NOT double-flip!)
         ai::ObstacleSteerState trapped{};
         trapped.bias = 1;
+        trapped.stuck_timer = 0.40F;  // Triggers watchdog on the exact same blocked tick
         trapped.last_progress_pos = {10.0F, 10.0F};
         const auto all_blocked = [](Vec2) noexcept { return true; };
         const auto trapped_res = ai::step_obstacle_steer(trapped, {10.0F, 10.0F}, {50.0F, 10.0F},
                                                          1.0F, 0.1F, cfg, all_blocked);
         WOPE_PROMO2D_CHECK(!trapped_res.moved);
         WOPE_PROMO2D_CHECK(trapped_res.flipped_bias);
-        WOPE_PROMO2D_CHECK(trapped.bias == -1);
-        WOPE_PROMO2D_CHECK(trapped.commit_timer > 0.0F);
+        WOPE_PROMO2D_CHECK(trapped.bias == -1);  // Single flip, not double-flipped back to +1
+        WOPE_PROMO2D_CHECK(trapped.commit_timer >= cfg.stuck_commit_duration - 1.0e-4F);
 
         // Progress watchdog flips bias when moving back-and-forth with net progress < min_progress_sq
         ai::ObstacleSteerState stuck_st{};
@@ -334,6 +374,39 @@ inline void run_promo_2d_ecs_tests() {
         WOPE_PROMO2D_CHECK(w1.moved);
         WOPE_PROMO2D_CHECK(w1.flipped_bias);
         WOPE_PROMO2D_CHECK(stuck_st.bias == -1);
+
+        // dt <= 0 and step_dist <= 0 must return early with zero motion and zero state mutation.
+        ai::ObstacleSteerState paused_st{};
+        paused_st.bias = 1;
+        paused_st.commit_timer = 0.30F;
+        paused_st.stuck_timer = 0.20F;
+        paused_st.last_progress_pos = {5.0F, 5.0F};
+        const auto z_dt = ai::step_obstacle_steer(paused_st, {10.0F, 10.0F}, {50.0F, 10.0F}, 1.0F,
+                                                  0.0F, cfg, all_blocked);
+        WOPE_PROMO2D_CHECK(!z_dt.moved && !z_dt.flipped_bias &&
+                           approx_eq(z_dt.next_pos.x, 10.0F) && paused_st.bias == 1 &&
+                           approx_eq(paused_st.commit_timer, 0.30F) &&
+                           approx_eq(paused_st.stuck_timer, 0.20F));
+        const auto neg_dt = ai::step_obstacle_steer(paused_st, {10.0F, 10.0F}, {50.0F, 10.0F}, 1.0F,
+                                                    -0.05F, cfg, never_blocked);
+        WOPE_PROMO2D_CHECK(!neg_dt.moved && paused_st.bias == 1 &&
+                           approx_eq(paused_st.commit_timer, 0.30F));
+
+        // Poisoned NaN state self-heals on next valid step; NaN pos returns finite {0,0}.
+        const f32 kNan = std::numeric_limits<f32>::quiet_NaN();
+        ai::ObstacleSteerState nan_st{};
+        nan_st.commit_timer = kNan;
+        nan_st.stuck_timer = kNan;
+        nan_st.last_progress_pos = {kNan, kNan};
+        const auto heal_res = ai::step_obstacle_steer(nan_st, {0.0F, 0.0F}, {20.0F, 0.0F}, 1.0F,
+                                                      0.1F, cfg, never_blocked);
+        WOPE_PROMO2D_CHECK(heal_res.moved && std::isfinite(nan_st.commit_timer) &&
+                           std::isfinite(nan_st.stuck_timer) &&
+                           std::isfinite(nan_st.last_progress_pos.x));
+        const auto nan_pos_res = ai::step_obstacle_steer(nan_st, {kNan, 0.0F}, {20.0F, 0.0F}, 1.0F,
+                                                         0.1F, cfg, never_blocked);
+        WOPE_PROMO2D_CHECK(!nan_pos_res.moved && std::isfinite(nan_pos_res.next_pos.x) &&
+                           std::isfinite(nan_pos_res.next_pos.y));
     }
 
     // -------------------------------------------------------------------------
@@ -367,6 +440,12 @@ inline void run_promo_2d_ecs_tests() {
         WOPE_PROMO2D_CHECK(!components::apply_destructible_damage(d, 2.0F, became_damaged));
         WOPE_PROMO2D_CHECK(became_damaged);
         WOPE_PROMO2D_CHECK(d.stage == components::DestructibleStage::Damaged);
+
+        // Paused frame (dt == 0.0F) must be a strict no-op (no smoke emission or state transition).
+        d.smoke_timer = 0.0F;
+        const auto paused_ev = components::step_destructible(d, 0.0F, 4U, 0.35F, true);
+        WOPE_PROMO2D_CHECK(!paused_ev.emit_smoke && !paused_ev.entered_rubble &&
+                           !paused_ev.expired && d.smoke_timer == 0.0F);
 
         // Damaged smoke emission cadence when enabled
         const auto dmg_ev = components::step_destructible(d, 0.30F, 4U, 0.35F, true);
@@ -409,6 +488,23 @@ inline void run_promo_2d_ecs_tests() {
         WOPE_PROMO2D_CHECK(saw_rubble_smoke);
         WOPE_PROMO2D_CHECK(saw_blink_hidden);
         WOPE_PROMO2D_CHECK(saw_expired);
+
+        // Non-finite member sanitization in apply_destructible_damage (including inf max_hp * 0).
+        const f32 kNanD = std::numeric_limits<f32>::quiet_NaN();
+        const f32 kInfD = std::numeric_limits<f32>::infinity();
+        components::DestructibleLifecycle2D bad_d{};
+        bad_d.hp = kNanD;
+        bad_d.max_hp = kInfD;
+        bad_d.damaged_threshold = 0.0F;
+        bad_d.hit_flash_timer = kNanD;
+        bad_d.shake_timer = kNanD;
+        bad_d.orbital_hit_cd = kNanD;
+        bool bad_dmg = false;
+        WOPE_PROMO2D_CHECK(components::apply_destructible_damage(bad_d, 1.0F, bad_dmg));
+        WOPE_PROMO2D_CHECK(std::isfinite(bad_d.hp) && std::isfinite(bad_d.max_hp) &&
+                           std::isfinite(bad_d.hit_flash_timer) &&
+                           std::isfinite(bad_d.shake_timer) &&
+                           std::isfinite(bad_d.orbital_hit_cd));
     }
 
     // -------------------------------------------------------------------------
@@ -436,6 +532,17 @@ inline void run_promo_2d_ecs_tests() {
             has_7 = has_7 || (fx.id == 7U);
         });
         WOPE_PROMO2D_CHECK(has_4 && has_5 && has_6 && has_7);
+
+        // Shrinking a wrapped ring via set_capacity keeps the newest items in ring order (6, 7).
+        {
+            fx::TimedFxBuffer<CustomTimedFx> shrink_buf(4U);
+            for (u32 i = 1U; i <= 7U; ++i) {
+                shrink_buf.emit(CustomTimedFx{.life = 1.0F, .max_life = 2.0F, .id = i, .accum = 0.0F});
+            }
+            shrink_buf.set_capacity(2U);
+            WOPE_PROMO2D_CHECK(shrink_buf.size() == 2U && shrink_buf.capacity() == 2U);
+            WOPE_PROMO2D_CHECK(shrink_buf.items()[0].id == 6U && shrink_buf.items()[1].id == 7U);
+        }
 
         // Custom step_fn + swap-pop expiry (id 4 has life 0.8, id 5 has 1.0 -> dt=0.85 expires id 4)
         buf.update(0.85F, [](CustomTimedFx& fx, f32 dt) { fx.accum += dt; });
@@ -477,6 +584,19 @@ inline void run_promo_2d_ecs_tests() {
         params.life_max = 1.0F;
         smoke.emit_plume(params, rng);
         WOPE_PROMO2D_CHECK(smoke.size() == 4U);
+
+        // Negative age is clamped to 0 on emit; short max_life (< 0.05F) reaches final stage.
+        smoke.clear();
+        smoke.emit(fx::SmokePuff2D{
+            .pos = {10.0F, 10.0F},
+            .vel = {0.0F, -1.0F},
+            .age = -0.5F,
+            .max_life = 0.02F,
+        });
+        WOPE_PROMO2D_CHECK(smoke.size() == 1U && smoke.at_oldest(0U).age == 0.0F);
+        smoke.update(0.016F, 0.0F, 0.0F);
+        WOPE_PROMO2D_CHECK(smoke.size() == 1U);
+        WOPE_PROMO2D_CHECK(fx::SmokePuffBuffer2D::stage_index(smoke.at_oldest(0U), 4U) == 3U);
 
         // Explicit puff to check rise, horizontal drag, and stage_index
         smoke.clear();
@@ -569,6 +689,14 @@ inline void run_promo_2d_ecs_tests() {
         sl.update(1.0F);
         WOPE_PROMO2D_CHECK(!sl.active() && sl.intensity() == 0.0F);
 
+        // NaN state sanitization for SpeedlinesState & DangerPulseState
+        const f32 kNanFx = std::numeric_limits<f32>::quiet_NaN();
+        sl.timer = kNanFx;
+        sl.peak_intensity = kNanFx;
+        WOPE_PROMO2D_CHECK(!sl.active() && sl.intensity() == 0.0F);
+        sl.trigger(0.30F, 0.50F, Color{200U, 200U, 255U, 255U});
+        WOPE_PROMO2D_CHECK(sl.active() && approx_eq(sl.intensity(), 0.50F));
+
         // DangerPulseState: framerate-independent exponential smoothing + pulsed output
         fx::DangerPulseState dp_a{};
         fx::DangerPulseState dp_b{};
@@ -589,6 +717,10 @@ inline void run_promo_2d_ecs_tests() {
             dp_a.update(0.0F, 0.05F, 8.0F);
         }
         WOPE_PROMO2D_CHECK(dp_a.level == 0.0F && !dp_a.active() && dp_a.pulsed(1.0F) == 0.0F);
+        dp_b.level = kNanFx;
+        WOPE_PROMO2D_CHECK(!dp_b.active());
+        dp_b.update(1.0F, 0.10F, 8.0F);
+        WOPE_PROMO2D_CHECK(std::isfinite(dp_b.level) && dp_b.level > 0.0F);
         dp_b.clear();
         WOPE_PROMO2D_CHECK(dp_b.level == 0.0F);
     }
