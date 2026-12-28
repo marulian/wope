@@ -3421,5 +3421,74 @@ int main() {
         }
     }
 
+    // 110. ClosedSpline2D inverse projection (project_point & project_point_near).
+    {
+        // Empty spline safety.
+        const wope::ClosedSpline2D empty_spline{};
+        const auto empty_proj = empty_spline.project_point({10.0F, 20.0F});
+        const auto empty_near = empty_spline.project_point_near({10.0F, 20.0F}, 5U, 3U);
+        if (empty_proj.signed_offset != 0.0F || empty_near.signed_offset != 0.0F) {
+            return 110;
+        }
+
+        // Smooth circular-like loop for exact signed lateral offset verification.
+        const std::array<wope::Vec2, 8U> ring_ctrl = {
+            wope::Vec2{100.0F, 0.0F},   wope::Vec2{70.7F, 70.7F},  wope::Vec2{0.0F, 100.0F},
+            wope::Vec2{-70.7F, 70.7F},  wope::Vec2{-100.0F, 0.0F}, wope::Vec2{-70.7F, -70.7F},
+            wope::Vec2{0.0F, -100.0F},  wope::Vec2{70.7F, -70.7F},
+        };
+        const auto ring = wope::ClosedSpline2D::from_catmull_rom(ring_ctrl, 64U);
+
+        // On-spline query across the 0 <-> n-1 seam.
+        const auto seam_pt =
+            wope::lerp(ring.samples()[63U].pos, ring.samples()[0U].pos, 0.5F);
+        const auto seam_global = ring.project_point(seam_pt);
+        const auto seam_near = ring.project_point_near(seam_pt, 0U, 2U);
+        if (seam_global.segment_index != 63U || seam_near.segment_index != 63U ||
+            seam_global.distance_sq > 1e-4F ||
+            std::abs(seam_global.segment_t - 0.5F) > 1e-2F ||
+            std::abs(seam_global.signed_offset) > 1e-2F ||
+            seam_near.sample.arc_s < 0.0F || seam_near.sample.arc_s >= ring.total_length()) {
+            return 110;
+        }
+
+        // Positive and negative lateral offset along normal.
+        const auto& ref_smp = ring.samples()[16U];
+        const auto pos_proj = ring.project_point(ref_smp.pos + ref_smp.normal * 12.0F);
+        const auto neg_proj = ring.project_point(ref_smp.pos - ref_smp.normal * 12.0F);
+        const auto near_oversized =
+            ring.project_point_near(ref_smp.pos + ref_smp.normal * 12.0F, 200U, 1000U);
+        if (std::abs(pos_proj.signed_offset - 12.0F) > 0.35F ||
+            std::abs(neg_proj.signed_offset + 12.0F) > 0.35F ||
+            std::abs(near_oversized.signed_offset - pos_proj.signed_offset) > 1e-4F) {
+            return 110;
+        }
+
+        // Non-finite query safety.
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        const auto nan_proj = ring.project_point({kNaN, 0.0F});
+        const auto nan_near = ring.project_point_near({0.0F, kNaN}, 10U, 3U);
+        if (!std::isfinite(nan_proj.sample.pos.x) || !std::isfinite(nan_near.sample.pos.y)) {
+            return 110;
+        }
+
+        // Layered figure-8 crossing: seeded project_point_near disambiguates Layer 0 vs Layer 1
+        // at the shared (0, 0) crossing point.
+        const std::array<wope::Vec2, 8U> fig8_ctrl = {
+            wope::Vec2{0.0F, 0.0F},     wope::Vec2{50.0F, -50.0F}, wope::Vec2{90.0F, 0.0F},
+            wope::Vec2{50.0F, 50.0F},   wope::Vec2{0.0F, 0.0F},    wope::Vec2{-50.0F, -50.0F},
+            wope::Vec2{-90.0F, 0.0F},   wope::Vec2{-50.0F, 50.0F},
+        };
+        const std::array<wope::u8, 8U> fig8_layers = {0U, 0U, 0U, 0U, 1U, 1U, 0U, 0U};
+        const auto fig8 = wope::ClosedSpline2D::from_catmull_rom(fig8_ctrl, 128U, fig8_layers, 4U);
+        const auto ground_cross = fig8.project_point_near({0.0F, 0.0F}, 0U, 4U);
+        const auto over_cross = fig8.project_point_near({0.0F, 0.0F}, 64U, 4U);
+        if (ground_cross.sample.layer != 0U || ground_cross.sample.elevation != 0.0F ||
+            over_cross.sample.layer != 1U || over_cross.sample.elevation <= 0.5F ||
+            ground_cross.distance_sq > 4.0F || over_cross.distance_sq > 4.0F) {
+            return 110;
+        }
+    }
+
     return 0;
 }

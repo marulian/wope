@@ -23,6 +23,15 @@ struct SplineSample2D {
     f32 elevation{0.0F};
 };
 
+struct SplineProjection2D {
+    usize segment_index{0U};
+    usize nearest_sample{0U};
+    f32 segment_t{0.0F};
+    f32 signed_offset{0.0F};
+    f32 distance_sq{0.0F};
+    SplineSample2D sample{};
+};
+
 class ClosedSpline2D {
 public:
     ClosedSpline2D() = default;
@@ -37,6 +46,14 @@ public:
     void rotate_start_index(usize new_start);
 
     [[nodiscard]] SplineSample2D sample_at_distance(f32 arc_s) const noexcept;
+    /// Projects `point` onto segments within `[center_sample - window_radius, center_sample + window_radius]`
+    /// (wrapping around the closed loop) and returns the closest point, signed lateral offset,
+    /// and interpolated sample metadata.
+    [[nodiscard]] SplineProjection2D project_point_near(Vec2 point, usize center_sample,
+                                                        usize window_radius = 3U) const noexcept;
+    /// Projects `point` onto the entire closed spline.
+    [[nodiscard]] SplineProjection2D project_point(Vec2 point) const noexcept;
+
     [[nodiscard]] f32 total_length() const noexcept { return total_length_; }
     [[nodiscard]] bool has_multiple_layers() const noexcept { return has_multiple_layers_; }
     [[nodiscard]] const std::vector<SplineSample2D>& samples() const noexcept { return samples_; }
