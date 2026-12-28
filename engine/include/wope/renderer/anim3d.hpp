@@ -274,6 +274,204 @@ struct DestructionAnimState {
         }
         return std::atan2(fall_dir_x, fall_dir_z);
     }
+
+    /// Composes a world-space topple/squash/hop collapse matrix around `origin`.
+    [[nodiscard]] Mat4 compose_collapse_matrix(Vec3 origin, f32 lateral_expand = 0.0F,
+                                               f32 min_squash_y = 0.18F) const noexcept {
+        const f32 t = std::isfinite(collapse_t) ? std::clamp(collapse_t, 0.0F, 1.0F) : 0.0F;
+        const f32 safe_ox = std::isfinite(origin.x) ? origin.x : 0.0F;
+        const f32 safe_oy = std::isfinite(origin.y) ? origin.y : 0.0F;
+        const f32 safe_oz = std::isfinite(origin.z) ? origin.z : 0.0F;
+        const f32 safe_expand =
+            (std::isfinite(lateral_expand) && lateral_expand > 0.0F) ? lateral_expand : 0.0F;
+        const f32 safe_min_sy =
+            std::isfinite(min_squash_y) ? std::clamp(min_squash_y, 0.01F, 1.0F) : 0.18F;
+
+        const f32 hop_y = std::max(0.0F, offset_y());
+        const f32 sy = std::max(safe_min_sy, squash_y());
+        const f32 sxz = 1.0F + safe_expand * t;
+        return mat4_translation(Vec3{safe_ox, safe_oy + hop_y, safe_oz}) *
+               mat4_rotation_y(fall_yaw()) * mat4_rotation_x(tilt_angle()) *
+               mat4_scale(Vec3{sxz, sy, sxz});
+    }
+};
+
+/// Deterministic 3D ballistic debris/prop body with gravity, floor bounce restitution,
+/// horizontal bounce/slide friction, and angular tumble spin (rollback-safe, zero allocations).
+struct BallisticBody3D {
+    Vec3 offset{0.0F, 0.0F, 0.0F};
+    Vec3 velocity{0.0F, 0.0F, 0.0F};
+    Vec3 rot{0.0F, 0.0F, 0.0F};
+    Vec3 spin{0.0F, 0.0F, 0.0F};
+    f32 gravity{15.0F};
+    f32 restitution{0.32F};
+    f32 bounce_friction{0.62F};
+    f32 slide_friction{0.80F};
+    f32 spin_damping{0.58F};
+
+    void reset() noexcept {
+        offset = {0.0F, 0.0F, 0.0F};
+        velocity = {0.0F, 0.0F, 0.0F};
+        rot = {0.0F, 0.0F, 0.0F};
+        spin = {0.0F, 0.0F, 0.0F};
+    }
+
+    void launch(Vec3 initial_vel, Vec3 initial_spin) noexcept {
+        offset = {0.0F, 0.0F, 0.0F};
+        rot = {0.0F, 0.0F, 0.0F};
+        velocity = {
+            std::isfinite(initial_vel.x) ? initial_vel.x : 0.0F,
+            std::isfinite(initial_vel.y) ? initial_vel.y : 0.0F,
+            std::isfinite(initial_vel.z) ? initial_vel.z : 0.0F,
+        };
+        spin = {
+            std::isfinite(initial_spin.x) ? initial_spin.x : 0.0F,
+            std::isfinite(initial_spin.y) ? initial_spin.y : 0.0F,
+            std::isfinite(initial_spin.z) ? initial_spin.z : 0.0F,
+        };
+    }
+
+    void step(f32 dt, f32 floor_offset_y = 0.0F) noexcept {
+        if (!std::isfinite(dt) || dt <= 0.0F) {
+            return;
+        }
+        const auto sanitize_v3 = [](Vec3& v) noexcept {
+            if (!std::isfinite(v.x)) {
+                v.x = 0.0F;
+            }
+            if (!std::isfinite(v.y)) {
+                v.y = 0.0F;
+            }
+            if (!std::isfinite(v.z)) {
+                v.z = 0.0F;
+            }
+        };
+        sanitize_v3(offset);
+        sanitize_v3(velocity);
+        sanitize_v3(rot);
+        sanitize_v3(spin);
+
+        const f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
+        const f32 safe_floor = std::isfinite(floor_offset_y) ? floor_offset_y : 0.0F;
+        const f32 safe_grav = std::isfinite(gravity) ? gravity : 15.0F;
+        const f32 safe_rest =
+            std::isfinite(restitution) ? std::clamp(restitution, 0.0F, 1.0F) : 0.32F;
+        const f32 safe_bfric =
+            std::isfinite(bounce_friction) ? std::clamp(bounce_friction, 0.0F, 1.0F) : 0.62F;
+        const f32 safe_sfric =
+            std::isfinite(slide_friction) ? std::clamp(slide_friction, 0.0F, 1.0F) : 0.80F;
+        const f32 safe_sdamp =
+            std::isfinite(spin_damping) ? std::clamp(spin_damping, 0.0F, 1.0F) : 0.58F;
+
+        const bool was_grounded =
+            (offset.y <= safe_floor + 1.0e-5F) && (velocity.y <= 0.0F) && (velocity.y >= -0.5F);
+        if (was_grounded) {
+            offset.y = safe_floor;
+            velocity.y = 0.0F;
+            offset.x += velocity.x * safe_dt;
+            offset.z += velocity.z * safe_dt;
+            const f32 slide = std::pow(safe_sfric, safe_dt * 60.0F);
+            velocity.x *= slide;
+            velocity.z *= slide;
+            spin *= slide;
+            if (std::abs(velocity.x) < 1.0e-4F) {
+                velocity.x = 0.0F;
+            }
+            if (std::abs(velocity.z) < 1.0e-4F) {
+                velocity.z = 0.0F;
+            }
+            if (length_sq(spin) < 1.0e-6F) {
+                spin = {0.0F, 0.0F, 0.0F};
+            }
+        } else {
+            velocity.y -= safe_grav * safe_dt;
+            offset += velocity * safe_dt;
+            if (offset.y <= safe_floor) {
+                offset.y = safe_floor;
+                if (velocity.y < -0.5F) {
+                    velocity.y = -velocity.y * safe_rest;
+                    velocity.x *= safe_bfric;
+                    velocity.z *= safe_bfric;
+                    spin *= safe_sdamp;
+                } else {
+                    velocity.y = 0.0F;
+                    velocity.x *= safe_sfric;
+                    velocity.z *= safe_sfric;
+                    spin *= safe_sfric;
+                }
+            }
+        }
+        rot += spin * safe_dt;
+    }
+};
+
+/// Tuning parameters for ChassisSpringRig3D (stiffness, damping, and angle/heave clamps).
+struct ChassisSpringParams3D {
+    f32 pitch_k{140.0F};
+    f32 pitch_c{14.0F};
+    f32 max_pitch_rad{0.22F};
+    f32 roll_k{120.0F};
+    f32 roll_c{12.5F};
+    f32 max_roll_rad{0.20F};
+    f32 heave_k{200.0F};
+    f32 heave_c{16.0F};
+    f32 max_heave{0.14F};
+    f32 yaw_k{180.0F};
+    f32 yaw_c{12.5F};
+    f32 max_yaw_rad{0.18F};
+};
+
+/// Four-DOF damped vehicle suspension & recoil rig (pitch, roll, vertical heave, yaw wobble).
+struct ChassisSpringRig3D {
+    Spring1D pitch{};
+    Spring1D roll{};
+    Spring1D heave{};
+    Spring1D yaw_wobble{};
+
+    void reset() noexcept {
+        pitch.reset();
+        roll.reset();
+        heave.reset();
+        yaw_wobble.reset();
+    }
+
+    void impulse(f32 dpitch, f32 droll, f32 dheave = 0.0F, f32 dyaw = 0.0F) noexcept {
+        pitch.impulse(dpitch);
+        roll.impulse(droll);
+        heave.impulse(dheave);
+        yaw_wobble.impulse(dyaw);
+    }
+
+    void step(f32 target_pitch, f32 target_roll, f32 target_heave,
+              const ChassisSpringParams3D& params, f32 dt, f32 target_yaw = 0.0F) noexcept {
+        (void)pitch.step(target_pitch, params.pitch_k, params.pitch_c, dt);
+        (void)roll.step(target_roll, params.roll_k, params.roll_c, dt);
+        (void)heave.step(target_heave, params.heave_k, params.heave_c, dt);
+        (void)yaw_wobble.step(target_yaw, params.yaw_k, params.yaw_c, dt);
+    }
+
+    /// Composes the clamped local suspension transform.
+    /// Set `forward_is_pos_x = true` for +X-forward meshes (pitch around Z, roll around X),
+    /// or `false` for -Z-forward meshes (pitch around X, roll around Z).
+    [[nodiscard]] Mat4 local_matrix(const ChassisSpringParams3D& params,
+                                    bool forward_is_pos_x = false) const noexcept {
+        const auto safe_clamp = [](f32 v, f32 limit) noexcept -> f32 {
+            if (!std::isfinite(v)) {
+                return 0.0F;
+            }
+            const f32 lim = (std::isfinite(limit) && limit >= 0.0F) ? limit : 0.0F;
+            return std::clamp(v, -lim, lim);
+        };
+        const f32 p = safe_clamp(pitch.value, params.max_pitch_rad);
+        const f32 r = safe_clamp(roll.value, params.max_roll_rad);
+        const f32 h = safe_clamp(heave.value, params.max_heave);
+        const f32 y = safe_clamp(yaw_wobble.value, params.max_yaw_rad);
+        const Mat4 base = mat4_translation(Vec3{0.0F, h, 0.0F}) * mat4_rotation_y(y);
+        if (forward_is_pos_x) {
+            return base * mat4_rotation_z(p) * mat4_rotation_x(r);
+        }
+        return base * mat4_rotation_x(p) * mat4_rotation_z(r);
+    }
 };
 
 }  // namespace wope

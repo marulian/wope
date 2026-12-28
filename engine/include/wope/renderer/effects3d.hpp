@@ -7,6 +7,8 @@
  *        and 3D motion/spark line streaks.
  */
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "wope/core/rng.hpp"
@@ -224,6 +226,8 @@ struct Decal3D {
     f32 fade_start_ratio{0.70F};  // Begins Bayer fade-out after this fraction of lifetime
     u8 base_dither_level{12U};    // Base 4x4 Bayer opacity (0..16; 16 = fully solid)
     DecalShape3D shape{DecalShape3D::Disc};
+    f32 pitch_x_rad{0.0F};        // Optional X-tilt (Y-X-Z order matching mat4_trs)
+    f32 roll_z_rad{0.0F};         // Optional Z-tilt (e.g. +X-forward ramp pitch)
 };
 
 /// Capped FIFO ring-evicting buffer of XZ ground decals (scorch marks, craters, footprints, oil).
@@ -238,7 +242,8 @@ public:
     void update(f32 dt) noexcept;
 
     /// Renders active decals in oldest-to-newest order with `write_depth = false` and depth bias.
-    void render(Rasterizer3D& rasterizer, f32 depth_bias = -0.0004F);
+    /// When `max_dist_xz > 0`, culls decals farther than `max_dist_xz` from the camera target on XZ.
+    void render(Rasterizer3D& rasterizer, f32 depth_bias = -0.0004F, f32 max_dist_xz = 0.0F);
 
     [[nodiscard]] usize size() const noexcept { return count_; }
     [[nodiscard]] usize capacity() const noexcept { return capacity_; }
@@ -294,6 +299,161 @@ private:
     usize overwrite_idx_{0U};
     DeterministicRng rng_{0x57EA4123456789ABULL};
     std::vector<SparkStreak3D> items_{};
+};
+
+struct TransientLight3D {
+    Vec3 position{0.0F, 0.0F, 0.0F};
+    Color color{255U, 210U, 130U, 255U};
+    f32 radius{7.0F};
+    f32 intensity{1.2F};
+    f32 life{0.0F};
+    f32 max_life{0.25F};
+};
+
+/// Capped O(1) ring-evicting buffer of linearly decaying transient 3D point lights.
+class TransientLightBuffer3D {
+public:
+    explicit TransientLightBuffer3D(usize max_count = 16U);
+
+    void set_capacity(usize max_count);
+    void clear() noexcept;
+
+    /// Emits a finite-guarded transient light (O(1) ring eviction when full, forces alpha = 255).
+    void emit(const TransientLight3D& light);
+
+    /// Advances lifetimes and removes expired lights via O(1) swap-pop (pause-safe, zero allocs).
+    void update(f32 dt) noexcept;
+
+    /// Submits linearly decaying lights into remaining Rasterizer3D point-light slots.
+    /// When `focus != nullptr`, culls beyond `max_dist_xz` (if > 0) and prioritizes
+    /// closest/brightest lights using a zero-allocation stack array.
+    void submit(Rasterizer3D& rasterizer, const Vec3* focus = nullptr,
+                f32 max_dist_xz = 0.0F) const noexcept;
+
+    [[nodiscard]] usize size() const noexcept { return items_.size(); }
+    [[nodiscard]] usize capacity() const noexcept { return capacity_; }
+    [[nodiscard]] bool empty() const noexcept { return items_.empty(); }
+    [[nodiscard]] const std::vector<TransientLight3D>& items() const noexcept { return items_; }
+
+private:
+    usize capacity_{16U};
+    usize overwrite_idx_{0U};
+    std::vector<TransientLight3D> items_{};
+};
+
+struct Fireball3DParams {
+    Vec3 position{0.0F, 0.0F, 0.0F};
+    f32 radius{1.0F};
+    f32 progress_01{0.0F};
+    f32 spin_rad{0.0F};
+    f32 core_cutoff{0.68F};
+    f32 fade_start{0.58F};
+    f32 core_y_offset_scale{0.25F};
+    Color outer_tint{255U, 255U, 255U, 255U};
+    Color core_tint{255U, 255U, 255U, 255U};
+};
+
+/// Lazily caches multi-lobe octahedron outer & core fireball meshes once and renders
+/// expanding, counter-spinning, Bayer-stippled 3D explosions with zero per-frame allocations.
+class FireballRenderer3D {
+public:
+    FireballRenderer3D() = default;
+
+    void draw(Rasterizer3D& rasterizer, const Fireball3DParams& params);
+
+private:
+    void ensure_meshes();
+
+    Mesh3D outer_mesh_{};
+    Mesh3D core_mesh_{};
+};
+
+/// Full-screen Bayer color-flash driver with stronger-only tint preservation and pause-safe decay.
+struct ColorFlashState {
+    Color color{255U, 210U, 150U, 255U};
+    f32 strength{0.0F};
+    f32 decay_rate{2.2F};
+    f32 max_strength{0.85F};
+
+    void clear() noexcept { strength = 0.0F; }
+
+    /// Triggers a flash; ignores non-finite or <= 0 amounts, forces tint.a = 255,
+    /// and replaces the active tint only when the clamped strength >= current strength.
+    void trigger(f32 amount, Color tint) noexcept {
+        if (!std::isfinite(amount) || amount <= 0.0F) {
+            return;
+        }
+        if (!std::isfinite(strength) || strength < 0.0F) {
+            strength = 0.0F;
+        }
+        const f32 cap = (std::isfinite(max_strength) && max_strength > 0.0F)
+                            ? std::clamp(max_strength, 0.0F, 1.0F)
+                            : 0.85F;
+        const f32 clamped = std::clamp(amount, 0.0F, cap);
+        if (clamped >= strength) {
+            strength = clamped;
+            tint.a = 255U;
+            color = tint;
+        }
+    }
+
+    /// Advances linear decay when dt > 0 (pause-safe: dt <= 0 or non-finite leaves strength intact).
+    void update(f32 dt) noexcept {
+        if (!std::isfinite(strength) || strength < 0.0F) {
+            strength = 0.0F;
+            return;
+        }
+        if (!std::isfinite(dt) || dt <= 0.0F || strength <= 0.0F) {
+            return;
+        }
+        const f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
+        const f32 rate = (std::isfinite(decay_rate) && decay_rate > 0.0F) ? decay_rate : 2.2F;
+        strength = std::max(0.0F, strength - safe_dt * rate);
+    }
+
+    /// Applies the active flash to `rasterizer` when `strength * strength_scale > threshold`.
+    void apply(Rasterizer3D& rasterizer, f32 strength_scale = 1.0F,
+               f32 threshold = 0.01F) const noexcept {
+        if (!std::isfinite(strength) || !std::isfinite(strength_scale) ||
+            !std::isfinite(threshold) || strength <= 0.0F || strength_scale <= 0.0F) {
+            return;
+        }
+        const f32 effective = strength * strength_scale;
+        if (effective > threshold) {
+            rasterizer.apply_color_flash(color, effective);
+        }
+    }
+};
+
+struct VfxScene3DConfig {
+    usize max_particles{420U};
+    usize max_shockwaves{32U};
+    usize max_decals{128U};
+    usize max_spark_streaks{96U};
+    usize max_lights{16U};
+    u64 rng_seed{0x51A7BEEF12345678ULL};
+};
+
+/// Unified 3D VFX lifecycle bundle pairing particles, shockwaves, ground decals,
+/// spark streaks, and transient point lights for synchronized clear/update/2-pass render.
+class VfxScene3D {
+public:
+    explicit VfxScene3D(const VfxScene3DConfig& cfg = {});
+
+    void clear() noexcept;
+    void update(f32 dt, f32 floor_y = 0.0F) noexcept;
+    void submit_lights(Rasterizer3D& rasterizer, const Vec3* focus = nullptr,
+                       f32 max_dist_xz = 0.0F) const noexcept;
+    void render_ground(Rasterizer3D& rasterizer, f32 decal_depth_bias = -0.0004F,
+                       f32 decal_max_dist_xz = 0.0F, f32 shockwave_depth_bias = -0.0006F);
+    void render_airborne(Rasterizer3D& rasterizer, f32 streak_depth_bias = -0.002F,
+                         f32 particle_dither_start = 0.72F, u8 particle_dither_level = 8U);
+
+    ParticleBuffer3D particles;
+    ShockwaveBuffer3D shockwaves;
+    DecalBuffer3D decals;
+    SparkStreakBuffer3D spark_streaks;
+    TransientLightBuffer3D lights;
 };
 
 }  // namespace wope::fx

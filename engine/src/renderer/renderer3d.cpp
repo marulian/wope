@@ -10,13 +10,6 @@ namespace wope {
 
 namespace {
 
-constexpr std::array<u8, 16> kBayer4x4 = {
-    0U,  8U,  2U,  10U,
-    12U, 4U,  14U, 6U,
-    3U,  11U, 1U,  9U,
-    15U, 7U,  13U, 5U,
-};
-
 [[nodiscard]] inline u8 clamp_u8(f32 v) noexcept {
     if (v <= 0.0F) {
         return 0U;
@@ -120,6 +113,140 @@ void Mesh3D::append_plane_xz(Vec3 center, Vec2 half_extents, Color color, Vec2 u
                 {{x1, center.y, z1}, up, {uv_scale.x, uv_scale.y}, color},
                 {{x1, center.y, z0}, up, {uv_scale.x, 0.0F}, color},
                 {{x0, center.y, z0}, up, {0.0F, 0.0F}, color});
+}
+
+void Mesh3D::append_subdivided_plane_xz(Vec3 min_corner, Vec2 size_xz, u32 tiles_x, u32 tiles_z,
+                                        Color color, Vec2 uv_scale) {
+    if (tiles_x == 0U || tiles_z == 0U || !std::isfinite(min_corner.x) ||
+        !std::isfinite(min_corner.y) || !std::isfinite(min_corner.z) ||
+        !std::isfinite(size_xz.x) || !std::isfinite(size_xz.y) || size_xz.x <= 0.0F ||
+        size_xz.y <= 0.0F) {
+        return;
+    }
+    const f32 safe_u_scale = std::isfinite(uv_scale.x) ? uv_scale.x : 1.0F;
+    const f32 safe_v_scale = std::isfinite(uv_scale.y) ? uv_scale.y : 1.0F;
+    const f32 dx = size_xz.x / static_cast<f32>(tiles_x);
+    const f32 dz = size_xz.y / static_cast<f32>(tiles_z);
+    const f32 du = safe_u_scale / static_cast<f32>(tiles_x);
+    const f32 dv = safe_v_scale / static_cast<f32>(tiles_z);
+    const Vec3 up{0.0F, 1.0F, 0.0F};
+
+    const usize quad_count = static_cast<usize>(tiles_x) * static_cast<usize>(tiles_z);
+    vertices.reserve(vertices.size() + quad_count * 4U);
+    indices.reserve(indices.size() + quad_count * 6U);
+
+    for (u32 tz = 0U; tz < tiles_z; ++tz) {
+        const f32 z0 = min_corner.z + static_cast<f32>(tz) * dz;
+        const f32 z1 = z0 + dz;
+        const f32 v0 = static_cast<f32>(tz) * dv;
+        const f32 v1 = v0 + dv;
+        for (u32 tx = 0U; tx < tiles_x; ++tx) {
+            const f32 x0 = min_corner.x + static_cast<f32>(tx) * dx;
+            const f32 x1 = x0 + dx;
+            const f32 u0 = static_cast<f32>(tx) * du;
+            const f32 u1 = u0 + du;
+            // CCW upward-facing quad (+Y normal).
+            append_quad({{x0, min_corner.y, z0}, up, {u0, v0}, color},
+                        {{x0, min_corner.y, z1}, up, {u0, v1}, color},
+                        {{x1, min_corner.y, z1}, up, {u1, v1}, color},
+                        {{x1, min_corner.y, z0}, up, {u1, v0}, color});
+        }
+    }
+}
+
+void Mesh3D::append_oriented_wall_xz(Vec2 a, Vec2 b, f32 half_thick, f32 y_bot, f32 y_top,
+                                     Color side_col, Color top_col, bool include_caps,
+                                     f32 uv_u_scale) {
+    if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(b.x) || !std::isfinite(b.y) ||
+        !std::isfinite(half_thick) || !std::isfinite(y_bot) || !std::isfinite(y_top) ||
+        half_thick <= 0.0F || y_top <= y_bot) {
+        return;
+    }
+    const Vec2 d = b - a;
+    const f32 len = length(d);
+    if (!std::isfinite(len) || len < 1.0e-4F) {
+        return;
+    }
+    const Vec2 t = d / len;
+    const Vec2 n{-t.y, t.x};
+
+    const Vec2 aL = a - n * half_thick;
+    const Vec2 aR = a + n * half_thick;
+    const Vec2 bL = b - n * half_thick;
+    const Vec2 bR = b + n * half_thick;
+
+    const f32 safe_u_scale =
+        (std::isfinite(uv_u_scale) && uv_u_scale > 0.0F) ? uv_u_scale : 0.5F;
+    const f32 u1 = std::max(0.25F, len * safe_u_scale);
+
+    // Top face (+Y, CCW from outside).
+    const Vec3 up{0.0F, 1.0F, 0.0F};
+    append_quad({{aL.x, y_top, aL.y}, up, {0.0F, 0.0F}, top_col},
+                {{aR.x, y_top, aR.y}, up, {0.0F, 1.0F}, top_col},
+                {{bR.x, y_top, bR.y}, up, {u1, 1.0F}, top_col},
+                {{bL.x, y_top, bL.y}, up, {u1, 0.0F}, top_col});
+
+    // Right face (+n, CCW from outside).
+    const Vec3 nR{n.x, 0.0F, n.y};
+    append_quad({{aR.x, y_bot, aR.y}, nR, {0.0F, 1.0F}, side_col},
+                {{bR.x, y_bot, bR.y}, nR, {u1, 1.0F}, side_col},
+                {{bR.x, y_top, bR.y}, nR, {u1, 0.0F}, side_col},
+                {{aR.x, y_top, aR.y}, nR, {0.0F, 0.0F}, side_col});
+
+    // Left face (-n, CCW from outside).
+    const Vec3 nL{-n.x, 0.0F, -n.y};
+    append_quad({{bL.x, y_bot, bL.y}, nL, {0.0F, 1.0F}, side_col},
+                {{aL.x, y_bot, aL.y}, nL, {u1, 1.0F}, side_col},
+                {{aL.x, y_top, aL.y}, nL, {u1, 0.0F}, side_col},
+                {{bL.x, y_top, bL.y}, nL, {0.0F, 0.0F}, side_col});
+
+    if (include_caps) {
+        const Vec3 nA{-t.x, 0.0F, -t.y};
+        append_quad({{aL.x, y_bot, aL.y}, nA, {0.0F, 1.0F}, side_col},
+                    {{aR.x, y_bot, aR.y}, nA, {1.0F, 1.0F}, side_col},
+                    {{aR.x, y_top, aR.y}, nA, {1.0F, 0.0F}, side_col},
+                    {{aL.x, y_top, aL.y}, nA, {0.0F, 0.0F}, side_col});
+
+        const Vec3 nB{t.x, 0.0F, t.y};
+        append_quad({{bR.x, y_bot, bR.y}, nB, {0.0F, 1.0F}, side_col},
+                    {{bL.x, y_bot, bL.y}, nB, {1.0F, 1.0F}, side_col},
+                    {{bL.x, y_top, bL.y}, nB, {1.0F, 0.0F}, side_col},
+                    {{bR.x, y_top, bR.y}, nB, {0.0F, 0.0F}, side_col});
+    }
+}
+
+void Mesh3D::append_sloped_ribbon_quad(Vec2 aL, Vec2 aR, Vec2 bL, Vec2 bR, f32 y0, f32 y1,
+                                       Color color, bool face_down) {
+    if (!std::isfinite(aL.x) || !std::isfinite(aL.y) || !std::isfinite(aR.x) ||
+        !std::isfinite(aR.y) || !std::isfinite(bL.x) || !std::isfinite(bL.y) ||
+        !std::isfinite(bR.x) || !std::isfinite(bR.y) || !std::isfinite(y0) ||
+        !std::isfinite(y1)) {
+        return;
+    }
+    const Vec3 p_aL{aL.x, y0, aL.y};
+    const Vec3 p_aR{aR.x, y0, aR.y};
+    const Vec3 p_bR{bR.x, y1, bR.y};
+    const Vec3 p_bL{bL.x, y1, bL.y};
+
+    const Vec3 e1 = p_aR - p_aL;
+    const Vec3 e2 = p_bR - p_aR;
+    Vec3 normal = normalized(cross(e1, e2));
+    if (length_sq(normal) < 1.0e-6F) {
+        normal = Vec3{0.0F, 1.0F, 0.0F};
+    }
+
+    if (face_down) {
+        normal = -normal;
+        append_quad({p_bL, normal, {1.0F, 0.0F}, color},
+                    {p_bR, normal, {1.0F, 1.0F}, color},
+                    {p_aR, normal, {0.0F, 1.0F}, color},
+                    {p_aL, normal, {0.0F, 0.0F}, color});
+    } else {
+        append_quad({p_aL, normal, {0.0F, 0.0F}, color},
+                    {p_aR, normal, {0.0F, 1.0F}, color},
+                    {p_bR, normal, {1.0F, 1.0F}, color},
+                    {p_bL, normal, {1.0F, 0.0F}, color});
+    }
 }
 
 void Mesh3D::append_box(Vec3 center, Vec3 half_extents, Color color, u8 face_mask, Vec2 uv_scale) {
@@ -263,6 +390,71 @@ void Mesh3D::append_cylinder(Vec3 center, f32 radius, f32 height, u32 segments, 
             append_triangle({{center.x, y0, center.z}, bn, {0.5F, 0.5F}, color},
                             {p00, bn, {0.5F + c0 * 0.5F, 0.5F + s0 * 0.5F}, color},
                             {p10, bn, {0.5F + c1 * 0.5F, 0.5F + s1 * 0.5F}, color});
+        }
+    }
+}
+
+void Mesh3D::append_cylinder_axis(Vec3 center, f32 radius, f32 length, u32 segments, Axis3D axis,
+                                  Color color, bool cap_pos, bool cap_neg) {
+    if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) ||
+        !std::isfinite(radius) || !std::isfinite(length) || radius <= 0.0F || length <= 0.0F) {
+        return;
+    }
+    const u32 segs = std::max(3U, segments);
+    const f32 half_len = length * 0.5F;
+    const f32 step = kTwoPi / static_cast<f32>(segs);
+
+    // Right-handed orthonormal basis (u_ax, v_ax, a_ax) with cross(u_ax, v_ax) == a_ax.
+    Vec3 u_ax{0.0F, 0.0F, 1.0F};
+    Vec3 v_ax{1.0F, 0.0F, 0.0F};
+    Vec3 a_ax{0.0F, 1.0F, 0.0F};
+    if (axis == Axis3D::X) {
+        u_ax = Vec3{0.0F, 1.0F, 0.0F};
+        v_ax = Vec3{0.0F, 0.0F, 1.0F};
+        a_ax = Vec3{1.0F, 0.0F, 0.0F};
+    } else if (axis == Axis3D::Z) {
+        u_ax = Vec3{1.0F, 0.0F, 0.0F};
+        v_ax = Vec3{0.0F, 1.0F, 0.0F};
+        a_ax = Vec3{0.0F, 0.0F, 1.0F};
+    }
+
+    const Vec3 neg_center = center - a_ax * half_len;
+    const Vec3 pos_center = center + a_ax * half_len;
+    const Vec3 neg_n = -a_ax;
+
+    for (u32 i = 0U; i < segs; ++i) {
+        const f32 a0 = static_cast<f32>(i) * step;
+        const f32 a1 = static_cast<f32>(i + 1U) * step;
+        const f32 c0 = std::cos(a0);
+        const f32 s0 = std::sin(a0);
+        const f32 c1 = std::cos(a1);
+        const f32 s1 = std::sin(a1);
+
+        const Vec3 n0 = u_ax * c0 + v_ax * s0;
+        const Vec3 n1 = u_ax * c1 + v_ax * s1;
+        const Vec3 p00 = neg_center + n0 * radius;
+        const Vec3 p10 = neg_center + n1 * radius;
+        const Vec3 p11 = pos_center + n1 * radius;
+        const Vec3 p01 = pos_center + n0 * radius;
+
+        const f32 u0 = static_cast<f32>(i) / static_cast<f32>(segs);
+        const f32 u1 = static_cast<f32>(i + 1U) / static_cast<f32>(segs);
+
+        // Because cross(u_ax, v_ax) == a_ax, p00 -> p10 -> p11 -> p01 is CCW outward.
+        append_quad({p00, n0, {u0, 1.0F}, color},
+                    {p10, n1, {u1, 1.0F}, color},
+                    {p11, n1, {u1, 0.0F}, color},
+                    {p01, n0, {u0, 0.0F}, color});
+
+        if (cap_pos) {
+            append_triangle({pos_center, a_ax, {0.5F, 0.5F}, color},
+                            {p01, a_ax, {0.5F + c0 * 0.5F, 0.5F + s0 * 0.5F}, color},
+                            {p11, a_ax, {0.5F + c1 * 0.5F, 0.5F + s1 * 0.5F}, color});
+        }
+        if (cap_neg) {
+            append_triangle({neg_center, neg_n, {0.5F, 0.5F}, color},
+                            {p10, neg_n, {0.5F + c1 * 0.5F, 0.5F + s1 * 0.5F}, color},
+                            {p00, neg_n, {0.5F + c0 * 0.5F, 0.5F + s0 * 0.5F}, color});
         }
     }
 }
@@ -539,6 +731,11 @@ void Rasterizer3D::clear_vertical_gradient(Color top_color, Color bottom_color) 
     }
     std::fill(depth_buffer_.begin(), depth_buffer_.end(), 1.0F);
     stats_ = {};
+}
+
+void Rasterizer3D::apply_atmosphere(const Atmosphere3D& atmosphere) noexcept {
+    set_light(atmosphere.light);
+    clear_vertical_gradient(atmosphere.sky_top, atmosphere.sky_bottom);
 }
 
 void Rasterizer3D::set_camera(const Camera3D& camera) noexcept {
@@ -913,9 +1110,10 @@ void Rasterizer3D::rasterize_clipped_triangle(const ClipVertex& v0, const ClipVe
         for (i32 px = min_x; px <= max_x; ++px) {
             if (e0 >= 0.0F && e1 >= 0.0F && e2 >= 0.0F) {
                 if (params.dither_stipple) {
-                    const u32 bx = (static_cast<u32>(px) + params.dither_phase) & 3U;
-                    const u32 by = (static_cast<u32>(py) + (params.dither_phase >> 1U)) & 3U;
-                    if (kBayer4x4[by * 4U + bx] >= params.dither_level) {
+                    const u32 bx = static_cast<u32>(px) + static_cast<u32>(params.dither_phase);
+                    const u32 by =
+                        static_cast<u32>(py) + static_cast<u32>(params.dither_phase >> 1U);
+                    if (!bayer4x4_pass(bx, by, params.dither_level)) {
                         e0 += d0_dx;
                         e1 += d1_dx;
                         e2 += d2_dx;
@@ -1176,7 +1374,6 @@ void Rasterizer3D::apply_bayer_vignette(f32 intensity, Color tint, f32 inner_rad
     for (u32 y = 0U; y < height_; ++y) {
         const f32 ny = ((static_cast<f32>(y) + 0.5F) * inv_h - 0.5F) * 2.0F;
         const f32 ny2 = ny * ny;
-        const u32 by = (y & 3U) * 4U;
         const usize row = static_cast<usize>(y) * static_cast<usize>(width_);
 
         for (u32 x = 0U; x < width_; ++x) {
@@ -1188,8 +1385,8 @@ void Rasterizer3D::apply_bayer_vignette(f32 intensity, Color tint, f32 inner_rad
             const f32 r = std::sqrt(r_sq);
             const f32 edge_t = smoothstep(safe_inner, outer, r);
             const f32 cov = std::clamp(edge_t * safe_intensity, 0.0F, 1.0F);
-            const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
-            if (level > 0U && kBayer4x4[by + (x & 3U)] < level) {
+            const u8 level = static_cast<u8>(std::floor(cov * 16.0F + 0.5F));
+            if (bayer4x4_pass(x, y, level)) {
                 const usize cidx = (row + static_cast<usize>(x)) * 4U;
                 color_dst[cidx + 0U] = tint.r;
                 color_dst[cidx + 1U] = tint.g;
@@ -1205,17 +1402,16 @@ void Rasterizer3D::apply_color_flash(Color tint, f32 strength) noexcept {
         return;
     }
     const f32 s = std::clamp(strength, 0.0F, 1.0F);
-    const u32 level = static_cast<u32>(std::floor(s * 16.0F + 0.5F));
+    const u8 level = static_cast<u8>(std::floor(s * 16.0F + 0.5F));
     if (level == 0U) {
         return;
     }
 
     u8* color_dst = color_buffer_.data();
     for (u32 y = 0U; y < height_; ++y) {
-        const u32 by = (y & 3U) * 4U;
         const usize row = static_cast<usize>(y) * static_cast<usize>(width_);
         for (u32 x = 0U; x < width_; ++x) {
-            if (kBayer4x4[by + (x & 3U)] < level) {
+            if (bayer4x4_pass(x, y, level)) {
                 const usize cidx = (row + static_cast<usize>(x)) * 4U;
                 color_dst[cidx + 0U] = tint.r;
                 color_dst[cidx + 1U] = tint.g;

@@ -6,7 +6,9 @@
  *        nearest-neighbor UV texturing, directional hemisphere lighting, and cutout Bayer dithering.
  */
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -78,6 +80,13 @@ inline constexpr u8 kAll = 0x3FU;
 inline constexpr u8 kTopAndSides = kPosY | kPosZ | kNegZ | kPosX | kNegX;
 }  // namespace box_face
 
+/// Principal world/local axis selector for procedural 3D primitives.
+enum class Axis3D : u8 {
+    X = 0U,
+    Y = 1U,
+    Z = 2U,
+};
+
 struct Mesh3D {
     std::vector<Vertex3D> vertices{};
     std::vector<u32> indices{};
@@ -97,6 +106,19 @@ struct Mesh3D {
     void append_plane_xz(Vec3 center, Vec2 half_extents, Color color,
                          Vec2 uv_scale = {1.0F, 1.0F});
 
+    /// Appends a subdivided upward-facing (+Y normal) XZ plane starting at `min_corner` with size `size_xz`.
+    void append_subdivided_plane_xz(Vec3 min_corner, Vec2 size_xz, u32 tiles_x, u32 tiles_z,
+                                    Color color, Vec2 uv_scale = {1.0F, 1.0F});
+
+    /// Appends an extruded oriented wall prism along 2D XZ segment `[a, b]` with thickness and Y span.
+    void append_oriented_wall_xz(Vec2 a, Vec2 b, f32 half_thick, f32 y_bot, f32 y_top,
+                                 Color side_col, Color top_col, bool include_caps = false,
+                                 f32 uv_u_scale = 0.5F);
+
+    /// Appends a sloped 3D deck/soffit ribbon quad between cross-sections `[aL, aR]` at `y0` and `[bL, bR]` at `y1`.
+    void append_sloped_ribbon_quad(Vec2 aL, Vec2 aR, Vec2 bL, Vec2 bR, f32 y0, f32 y1, Color color,
+                                   bool face_down = false);
+
     /// Appends an axis-aligned box centered at `center` with `half_extents` and crisp per-face normals/UVs.
     void append_box(Vec3 center, Vec3 half_extents, Color color, u8 face_mask = box_face::kAll,
                     Vec2 uv_scale = {1.0F, 1.0F});
@@ -108,6 +130,10 @@ struct Mesh3D {
     /// Appends a vertical cylinder centered at `center` with `radius`, `height`, and `segments`.
     void append_cylinder(Vec3 center, f32 radius, f32 height, u32 segments, Color color,
                          bool cap_top = true, bool cap_bottom = false);
+
+    /// Appends a cylinder aligned along `axis` (X, Y, or Z) with verified CCW outward winding and unit normals.
+    void append_cylinder_axis(Vec3 center, f32 radius, f32 length, u32 segments, Axis3D axis,
+                              Color color, bool cap_pos = true, bool cap_neg = true);
 
     /// Appends an octahedron/diamond centered at `center` with per-axis radii.
     void append_octahedron(Vec3 center, Vec3 radii, Color color);
@@ -226,6 +252,13 @@ struct DirectionalLight3D {
     bool enable_fog{false};
 };
 
+/// Bundles sky gradient colors and directional lighting/fog for one-call scene setup.
+struct Atmosphere3D {
+    Color sky_top{26U, 52U, 88U, 255U};
+    Color sky_bottom{68U, 108U, 146U, 255U};
+    DirectionalLight3D light{};
+};
+
 struct PointLight3D {
     Vec3 position{0.0F, 0.0F, 0.0F};
     Color color{255U, 220U, 160U, 255U};
@@ -254,6 +287,46 @@ struct DrawParams3D {
     Color rim_color{255U, 255U, 255U, 255U};
 };
 
+/// Computes a 4x4 Bayer opacity level in `[min_level, max_level]` (clamped to `0..16`).
+/// Holds at `max_level` while `progress_01 <= fade_start`, then fades linearly to `min_level` at `1.0`.
+[[nodiscard]] inline u8 compute_bayer_fade_level(f32 progress_01, f32 fade_start = 0.65F,
+                                                 u8 max_level = 16U, u8 min_level = 0U) noexcept {
+    const u8 hi = std::min<u8>(16U, max_level);
+    const u8 lo = std::min<u8>(hi, min_level);
+    if (!std::isfinite(progress_01)) {
+        return hi;
+    }
+    const f32 p = std::clamp(progress_01, 0.0F, 1.0F);
+    const f32 start = std::isfinite(fade_start) ? std::clamp(fade_start, 0.0F, 1.0F) : 0.65F;
+    if (p <= start) {
+        return hi;
+    }
+    if (p >= 1.0F || start >= 1.0F) {
+        return lo;
+    }
+    const f32 span = std::max(1.0e-5F, 1.0F - start);
+    const f32 remain = std::clamp((1.0F - p) / span, 0.0F, 1.0F);
+    const f32 interp = static_cast<f32>(lo) + static_cast<f32>(hi - lo) * remain;
+    const i32 rounded = static_cast<i32>(std::lround(interp));
+    return static_cast<u8>(std::clamp(rounded, static_cast<i32>(lo), static_cast<i32>(hi)));
+}
+
+/// Applies progressive 4x4 Bayer cutout dithering to `params` based on `progress_01`.
+/// Returns false when the computed level is 0 so the caller can skip drawing.
+[[nodiscard]] inline bool apply_bayer_fade(DrawParams3D& params, f32 progress_01,
+                                           f32 fade_start = 0.65F, u8 max_level = 16U,
+                                           u8 min_level = 0U) noexcept {
+    const u8 level = compute_bayer_fade_level(progress_01, fade_start, max_level, min_level);
+    if (level == 0U) {
+        params.dither_stipple = true;
+        params.dither_level = 0U;
+        return false;
+    }
+    params.dither_stipple = (level < 16U);
+    params.dither_level = level;
+    return true;
+}
+
 struct Rasterizer3DStats {
     u32 triangles_submitted{0U};
     u32 triangles_rasterized{0U};
@@ -271,6 +344,8 @@ public:
     void resize(u32 width, u32 height);
     void clear(Color bg_color) noexcept;
     void clear_vertical_gradient(Color top_color, Color bottom_color) noexcept;
+    /// Sets directional lighting and clears the framebuffer with the atmosphere sky gradient.
+    void apply_atmosphere(const Atmosphere3D& atmosphere) noexcept;
 
     void set_camera(const Camera3D& camera) noexcept;
     void set_light(const DirectionalLight3D& light) noexcept;

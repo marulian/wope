@@ -1,6 +1,7 @@
 #include "wope/renderer/effects3d.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 
@@ -10,27 +11,6 @@ namespace {
 
 [[nodiscard]] inline bool finite_v3(Vec3 v) noexcept {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-}
-
-[[nodiscard]] inline u8 lerp_u8(u8 a, u8 b, f32 t) noexcept {
-    const f32 v = static_cast<f32>(a) + (static_cast<f32>(b) - static_cast<f32>(a)) * t;
-    if (v <= 0.0F) {
-        return 0U;
-    }
-    if (v >= 255.0F) {
-        return 255U;
-    }
-    return static_cast<u8>(v + 0.5F);
-}
-
-[[nodiscard]] inline Color lerp_opaque_color(Color a, Color b, f32 t) noexcept {
-    const f32 cl = std::clamp(t, 0.0F, 1.0F);
-    return Color{
-        lerp_u8(a.r, b.r, cl),
-        lerp_u8(a.g, b.g, cl),
-        lerp_u8(a.b, b.b, cl),
-        255U,
-    };
 }
 
 [[nodiscard]] inline f32 mesh_bounding_radius(const Mesh3D& mesh) noexcept {
@@ -500,17 +480,17 @@ void ParticleBuffer3D::render_styled(Rasterizer3D& rasterizer, const Mesh3D& cub
         bool use_stipple = false;
         u8 stipple_lvl = dither_level;
         if (p.progressive_dither) {
-            const i32 lvl = std::clamp(static_cast<i32>(std::lround((1.0F - life_t) * 16.0F)), 0, 16);
-            if (lvl <= 0) {
+            const u8 lvl = compute_bayer_fade_level(life_t, 0.0F, 16U, 0U);
+            if (lvl == 0U) {
                 continue;
             }
-            use_stipple = (lvl < 16);
-            stipple_lvl = static_cast<u8>(lvl);
+            use_stipple = (lvl < 16U);
+            stipple_lvl = lvl;
         } else {
             use_stipple = (life_t > dither_thresh);
         }
 
-        const Color tint = p.lerp_color ? lerp_opaque_color(p.color, p.end_color, life_t) : p.color;
+        const Color tint = p.lerp_color ? lerp_color_rgb(p.color, p.end_color, life_t) : p.color;
         const Mat4 pm = mat4_translation(p.pos) * mat4_rotation_y(p.rot.y) *
                         mat4_rotation_x(p.rot.x) * mat4_rotation_z(p.rot.z) *
                         mat4_scale({sc, sc, sc});
@@ -643,8 +623,8 @@ void ShockwaveBuffer3D::render(Rasterizer3D& rasterizer, const Mesh3D& ring_mesh
     const f32 ring_radius = cull.valid ? mesh_bounding_radius(ring_mesh) : 0.0F;
     for (const auto& w : items_) {
         const f32 t = std::clamp(w.life / std::max(0.01F, w.max_life), 0.0F, 1.0F);
-        const i32 lvl = std::clamp(static_cast<i32>(std::lround((1.0F - t) * 16.0F)), 0, 16);
-        if (lvl <= 0) {
+        const u8 lvl = compute_bayer_fade_level(t, 0.0F, 16U, 0U);
+        if (lvl == 0U) {
             continue;
         }
         const f32 ease_t = 1.0F - (1.0F - t) * (1.0F - t);
@@ -652,7 +632,7 @@ void ShockwaveBuffer3D::render(Rasterizer3D& rasterizer, const Mesh3D& ring_mesh
         if (cull.is_culled(w.center, ring_radius * std::max(radius, 1.0F) + 0.25F)) {
             continue;
         }
-        const Color col = w.lerp_color ? lerp_opaque_color(w.color, w.end_color, t) : w.color;
+        const Color col = w.lerp_color ? lerp_color_rgb(w.color, w.end_color, t) : w.color;
         const Mat4 model = mat4_translation(w.center) * mat4_scale({radius, 1.0F, radius});
         rasterizer.draw_mesh(ring_mesh, DrawParams3D{
                                             .model = model,
@@ -660,8 +640,8 @@ void ShockwaveBuffer3D::render(Rasterizer3D& rasterizer, const Mesh3D& ring_mesh
                                             .depth_bias = safe_bias,
                                             .unlit = false,
                                             .double_sided = true,
-                                            .dither_stipple = (lvl < 16),
-                                            .dither_level = static_cast<u8>(lvl),
+                                            .dither_stipple = (lvl < 16U),
+                                            .dither_level = lvl,
                                             .write_depth = false,
                                             .emissive = w.emissive,
                                         });
@@ -722,6 +702,7 @@ void DecalBuffer3D::emit(const Decal3D& decal) {
     if (capacity_ == 0U || !finite_v3(decal.center) || !std::isfinite(decal.half_extents.x) ||
         !std::isfinite(decal.half_extents.y) || decal.half_extents.x <= 0.0F ||
         decal.half_extents.y <= 0.0F || !std::isfinite(decal.yaw_rad) ||
+        !std::isfinite(decal.pitch_x_rad) || !std::isfinite(decal.roll_z_rad) ||
         !std::isfinite(decal.life) || !std::isfinite(decal.max_life) || decal.life < 0.0F) {
         return;
     }
@@ -797,17 +778,28 @@ void DecalBuffer3D::ensure_builtin_meshes() {
     }
 }
 
-void DecalBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias) {
+void DecalBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias, f32 max_dist_xz) {
     if (count_ == 0U || items_.empty()) {
         return;
     }
     ensure_builtin_meshes();
     const f32 safe_bias = std::isfinite(depth_bias) ? depth_bias : -0.0004F;
     const CameraCullContext cull = CameraCullContext::from_rasterizer(rasterizer);
+    const Vec3 cam_target = rasterizer.camera().target;
+    const bool use_dist_cull =
+        std::isfinite(max_dist_xz) && max_dist_xz > 0.0F && finite_v3(cam_target);
+    const f32 max_dist_sq = use_dist_cull ? (max_dist_xz * max_dist_xz) : 0.0F;
     const usize cap = items_.size();
 
     for (usize i = 0U; i < count_; ++i) {
         const Decal3D& d = items_[(head_ + i) % cap];
+        if (use_dist_cull) {
+            const f32 dx = d.center.x - cam_target.x;
+            const f32 dz = d.center.z - cam_target.z;
+            if (dx * dx + dz * dz > max_dist_sq) {
+                continue;
+            }
+        }
         const f32 bound_r = d.half_extents.x + d.half_extents.y + 0.25F;
         if (cull.is_culled(d.center, bound_r)) {
             continue;
@@ -815,13 +807,8 @@ void DecalBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias) {
         u8 dither_lvl = d.base_dither_level;
         if (d.max_life > 0.0F) {
             const f32 life_t = std::clamp(d.life / d.max_life, 0.0F, 1.0F);
-            if (life_t > d.fade_start_ratio) {
-                const f32 fade_span = std::max(0.01F, 1.0F - d.fade_start_ratio);
-                const f32 rem = std::clamp((1.0F - life_t) / fade_span, 0.0F, 1.0F);
-                dither_lvl = static_cast<u8>(
-                    std::clamp(static_cast<i32>(std::lround(rem * static_cast<f32>(d.base_dither_level))),
-                               0, 16));
-            }
+            dither_lvl = compute_bayer_fade_level(life_t, d.fade_start_ratio,
+                                                  d.base_dither_level, 0U);
         }
         if (dither_lvl == 0U) {
             continue;
@@ -834,8 +821,15 @@ void DecalBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias) {
             mesh = &ring_mesh_;
         }
 
-        const Mat4 model = mat4_translation(d.center) * mat4_rotation_y(d.yaw_rad) *
-                           mat4_scale({d.half_extents.x, 1.0F, d.half_extents.y});
+        Mat4 model = mat4_translation(d.center) * mat4_rotation_y(d.yaw_rad);
+        if (d.pitch_x_rad != 0.0F) {
+            model = model * mat4_rotation_x(d.pitch_x_rad);
+        }
+        if (d.roll_z_rad != 0.0F) {
+            model = model * mat4_rotation_z(d.roll_z_rad);
+        }
+        model = model * mat4_scale({d.half_extents.x, 1.0F, d.half_extents.y});
+
         rasterizer.draw_mesh(*mesh, DrawParams3D{
                                         .model = model,
                                         .tint = d.color,
@@ -972,10 +966,287 @@ void SparkStreakBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias) const
             continue;
         }
         const f32 life_t = std::clamp(s.life / std::max(0.01F, s.max_life), 0.0F, 1.0F);
-        const Color col = lerp_opaque_color(s.color, s.tail_color, life_t);
+        const Color col = lerp_color_rgb(s.color, s.tail_color, life_t);
         const Vec3 tail = s.pos - s.vel * s.length_scale;
         rasterizer.draw_line_3d(tail, s.pos, col, safe_bias, false);
     }
+}
+
+// --- TransientLightBuffer3D ---
+
+TransientLightBuffer3D::TransientLightBuffer3D(usize max_count) : capacity_(max_count) {
+    if (capacity_ > 0U) {
+        items_.reserve(capacity_);
+    }
+}
+
+void TransientLightBuffer3D::set_capacity(usize max_count) {
+    capacity_ = max_count;
+    overwrite_idx_ = 0U;
+    if (capacity_ == 0U) {
+        items_.clear();
+        return;
+    }
+    if (items_.size() > capacity_) {
+        items_.resize(capacity_);
+    }
+    items_.reserve(capacity_);
+}
+
+void TransientLightBuffer3D::clear() noexcept {
+    items_.clear();
+    overwrite_idx_ = 0U;
+}
+
+void TransientLightBuffer3D::emit(const TransientLight3D& light) {
+    if (capacity_ == 0U || !finite_v3(light.position) || !std::isfinite(light.radius) ||
+        !std::isfinite(light.intensity) || !std::isfinite(light.life) ||
+        !std::isfinite(light.max_life) || light.radius <= 1.0e-4F || light.intensity <= 0.0F ||
+        light.life < 0.0F || light.max_life <= 0.0F || light.life >= light.max_life) {
+        return;
+    }
+    TransientLight3D clean = light;
+    clean.color.a = 255U;
+
+    if (items_.size() < capacity_) {
+        items_.push_back(clean);
+    } else {
+        items_[overwrite_idx_ % items_.size()] = clean;
+        overwrite_idx_ = (overwrite_idx_ + 1U) % capacity_;
+    }
+}
+
+void TransientLightBuffer3D::update(f32 dt) noexcept {
+    if (!std::isfinite(dt) || dt <= 0.0F) {
+        return;
+    }
+    const f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
+    for (usize i = 0U; i < items_.size();) {
+        auto& tl = items_[i];
+        tl.life += safe_dt;
+        if (tl.life >= tl.max_life) {
+            items_[i] = items_.back();
+            items_.pop_back();
+            continue;
+        }
+        ++i;
+    }
+}
+
+void TransientLightBuffer3D::submit(Rasterizer3D& rasterizer, const Vec3* focus,
+                                    f32 max_dist_xz) const noexcept {
+    const usize existing = rasterizer.point_light_count();
+    if (items_.empty() || existing >= Rasterizer3D::kMaxPointLights) {
+        return;
+    }
+    const usize slots = Rasterizer3D::kMaxPointLights - existing;
+    const bool has_focus = (focus != nullptr && finite_v3(*focus));
+
+    if (!has_focus) {
+        for (const auto& tl : items_) {
+            if (rasterizer.point_light_count() >= Rasterizer3D::kMaxPointLights) {
+                break;
+            }
+            const f32 remain = std::clamp(1.0F - tl.life / std::max(1.0e-4F, tl.max_life), 0.0F, 1.0F);
+            if (remain <= 0.02F) {
+                continue;
+            }
+            (void)rasterizer.add_point_light(PointLight3D{
+                .position = tl.position,
+                .color = tl.color,
+                .radius = tl.radius,
+                .intensity = tl.intensity * remain,
+            });
+        }
+        return;
+    }
+
+    const bool use_dist_cull = std::isfinite(max_dist_xz) && max_dist_xz > 0.0F;
+    const f32 max_dist_sq = use_dist_cull ? (max_dist_xz * max_dist_xz) : 0.0F;
+
+    struct Candidate {
+        usize index{0U};
+        f32 eff_intensity{0.0F};
+        f32 score{0.0F};
+    };
+    std::array<Candidate, Rasterizer3D::kMaxPointLights> top{};
+    usize top_count = 0U;
+
+    for (usize i = 0U; i < items_.size(); ++i) {
+        const auto& tl = items_[i];
+        const f32 remain = std::clamp(1.0F - tl.life / std::max(1.0e-4F, tl.max_life), 0.0F, 1.0F);
+        if (remain <= 0.02F) {
+            continue;
+        }
+        const f32 dx = tl.position.x - focus->x;
+        const f32 dz = tl.position.z - focus->z;
+        const f32 dist_sq = dx * dx + dz * dz;
+        if (use_dist_cull && dist_sq > max_dist_sq) {
+            continue;
+        }
+        const f32 eff_intensity = tl.intensity * remain;
+        const f32 r_sq = std::max(1.0F, tl.radius * tl.radius);
+        const f32 score = eff_intensity / (1.0F + dist_sq / r_sq);
+        if (!std::isfinite(score)) {
+            continue;
+        }
+
+        const Candidate cand{i, eff_intensity, score};
+        if (top_count < slots) {
+            usize pos = top_count;
+            while (pos > 0U && cand.score > top[pos - 1U].score) {
+                top[pos] = top[pos - 1U];
+                --pos;
+            }
+            top[pos] = cand;
+            ++top_count;
+        } else if (cand.score > top[slots - 1U].score) {
+            usize pos = slots - 1U;
+            while (pos > 0U && cand.score > top[pos - 1U].score) {
+                top[pos] = top[pos - 1U];
+                --pos;
+            }
+            top[pos] = cand;
+        }
+    }
+
+    for (usize i = 0U; i < top_count; ++i) {
+        const auto& tl = items_[top[i].index];
+        (void)rasterizer.add_point_light(PointLight3D{
+            .position = tl.position,
+            .color = tl.color,
+            .radius = tl.radius,
+            .intensity = top[i].eff_intensity,
+        });
+    }
+}
+
+// --- FireballRenderer3D ---
+
+void FireballRenderer3D::ensure_meshes() {
+    if (outer_mesh_.empty()) {
+        outer_mesh_.append_octahedron({0.0F, 0.0F, 0.0F}, {0.72F, 0.58F, 0.72F},
+                                      Color{252U, 134U, 36U, 255U});
+        outer_mesh_.append_octahedron({0.46F, -0.06F, 0.32F}, {0.46F, 0.40F, 0.46F},
+                                      Color{232U, 68U, 24U, 255U});
+        outer_mesh_.append_octahedron({-0.44F, 0.02F, 0.34F}, {0.44F, 0.38F, 0.44F},
+                                      Color{248U, 114U, 32U, 255U});
+        outer_mesh_.append_octahedron({0.38F, 0.14F, -0.42F}, {0.42F, 0.42F, 0.42F},
+                                      Color{216U, 52U, 22U, 255U});
+        outer_mesh_.append_octahedron({-0.40F, 0.18F, -0.36F}, {0.44F, 0.44F, 0.44F},
+                                      Color{252U, 166U, 52U, 255U});
+        outer_mesh_.append_octahedron({0.0F, 0.52F, 0.0F}, {0.42F, 0.36F, 0.42F},
+                                      Color{255U, 204U, 72U, 255U});
+    }
+    if (core_mesh_.empty()) {
+        core_mesh_.append_octahedron({0.0F, 0.08F, 0.0F}, {0.58F, 0.62F, 0.58F},
+                                     Color{255U, 252U, 224U, 255U});
+        core_mesh_.append_octahedron({0.34F, 0.22F, 0.20F}, {0.34F, 0.34F, 0.34F},
+                                     Color{255U, 224U, 102U, 255U});
+        core_mesh_.append_octahedron({-0.30F, 0.26F, -0.22F}, {0.32F, 0.32F, 0.32F},
+                                     Color{255U, 224U, 102U, 255U});
+    }
+}
+
+void FireballRenderer3D::draw(Rasterizer3D& rasterizer, const Fireball3DParams& params) {
+    if (!finite_v3(params.position) || !std::isfinite(params.radius) ||
+        !std::isfinite(params.progress_01) || params.radius <= 1.0e-4F) {
+        return;
+    }
+    const f32 t = std::clamp(params.progress_01, 0.0F, 1.0F);
+    if (t >= 1.0F) {
+        return;
+    }
+
+    const f32 scale = params.radius * (0.40F + 0.78F * std::sin(t * kPi));
+    if (scale <= 1.0e-4F) {
+        return;
+    }
+
+    const CameraCullContext cull = CameraCullContext::from_rasterizer(rasterizer);
+    if (cull.is_culled(params.position, scale * 1.6F + 0.25F)) {
+        return;
+    }
+
+    ensure_meshes();
+
+    const f32 spin = std::isfinite(params.spin_rad) ? params.spin_rad : 0.0F;
+    const f32 fade_start =
+        std::isfinite(params.fade_start) ? std::clamp(params.fade_start, 0.0F, 0.99F) : 0.58F;
+    const f32 core_cutoff =
+        std::isfinite(params.core_cutoff) ? std::clamp(params.core_cutoff, 0.0F, 1.0F) : 0.68F;
+    const f32 core_y_scale =
+        std::isfinite(params.core_y_offset_scale) ? params.core_y_offset_scale : 0.25F;
+
+    DrawParams3D outer_dp{};
+    outer_dp.model = mat4_translation(params.position) * mat4_rotation_y(spin + t * 4.2F) *
+                     mat4_scale({scale, scale, scale});
+    outer_dp.tint = params.outer_tint;
+    outer_dp.tint.a = 255U;
+    outer_dp.unlit = false;
+    outer_dp.emissive = (t < 0.55F) ? 0.65F : 0.22F;
+    if (apply_bayer_fade(outer_dp, t, fade_start, 16U, 0U)) {
+        rasterizer.draw_mesh(outer_mesh_, outer_dp);
+    }
+
+    if (t < core_cutoff) {
+        const f32 core_t = std::clamp(t / std::max(0.01F, core_cutoff), 0.0F, 1.0F);
+        const f32 core_scale = scale * 0.80F;
+        DrawParams3D core_dp{};
+        core_dp.model =
+            mat4_translation(params.position + Vec3{0.0F, core_y_scale * scale, 0.0F}) *
+            mat4_rotation_y(-spin * 1.3F - t * 6.0F) *
+            mat4_scale({core_scale, core_scale, core_scale});
+        core_dp.tint = params.core_tint;
+        core_dp.tint.a = 255U;
+        core_dp.unlit = true;
+        core_dp.emissive = 1.0F;
+        if (apply_bayer_fade(core_dp, core_t, 0.72F, 16U, 0U)) {
+            rasterizer.draw_mesh(core_mesh_, core_dp);
+        }
+    }
+}
+
+// --- VfxScene3D ---
+
+VfxScene3D::VfxScene3D(const VfxScene3DConfig& cfg)
+    : particles(cfg.max_particles, cfg.rng_seed),
+      shockwaves(cfg.max_shockwaves),
+      decals(cfg.max_decals),
+      spark_streaks(cfg.max_spark_streaks, cfg.rng_seed ^ 0x065D5F0D5733DFA3ULL),
+      lights(cfg.max_lights) {}
+
+void VfxScene3D::clear() noexcept {
+    particles.clear();
+    shockwaves.clear();
+    decals.clear();
+    spark_streaks.clear();
+    lights.clear();
+}
+
+void VfxScene3D::update(f32 dt, f32 floor_y) noexcept {
+    particles.update(dt, floor_y);
+    shockwaves.update(dt);
+    decals.update(dt);
+    spark_streaks.update(dt, floor_y);
+    lights.update(dt);
+}
+
+void VfxScene3D::submit_lights(Rasterizer3D& rasterizer, const Vec3* focus,
+                               f32 max_dist_xz) const noexcept {
+    lights.submit(rasterizer, focus, max_dist_xz);
+}
+
+void VfxScene3D::render_ground(Rasterizer3D& rasterizer, f32 decal_depth_bias,
+                               f32 decal_max_dist_xz, f32 shockwave_depth_bias) {
+    decals.render(rasterizer, decal_depth_bias, decal_max_dist_xz);
+    shockwaves.render(rasterizer, shockwave_depth_bias);
+}
+
+void VfxScene3D::render_airborne(Rasterizer3D& rasterizer, f32 streak_depth_bias,
+                                 f32 particle_dither_start, u8 particle_dither_level) {
+    spark_streaks.render(rasterizer, streak_depth_bias);
+    particles.render(rasterizer, particle_dither_start, particle_dither_level);
 }
 
 }  // namespace wope::fx
