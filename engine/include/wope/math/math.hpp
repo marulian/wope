@@ -220,6 +220,20 @@ inline constexpr f32 kTwoPi = 6.28318530F;
     return std::clamp(-std::expm1(-exponent), 0.0F, 1.0F);
 }
 
+/// Hermite smoothstep interpolation in `[0, 1]` between `edge0` and `edge1`.
+/// Supports ascending or descending edges; returns `0` for non-finite inputs.
+[[nodiscard]] inline f32 smoothstep(f32 edge0, f32 edge1, f32 x) noexcept {
+    if (!std::isfinite(edge0) || !std::isfinite(edge1) || !std::isfinite(x)) {
+        return 0.0F;
+    }
+    const f32 span = edge1 - edge0;
+    if (std::abs(span) <= 1.0e-7F) {
+        return (x >= edge1) ? 1.0F : 0.0F;
+    }
+    const f32 t = std::clamp((x - edge0) / span, 0.0F, 1.0F);
+    return t * t * (3.0F - 2.0F * t);
+}
+
 // --- 3D Vector & Matrix Math (right-handed, column-major Mat4) ---
 
 [[nodiscard]] constexpr Vec3 operator+(Vec3 a, Vec3 b) noexcept {

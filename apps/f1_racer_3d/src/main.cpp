@@ -43,15 +43,6 @@ using wope::ui::draw_panel;
 
 class F1Racer3DApp final : public wope::Application {
 public:
-    enum class FramePacingMode : wope::u8 {
-        VSync = 0,
-        Adaptive = 1,
-        Fps120 = 2,
-        Fps240 = 3,
-        Uncapped = 4,
-        Count = 5
-    };
-
     F1Racer3DApp()
         : wope::Application(wope::ApplicationConfig{
               .title = "WOPE - F1 Racer 3D (WASD Drive, Shift ERS, F Camera, M Map, K Mute, R Retry)",
@@ -80,11 +71,8 @@ public:
                   }) {}
 
     void cycle_frame_pacing_mode() {
-        const auto next = static_cast<FramePacingMode>(
-            (static_cast<wope::u32>(frame_pacing_mode_) + 1U) %
-            static_cast<wope::u32>(FramePacingMode::Count));
-        apply_frame_pacing_mode(next);
-        set_banner(std::string("PACING: ") + frame_pacing_label(next), 1.6F, kCyan);
+        const wope::FramePacingPreset next = cycle_frame_pacing_preset();
+        set_banner(std::string("PACING: ") + wope::frame_pacing_label(next), 1.6F, kCyan);
         events().enqueue<f1_racer::SfxEvent>(
             f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
     }
@@ -209,8 +197,6 @@ protected:
     }
 
     void on_update(wope::f32 dt) override {
-        update_fps_counter();
-
         if (flash_timer_ > 0.0F) {
             flash_timer_ = std::max(0.0F, flash_timer_ - dt);
         }
@@ -1235,18 +1221,10 @@ private:
     }
 
     void render_fps_badge() {
-        char buf[32]{};
-        if (displayed_fps_ > 0U) {
-            std::snprintf(buf, sizeof(buf), "%3uFPS %s", displayed_fps_,
-                          frame_pacing_short_label(frame_pacing_mode_));
-        } else {
-            std::snprintf(buf, sizeof(buf), "---FPS %s",
-                          frame_pacing_short_label(frame_pacing_mode_));
-        }
-        draw_panel(renderer(), {6.0F, static_cast<wope::f32>(kHudHeight) + 23.0F, 90.0F, 13.0F},
-                   kPanelBg, kPanelBorder);
-        wope::draw_pixel_text(renderer(), {10.0F, static_cast<wope::f32>(kHudHeight) + 26.0F}, buf,
-                              kTextMuted, 1);
+        wope::ui::draw_fps_badge(
+            renderer(), {6.0F, static_cast<wope::f32>(kHudHeight) + 23.0F}, time().fps,
+            wope::frame_pacing_short_label(frame_pacing_preset()), kPanelBg, kPanelBorder,
+            kTextMuted);
     }
 
     void render_countdown_bar(const f1_racer::RaceStateComponent& state, bool go_flash) {
@@ -1484,12 +1462,12 @@ private:
         draw_centered_text(renderer(), cx, 174.0F, "F: SWITCH 3D CAMERA   R: RESTART", kCyan, 1);
         draw_centered_text(renderer(), cx, 188.0F, "C: CIRCUIT SELECT   K: MUTE", kTextWhite, 1);
         char pace_buf[48]{};
-        if (displayed_fps_ > 0U) {
+        if (time().fps > 0U) {
             std::snprintf(pace_buf, sizeof(pace_buf), "F7: PACING [%s] (%u FPS)",
-                          frame_pacing_label(frame_pacing_mode_), displayed_fps_);
+                          wope::frame_pacing_label(frame_pacing_preset()), time().fps);
         } else {
             std::snprintf(pace_buf, sizeof(pace_buf), "F7: PACING [%s]",
-                          frame_pacing_label(frame_pacing_mode_));
+                          wope::frame_pacing_label(frame_pacing_preset()));
         }
         draw_centered_text(renderer(), cx, 202.0F, pace_buf, kCyan, 1);
         draw_centered_text(renderer(), cx, 218.0F, "ESC: QUIT", kTextMuted, 1);
@@ -1781,90 +1759,6 @@ private:
                state.phase == f1_racer::RacePhase::CheckeredFlag;
     }
 
-    [[nodiscard]] static constexpr const char* frame_pacing_label(
-        FramePacingMode mode) noexcept {
-        switch (mode) {
-            case FramePacingMode::VSync:
-                return "VSYNC";
-            case FramePacingMode::Adaptive:
-                return "ADAPTIVE";
-            case FramePacingMode::Fps120:
-                return "120 FPS";
-            case FramePacingMode::Fps240:
-                return "240 FPS";
-            case FramePacingMode::Uncapped:
-                return "UNCAPPED";
-            case FramePacingMode::Count:
-            default:
-                return "VSYNC";
-        }
-    }
-
-    [[nodiscard]] static constexpr const char* frame_pacing_short_label(
-        FramePacingMode mode) noexcept {
-        switch (mode) {
-            case FramePacingMode::VSync:
-                return "VSYNC";
-            case FramePacingMode::Adaptive:
-                return "ADAPT";
-            case FramePacingMode::Fps120:
-                return "120";
-            case FramePacingMode::Fps240:
-                return "240";
-            case FramePacingMode::Uncapped:
-                return "UNCAP";
-            case FramePacingMode::Count:
-            default:
-                return "VSYNC";
-        }
-    }
-
-    void apply_frame_pacing_mode(FramePacingMode mode) noexcept {
-        frame_pacing_mode_ = mode;
-        switch (mode) {
-            case FramePacingMode::VSync:
-                (void)set_vsync(wope::VSyncMode::Enabled);
-                set_target_fps(0U);
-                break;
-            case FramePacingMode::Adaptive:
-                (void)set_vsync(wope::VSyncMode::Adaptive);
-                set_target_fps(0U);
-                break;
-            case FramePacingMode::Fps120:
-                (void)set_vsync(wope::VSyncMode::Disabled);
-                set_target_fps(120U);
-                break;
-            case FramePacingMode::Fps240:
-                (void)set_vsync(wope::VSyncMode::Disabled);
-                set_target_fps(240U);
-                break;
-            case FramePacingMode::Uncapped:
-                (void)set_vsync(wope::VSyncMode::Disabled);
-                set_target_fps(0U);
-                break;
-            case FramePacingMode::Count:
-            default:
-                break;
-        }
-    }
-
-    void update_fps_counter() noexcept {
-        const wope::f32 raw_dt = time().raw_delta_seconds;
-        if (!std::isfinite(raw_dt) || raw_dt <= 0.0F || raw_dt >= 1.0F) {
-            return;
-        }
-        fps_accum_sec_ += raw_dt;
-        ++fps_accum_frames_;
-        if (fps_accum_sec_ >= 0.25F) {
-            displayed_fps_ = static_cast<wope::u32>(
-                std::lround(static_cast<wope::f32>(fps_accum_frames_) / fps_accum_sec_));
-            fps_accum_sec_ = 0.0F;
-            fps_accum_frames_ = 0U;
-        } else if (displayed_fps_ == 0U) {
-            displayed_fps_ = static_cast<wope::u32>(std::lround(1.0F / raw_dt));
-        }
-    }
-
     wope::Scene scene_{"F1Racer3D"};
     wope::AudioDevice audio_{};
     f1_racer::TrackData track_{};
@@ -1892,11 +1786,7 @@ private:
     AmbientWeatherMode active_ambient_mode_{AmbientWeatherMode::Silent};
     wope::f32 thunder_timer_{0.0F};
     wope::f32 lightning_flash_timer_{0.0F};
-    FramePacingMode frame_pacing_mode_{FramePacingMode::VSync};
     wope::f32 paused_render_alpha_{1.0F};
-    wope::f32 fps_accum_sec_{0.0F};
-    wope::u32 fps_accum_frames_{0U};
-    wope::u32 displayed_fps_{0U};
 };
 
 int main() {

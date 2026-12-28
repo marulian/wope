@@ -77,6 +77,45 @@ VSyncMode Application::vsync_mode() const noexcept {
     return config_.vsync ? VSyncMode::Enabled : VSyncMode::Disabled;
 }
 
+void Application::set_frame_pacing_preset(FramePacingPreset preset) noexcept {
+    pacing_preset_ = preset;
+    switch (preset) {
+        case FramePacingPreset::VSync:
+            (void)set_vsync(VSyncMode::Enabled);
+            set_target_fps(0U);
+            break;
+        case FramePacingPreset::Adaptive:
+            (void)set_vsync(VSyncMode::Adaptive);
+            set_target_fps(0U);
+            break;
+        case FramePacingPreset::Fps120:
+            (void)set_vsync(VSyncMode::Disabled);
+            set_target_fps(120U);
+            break;
+        case FramePacingPreset::Fps240:
+            (void)set_vsync(VSyncMode::Disabled);
+            set_target_fps(240U);
+            break;
+        case FramePacingPreset::Uncapped:
+            (void)set_vsync(VSyncMode::Disabled);
+            set_target_fps(0U);
+            break;
+        case FramePacingPreset::Count:
+        default:
+            pacing_preset_ = FramePacingPreset::VSync;
+            (void)set_vsync(VSyncMode::Enabled);
+            set_target_fps(0U);
+            break;
+    }
+}
+
+FramePacingPreset Application::cycle_frame_pacing_preset() noexcept {
+    const auto next = static_cast<FramePacingPreset>(
+        (static_cast<u32>(pacing_preset_) + 1U) % static_cast<u32>(FramePacingPreset::Count));
+    set_frame_pacing_preset(next);
+    return pacing_preset_;
+}
+
 void Application::set_fixed_timestep(f32 dt) noexcept {
     const f32 safe_dt = (std::isfinite(dt) && dt > 0.0F) ? dt : 0.0F;
     config_.fixed_timestep = safe_dt;
@@ -134,6 +173,17 @@ int Application::run() {
     const VSyncMode applied_vsync = renderer_->vsync_mode();
     config_.vsync = (applied_vsync != VSyncMode::Disabled);
     config_.adaptive_vsync = (applied_vsync == VSyncMode::Adaptive);
+    if (applied_vsync == VSyncMode::Adaptive) {
+        pacing_preset_ = FramePacingPreset::Adaptive;
+    } else if (applied_vsync == VSyncMode::Enabled) {
+        pacing_preset_ = FramePacingPreset::VSync;
+    } else if (config_.target_fps == 120U) {
+        pacing_preset_ = FramePacingPreset::Fps120;
+    } else if (config_.target_fps == 240U) {
+        pacing_preset_ = FramePacingPreset::Fps240;
+    } else {
+        pacing_preset_ = FramePacingPreset::Uncapped;
+    }
 
     time_ = TimeStep{};
     time_.fixed_delta_seconds =
@@ -141,6 +191,7 @@ int Application::run() {
             ? config_.fixed_timestep
             : 0.0F;
     config_.fixed_timestep = time_.fixed_delta_seconds;
+    fps_counter_.reset();
 
     on_init();
 
@@ -192,6 +243,7 @@ bool Application::step_frame() {
     time_.delta_seconds = dt;
     time_.elapsed_seconds += static_cast<f64>(dt);
     ++time_.frame_count;
+    time_.fps = fps_counter_.sample(raw_dt);
 
     input_->begin_frame();
     window_->poll_events(*input_, &events_);

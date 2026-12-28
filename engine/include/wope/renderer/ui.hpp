@@ -74,6 +74,10 @@ void draw_banner(Renderer& renderer, const BannerState& banner, f32 center_x, f3
 void draw_net_telemetry_badge(Renderer& renderer, Vec2 pos, u32 rtt_ms, u32 rollbacks, u32 desyncs,
                               Color ok_color, Color warn_color, Color bg_color);
 
+/// Renders a compact auto-sized FPS + frame-pacing mode badge (`120FPS 120`, `---FPS VSYNC`, etc.).
+void draw_fps_badge(Renderer& renderer, Vec2 pos, u32 fps, std::string_view mode_label,
+                    Color bg_color, Color border_color, Color text_color);
+
 struct LobbyOverlayConfig {
     RectF panel_rect{24.0F, 32.0F, 240.0F, 180.0F};
     std::string_view title{"ONLINE MULTIPLAYER LOBBY"};

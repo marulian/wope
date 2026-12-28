@@ -245,8 +245,7 @@ CarVisualPose3D F1Racer3DRenderer::interpolated_car_pose(entt::entity entity,
     }
 
     out.pos = wope::lerp(prev.prev_pos, curr_pos, t);
-    const wope::f32 delta_heading = wope::wrapped_delta(prev.prev_heading, phys.heading, kTwoPi);
-    out.heading = f1_racer::wrap_angle(prev.prev_heading + delta_heading * t);
+    out.heading = wope::components::interpolate_heading(prev.prev_heading, phys.heading, t);
     out.layer = (t < 0.5F) ? prev.prev_layer : phys.layer;
 
     const wope::f32 eval_y = world_deck_y(track, out.pos, out.layer, &out.pitch, out.heading);

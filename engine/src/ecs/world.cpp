@@ -1,5 +1,7 @@
 #include "wope/ecs/world.hpp"
 
+#include "wope/ecs/components/transform.hpp"
+
 namespace wope::ecs {
 
 World::World() {
@@ -18,6 +20,32 @@ const TimeStep& World::time() const noexcept {
     }
     static const TimeStep kDefault{};
     return kDefault;
+}
+
+void World::capture_previous_transforms() noexcept {
+    auto view = registry_.view<const components::TransformComponent,
+                               components::PreviousTransformComponent>();
+    for (auto entity : view) {
+        const auto& tf = view.get<const components::TransformComponent>(entity);
+        auto& prev = view.get<components::PreviousTransformComponent>(entity);
+        prev.position = tf.position;
+        prev.rotation = tf.rotation;
+        prev.scale = tf.scale;
+        prev.snap = false;
+    }
+}
+
+void World::snap_previous_transforms() noexcept {
+    auto view = registry_.view<const components::TransformComponent,
+                               components::PreviousTransformComponent>();
+    for (auto entity : view) {
+        const auto& tf = view.get<const components::TransformComponent>(entity);
+        auto& prev = view.get<components::PreviousTransformComponent>(entity);
+        prev.position = tf.position;
+        prev.rotation = tf.rotation;
+        prev.scale = tf.scale;
+        prev.snap = true;
+    }
 }
 
 Entity World::create_entity() {
