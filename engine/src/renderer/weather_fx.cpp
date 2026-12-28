@@ -7,6 +7,7 @@
 #include "wope/core/rng.hpp"
 #include "wope/ecs/components/camera.hpp"
 #include "wope/renderer/pixel_buffer.hpp"
+#include "wope/renderer/render_types.hpp"
 #include "wope/renderer/renderer.hpp"
 #include "wope/renderer/ui.hpp"
 
@@ -461,13 +462,6 @@ void draw_screen_danger_vignette(Renderer& renderer, const RectF& viewport, f32 
     ui::draw_border_flash(renderer, clamped_area, effective > 0.55F ? 2.0F : 1.0F, color);
 
     // Ordered 4x4 Bayer-dithered fade along all 4 perimeter strips aligned to `cell` boundaries.
-    constexpr std::array<u8, 16> kBayer4x4 = {
-        0U,  8U,  2U,  10U,
-        12U, 4U,  14U, 6U,
-        3U,  11U, 1U,  9U,
-        15U, 7U,  13U, 5U,
-    };
-
     const f32 inv_band = 1.0F / static_cast<f32>(band);
 
     const auto flush_run = [&](i32 run_start, i32 run_end, i32 ly, i32 cell_h) {
@@ -487,7 +481,7 @@ void draw_screen_danger_vignette(Renderer& renderer, const RectF& viewport, f32 
 
     const auto draw_strip = [&](i32 lx0, i32 ly0, i32 lx1, i32 ly1) {
         for (i32 ly = ly0; ly < ly1; ly += cell) {
-            const u32 by = (static_cast<u32>(ly / cell) & 3U) * 4U;
+            const u32 cell_y = static_cast<u32>(ly / cell);
             const i32 cell_h = std::min(cell, ly1 - ly);
             const i32 dy = std::min(ly, height - (ly + cell_h));
             i32 run_start = -1;
@@ -501,8 +495,8 @@ void draw_screen_danger_vignette(Renderer& renderer, const RectF& viewport, f32 
                 if (edge_dist < band) {
                     const f32 edge_t = 1.0F - static_cast<f32>(edge_dist) * inv_band;
                     const f32 cov = std::clamp(edge_t * edge_t * effective * 0.92F, 0.0F, 1.0F);
-                    const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
-                    lit = (level > 0U && kBayer4x4[by + (static_cast<u32>(lx / cell) & 3U)] < level);
+                    const u8 level = static_cast<u8>(std::floor(cov * 16.0F + 0.5F));
+                    lit = wope::bayer4x4_pass(static_cast<u32>(lx / cell), cell_y, level);
                 }
 
                 if (lit) {

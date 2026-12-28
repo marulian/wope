@@ -1,4 +1,5 @@
 #include "wope/wope.hpp"
+#include "promo_2d_ecs_test.hpp"
 
 #include <array>
 #include <chrono>
@@ -5317,6 +5318,8 @@ int main() {
             return 125;
         }
     }
+
+    run_promo_2d_ecs_tests();
 
     return 0;
 }
