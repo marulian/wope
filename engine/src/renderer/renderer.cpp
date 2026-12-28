@@ -127,8 +127,8 @@ bool Renderer::set_vsync(VSyncMode mode) noexcept {
         return true;
     }
 
-    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[Renderer] SDL_SetRenderVSync(%d) failed: %s",
-                requested, SDL_GetError());
+    Log::write(LogLevel::Warn, "Renderer",
+               "SDL_SetRenderVSync failed: " + std::string(SDL_GetError()));
 
     if (mode == VSyncMode::Adaptive) {
         if (SDL_SetRenderVSync(impl_->renderer, 1)) {
@@ -137,9 +137,9 @@ bool Renderer::set_vsync(VSyncMode mode) noexcept {
             config_.adaptive_vsync = false;
             return true;
         }
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[Renderer] Adaptive VSync fallback SDL_SetRenderVSync(1) failed: %s",
-                    SDL_GetError());
+        Log::write(LogLevel::Warn, "Renderer",
+                   "Adaptive VSync fallback SDL_SetRenderVSync(1) failed: " +
+                       std::string(SDL_GetError()));
     }
 
     return false;

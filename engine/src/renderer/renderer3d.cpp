@@ -874,6 +874,8 @@ void OrbitCameraRig3D::capture_previous() noexcept {
     prev_distance_ = distance_;
     prev_fov_deg_ = fov_deg_;
     prev_focus_ = current_focus_;
+    prev_trauma_ = trauma_;
+    prev_shake_clock_ = shake_clock_;
 }
 
 void OrbitCameraRig3D::snap_to_target() noexcept {
@@ -956,10 +958,19 @@ Camera3D OrbitCameraRig3D::build_camera(f32 alpha) const noexcept {
     const Vec3 prev_focus = is_finite_vec3(prev_focus_) ? prev_focus_ : curr_focus;
     Vec3 target = lerp(prev_focus, curr_focus, t);
 
-    if (trauma_ > 0.001F && std::isfinite(shake_amplitude_) && shake_amplitude_ > 0.0F) {
-        const f32 mag = trauma_ * trauma_ * shake_amplitude_;
-        target.x += std::sin(shake_clock_ * 58.0F) * mag;
-        target.z += std::cos(shake_clock_ * 47.0F) * mag;
+    const f32 curr_trauma = std::isfinite(trauma_) ? std::clamp(trauma_, 0.0F, 1.0F) : 0.0F;
+    const f32 prev_trauma =
+        std::isfinite(prev_trauma_) ? std::clamp(prev_trauma_, 0.0F, 1.0F) : curr_trauma;
+    const f32 interp_trauma = prev_trauma + (curr_trauma - prev_trauma) * t;
+    const f32 curr_shake_clk = std::isfinite(shake_clock_) ? shake_clock_ : 0.0F;
+    const f32 prev_shake_clk =
+        std::isfinite(prev_shake_clock_) ? prev_shake_clock_ : curr_shake_clk;
+    const f32 interp_shake_clk = prev_shake_clk + (curr_shake_clk - prev_shake_clk) * t;
+
+    if (interp_trauma > 0.001F && std::isfinite(shake_amplitude_) && shake_amplitude_ > 0.0F) {
+        const f32 mag = interp_trauma * interp_trauma * shake_amplitude_;
+        target.x += std::sin(interp_shake_clk * 58.0F) * mag;
+        target.z += std::cos(interp_shake_clk * 47.0F) * mag;
     }
 
     const f32 pitch_rad = interp_pitch * kDegToRad;

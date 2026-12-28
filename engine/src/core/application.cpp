@@ -54,6 +54,7 @@ void Application::set_target_fps(u32 fps) noexcept {
 }
 
 bool Application::set_vsync(VSyncMode mode) noexcept {
+    next_frame_deadline_ns_ = 0ULL;
     config_.vsync = (mode != VSyncMode::Disabled);
     config_.adaptive_vsync = (mode == VSyncMode::Adaptive);
     if (renderer_ == nullptr) {
@@ -80,10 +81,21 @@ void Application::set_fixed_timestep(f32 dt) noexcept {
     const f32 safe_dt = (std::isfinite(dt) && dt > 0.0F) ? dt : 0.0F;
     config_.fixed_timestep = safe_dt;
     time_.fixed_delta_seconds = safe_dt;
-    if (safe_dt <= 0.0F) {
+    const f64 fixed_step_ns = compute_fixed_step_ns(safe_dt);
+    if (fixed_step_ns <= 0.0) {
         accumulator_ns_ = 0.0;
         time_.accumulator_seconds = 0.0;
         time_.interpolation_alpha = 1.0F;
+    } else {
+        if (accumulator_ns_ >= fixed_step_ns) {
+            accumulator_ns_ = std::fmod(accumulator_ns_, fixed_step_ns);
+        }
+        if (accumulator_ns_ < 0.0) {
+            accumulator_ns_ = 0.0;
+        }
+        time_.accumulator_seconds = accumulator_ns_ / kNanosecondsPerSecond;
+        time_.interpolation_alpha =
+            static_cast<f32>(std::clamp(accumulator_ns_ / fixed_step_ns, 0.0, 1.0));
     }
 }
 
@@ -212,6 +224,7 @@ bool Application::step_frame() {
         time_.interpolation_alpha =
             static_cast<f32>(std::clamp(accumulator_ns_ / fixed_step_ns, 0.0, 1.0));
     } else {
+        input_->consume_fixed_tick();
         accumulator_ns_ = 0.0;
         time_.fixed_steps_this_frame = 0U;
         time_.accumulator_seconds = 0.0;
@@ -226,7 +239,11 @@ bool Application::step_frame() {
     renderer_->end_frame();
 
 #ifndef __EMSCRIPTEN__
-    if (config_.target_fps > 0U && window_->is_open()) {
+    const bool allow_software_pace =
+        (config_.target_fps > 0U && window_->is_open()) &&
+        (vsync_mode() == VSyncMode::Disabled ||
+         static_cast<f32>(config_.target_fps) < window_->display_refresh_rate() - 2.0F);
+    if (allow_software_pace) {
         const u64 frame_budget_ns = std::max<u64>(
             1ULL, static_cast<u64>(
                       std::llround(kNanosecondsPerSecond / static_cast<f64>(config_.target_fps))));
@@ -242,6 +259,8 @@ bool Application::step_frame() {
         if (next_frame_deadline_ns_ > now_after_present) {
             SDL_DelayPrecise(next_frame_deadline_ns_ - now_after_present);
         }
+    } else {
+        next_frame_deadline_ns_ = 0ULL;
     }
 #endif
 

@@ -175,9 +175,18 @@ protected:
                 state.phase == f1_racer::RacePhase::Racing ||
                 state.phase == f1_racer::RacePhase::CheckeredFlag ||
                 state.phase == f1_racer::RacePhase::Results) {
+                const wope::u64 rb_before =
+                    (online_.rollback() != nullptr) ? online_.rollback()->stats().rollback_count
+                                                    : 0ULL;
                 const wope::PlayerInputFrame local_frame =
                     f1_racer::sample_local_f1_input(input());
                 const bool stepped = online_.fixed_step(local_frame, fixed_dt);
+                const wope::u64 rb_after =
+                    (online_.rollback() != nullptr) ? online_.rollback()->stats().rollback_count
+                                                    : 0ULL;
+                if (rb_after > rb_before) {
+                    renderer3d_.capture_previous_state(reg);
+                }
                 if (stepped) {
                     if (state.phase != f1_racer::RacePhase::Results) {
                         f1_sim_.decay_visual_timers(fixed_dt);
@@ -538,6 +547,8 @@ protected:
                 resuming ? f1_racer::RacePhase::Racing : f1_racer::RacePhase::Paused;
             if (resuming) {
                 renderer3d_.capture_previous_state(reg);
+            } else {
+                paused_render_alpha_ = time().interpolation_alpha;
             }
             sync_weather_ambience(state);
             events().enqueue<f1_racer::SfxEvent>(
@@ -590,7 +601,9 @@ protected:
         auto& reg = scene_.world().registry();
         const auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
         const wope::f32 render_alpha =
-            is_sim_stepping_phase(state) ? time().interpolation_alpha : 1.0F;
+            is_sim_stepping_phase(state)
+                ? time().interpolation_alpha
+                : (state.phase == f1_racer::RacePhase::Paused ? paused_render_alpha_ : 1.0F);
 
         // Pass 1: CPU 3D software rasterization into 480x336 viewport buffer.
         renderer3d_.render(reg, track_, state, player_entity_, render_alpha);
@@ -1230,7 +1243,7 @@ private:
             std::snprintf(buf, sizeof(buf), "---FPS %s",
                           frame_pacing_short_label(frame_pacing_mode_));
         }
-        draw_panel(renderer(), {6.0F, static_cast<wope::f32>(kHudHeight) + 23.0F, 82.0F, 13.0F},
+        draw_panel(renderer(), {6.0F, static_cast<wope::f32>(kHudHeight) + 23.0F, 90.0F, 13.0F},
                    kPanelBg, kPanelBorder);
         wope::draw_pixel_text(renderer(), {10.0F, static_cast<wope::f32>(kHudHeight) + 26.0F}, buf,
                               kTextMuted, 1);
@@ -1880,6 +1893,7 @@ private:
     wope::f32 thunder_timer_{0.0F};
     wope::f32 lightning_flash_timer_{0.0F};
     FramePacingMode frame_pacing_mode_{FramePacingMode::VSync};
+    wope::f32 paused_render_alpha_{1.0F};
     wope::f32 fps_accum_sec_{0.0F};
     wope::u32 fps_accum_frames_{0U};
     wope::u32 displayed_fps_{0U};

@@ -709,6 +709,15 @@ void test_high_fps_interpolation_and_camera_phase_lock() {
             CHECK(wope::length(rel_a - expected_rel) < 1.0e-3F);
         }
 
+        // Pausing mid-race must keep camera focus anchored (no forward drift) while still allowing preset blends.
+        st.phase = f1_racer::RacePhase::Paused;
+        const wope::Vec3 paused_focus_start = ren.camera_rig().current_focus();
+        for (int f = 0; f < 20; ++f) {
+            ren.update_visuals(1.0F / 120.0F, fix.reg, fix.track, st, player);
+        }
+        const wope::Vec3 paused_focus_after = ren.camera_rig().current_focus();
+        CHECK(wope::length(paused_focus_after - paused_focus_start) < 1.0e-4F);
+
         // Showcase menu camera still orbits smoothly during render-rate update_visuals without fixed_update.
         st.phase = f1_racer::RacePhase::CircuitSelect;
         ren.snap_all();
