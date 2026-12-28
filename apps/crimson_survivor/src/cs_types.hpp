@@ -51,6 +51,7 @@ inline constexpr wope::u32 kMaxUpgradeChoices = 3U;
 inline constexpr wope::u32 kMaxActiveEnemies = 160U;
 inline constexpr wope::u32 kMaxGroundGems = 220U;
 inline constexpr wope::u32 kMaxTorches = 14U;
+inline constexpr wope::u32 kMaxDestructibleProps = 26U;
 
 enum class GamePhase : wope::u8 {
     Title = 0,
@@ -121,6 +122,22 @@ enum class PickupKind : wope::u8 {
     Count = 4,
 };
 
+enum class DestructiblePropKind : wope::u8 {
+    TorchBrazier = 0,
+    WoodenCrate = 1,
+    CursedBarrel = 2,
+    BoneUrn = 3,
+    CrackedGravestone = 4,
+    Count = 5,
+};
+
+enum class DestructibleState : wope::u8 {
+    Intact = 0,
+    Damaged = 1,
+    Breaking = 2,
+    Rubble = 3,
+};
+
 enum class TileId : wope::u16 {
     Cobble = 0,
     CobbleCracked = 1,
@@ -158,6 +175,8 @@ enum class SfxKind : wope::u8 {
     BossDash = 20,
     Victory = 21,
     GameOver = 22,
+    PropBreak = 23,
+    BarrelExplode = 24,
 };
 
 struct SfxEvent {
@@ -250,6 +269,45 @@ struct FireballExplosionFx {
     wope::f32 life{0.75F};
     wope::f32 max_life{0.75F};
     wope::f32 spin{0.0F};
+};
+
+struct RadialBurstFx {
+    wope::Vec2 center{0.0F, 0.0F};
+    wope::f32 inner_r{4.0F};
+    wope::f32 outer_r{22.0F};
+    wope::u32 ray_count{10U};
+    wope::f32 phase{0.0F};
+    wope::Color color{255U, 232U, 152U, 255U};
+    wope::f32 life{0.18F};
+    wope::f32 max_life{0.18F};
+};
+
+struct SmokePuffFx {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::Vec2 vel{0.0F, -11.0F};
+    wope::f32 age{0.0F};
+    wope::f32 max_life{2.0F};
+    wope::f32 sway_phase{0.0F};
+    wope::f32 sway_amp{3.5F};
+    wope::f32 radius{4.0F};
+    wope::Color dark_color{34U, 30U, 42U, 255U};
+    wope::Color mid_color{82U, 78U, 94U, 255U};
+    wope::Color light_color{154U, 152U, 168U, 255U};
+    bool flip_x{false};
+};
+
+struct ImpactFlashFx {
+    wope::Vec2 pos{0.0F, 0.0F};
+    wope::Color color{255U, 248U, 210U, 255U};
+    wope::f32 radius{7.0F};
+    wope::f32 life{0.10F};
+    wope::f32 max_life{0.10F};
+    wope::u32 seed{0U};
+};
+
+struct SpeedlinesSnapshot {
+    wope::f32 intensity{0.0F};
+    wope::Color color{235U, 246U, 255U, 255U};
 };
 
 inline constexpr std::array<HeroSpec, static_cast<wope::usize>(HeroId::Count)> kHeroSpecs = {{

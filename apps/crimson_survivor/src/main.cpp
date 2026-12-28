@@ -591,6 +591,23 @@ private:
                 audio_.play_sequence(kSeq);
                 break;
             }
+            case SfxKind::PropBreak: {
+                static constexpr std::array<ToneParams, 2> kSeq{{
+                    {300.0F, 125.0F, 0.095F, 0.14F, SynthWaveform::Noise, 0.00F},
+                    {210.0F, 95.0F, 0.075F, 0.10F, SynthWaveform::Square, 0.015F},
+                }};
+                audio_.play_sequence(kSeq, p);
+                break;
+            }
+            case SfxKind::BarrelExplode: {
+                static constexpr std::array<ToneParams, 3> kSeq{{
+                    {195.0F, 48.0F, 0.26F, 0.24F, SynthWaveform::Noise, 0.00F},
+                    {140.0F, 52.0F, 0.22F, 0.20F, SynthWaveform::Square, 0.00F},
+                    {420.0F, 110.0F, 0.14F, 0.14F, SynthWaveform::Noise, 0.04F},
+                }};
+                audio_.play_sequence(kSeq, p);
+                break;
+            }
         }
     }
 

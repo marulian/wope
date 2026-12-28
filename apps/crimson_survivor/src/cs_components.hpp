@@ -26,6 +26,7 @@ struct GameStateComponent {
     wope::f32 spawn_timer{0.0F};
     wope::f32 swarm_timer{8.0F};
     wope::f32 torch_respawn_timer{12.0F};
+    wope::f32 prop_respawn_timer{14.0F};
     bool mini_boss_spawned{false};
     bool mini_boss_defeated{false};
     bool final_boss_spawned{false};
@@ -41,6 +42,11 @@ struct GameStateComponent {
     // Screen-level feedback & banners.
     wope::f32 lightning_flash_timer{0.0F};
     wope::f32 impact_flash_timer{0.0F};
+    wope::f32 speedlines_timer{0.0F};
+    wope::f32 speedlines_max_timer{0.40F};
+    wope::f32 speedlines_intensity{0.0F};
+    wope::Color speedlines_color{235U, 246U, 255U, 255U};
+    wope::f32 boss_danger_level{0.0F};
     wope::ui::BannerState banner{};
 
     // Run telemetry: total damage dealt per weapon type.
@@ -155,10 +161,22 @@ struct PickupComponent {
     wope::f32 lifetime{45.0F};
 };
 
-struct TorchComponent {
+struct DestructiblePropComponent {
+    DestructiblePropKind kind{DestructiblePropKind::TorchBrazier};
+    DestructibleState state{DestructibleState::Intact};
     wope::f32 hp{12.0F};
+    wope::f32 max_hp{12.0F};
+    wope::f32 radius{6.5F};
     wope::f32 hit_flash_timer{0.0F};
+    wope::f32 shake_timer{0.0F};
+    wope::f32 anim_timer{0.0F};
+    wope::f32 anim_duration{0.38F};
+    wope::f32 rubble_duration{1.85F};
+    wope::f32 smoke_emit_timer{0.0F};
+    wope::f32 flicker_phase{0.0F};
     wope::u32 spawn_slot{0U};
+    bool is_torch_slot{false};
+    bool loot_spawned{false};
 };
 
 }  // namespace crimson_survivor

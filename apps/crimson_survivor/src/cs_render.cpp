@@ -55,6 +55,69 @@ void draw_icon(wope::Renderer& renderer, wope::TextureHandle icons_tex, wope::u3
     return std::string(buf);
 }
 
+void draw_cutout_smoke_puff(wope::Renderer& renderer, Vec2 center, const SmokePuffFx& puff) {
+    const wope::f32 t = std::clamp(puff.age / std::max(0.05F, puff.max_life), 0.0F, 1.0F);
+    const wope::f32 r_f = puff.radius * (0.78F + 0.55F * t);
+    const wope::i32 r = std::max<wope::i32>(2, static_cast<wope::i32>(std::round(r_f)));
+    const wope::f32 side = puff.flip_x ? -1.0F : 1.0F;
+    const wope::i32 cx = static_cast<wope::i32>(std::round(center.x));
+    const wope::i32 cy = static_cast<wope::i32>(std::round(center.y));
+
+    if (t < 0.28F) {
+        // Dense dark rising core with secondary lobe and subtle mid-tone crest.
+        renderer.draw_circle_filled({static_cast<wope::f32>(cx), static_cast<wope::f32>(cy)}, r,
+                                    puff.dark_color);
+        renderer.draw_circle_filled(
+            {static_cast<wope::f32>(cx) + side * 2.0F, static_cast<wope::f32>(cy) - 1.0F},
+            std::max<wope::i32>(1, r - 1), puff.dark_color);
+        renderer.draw_circle_filled(
+            {static_cast<wope::f32>(cx) - side, static_cast<wope::f32>(cy) - 1.0F},
+            std::max<wope::i32>(1, r / 2), puff.mid_color);
+        return;
+    }
+
+    if (t < 0.56F) {
+        // Billowing mid-grey plume with dark underside and lightening crest.
+        renderer.draw_circle_filled(
+            {static_cast<wope::f32>(cx), static_cast<wope::f32>(cy) + 1.0F}, r, puff.dark_color);
+        renderer.draw_circle_filled({static_cast<wope::f32>(cx), static_cast<wope::f32>(cy)}, r,
+                                    puff.mid_color);
+        renderer.draw_circle_filled(
+            {static_cast<wope::f32>(cx) + side * 2.0F, static_cast<wope::f32>(cy) - 1.0F},
+            std::max<wope::i32>(1, r - 1), puff.mid_color);
+        renderer.draw_circle_filled(
+            {static_cast<wope::f32>(cx) - side, static_cast<wope::f32>(cy) - 2.0F},
+            std::max<wope::i32>(1, r / 2), puff.light_color);
+        return;
+    }
+
+    // Stages 2 & 3: Cutout Bayer-dithered thinning light smoke (strictly opaque 1:1 pixels).
+    const bool sparse = (t >= 0.80F);
+    const wope::i32 r2 = r * r;
+    for (wope::i32 dy = -r; dy <= r; ++dy) {
+        for (wope::i32 dx = -r; dx <= r; ++dx) {
+            const wope::i32 d2 = dx * dx + dy * dy;
+            if (d2 > r2) {
+                continue;
+            }
+            const wope::i32 px = cx + dx;
+            const wope::i32 py = cy + dy;
+            if (sparse) {
+                if (((px & 1) == 0) && ((py & 1) == 0)) {
+                    renderer.draw_point({static_cast<wope::f32>(px), static_cast<wope::f32>(py)},
+                                        puff.light_color);
+                }
+            } else {
+                if (((px + py) & 1) == 0) {
+                    const Color col = (dy > 1) ? puff.mid_color : puff.light_color;
+                    renderer.draw_point({static_cast<wope::f32>(px), static_cast<wope::f32>(py)},
+                                        col);
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 WorldFxRenderSystem::WorldFxRenderSystem(wope::Renderer& renderer, const CrimsonSimulation& sim,
@@ -84,20 +147,56 @@ void WorldFxRenderSystem::render_ground(entt::registry& registry,
         }
     }
 
-    // 2. Boss dash telegraphs on ground.
+    // 2. Boss dash telegraphs on ground (animated lane + pulsing shockwave target ring).
     for (const auto& tele : sim_.dash_telegraphs()) {
         const Vec2 s = wope::components::snap_to_canvas_grid(tele.start, origin);
         const Vec2 e = wope::components::snap_to_canvas_grid(tele.end, origin);
+        const wope::f32 progress =
+            1.0F - std::clamp(tele.life / std::max(0.001F, tele.max_life), 0.0F, 1.0F);
         const bool flash = (static_cast<wope::i32>(clock_sec_ * 20.0F) & 1) == 0;
         const Color c = flash ? kCrimson : kGold;
         renderer_.draw_line(s, e, c);
-        renderer_.draw_line({s.x, s.y - 2.0F}, {e.x, e.y - 2.0F}, kCrimsonDark);
-        renderer_.draw_line({s.x, s.y + 2.0F}, {e.x, e.y + 2.0F}, kCrimsonDark);
-        renderer_.draw_circle_outline(e, 8, c);
+        renderer_.draw_line({s.x, s.y - 3.0F}, {e.x, e.y - 3.0F}, kCrimsonDark);
+        renderer_.draw_line({s.x, s.y + 3.0F}, {e.x, e.y + 3.0F}, kCrimsonDark);
+        wope::fx::draw_pulse_ring(renderer_, e, 16.0F, progress, c, kWhite);
+        wope::fx::draw_dashed_circle(renderer_, e, 11.0F, c, clock_sec_ * 6.0F, 16U);
+    }
+
+    // 2b. Destructible prop ground shadows, scorch craters, and warm torch/barrel highlights.
+    const Color shadow_col{14U, 12U, 22U, 255U};
+    auto dview =
+        registry.view<const DestructiblePropComponent, const wope::components::TransformComponent>();
+    for (auto d : dview) {
+        const auto& dp = dview.get<const DestructiblePropComponent>(d);
+        const auto& tf = dview.get<const wope::components::TransformComponent>(d);
+        const Vec2 sp =
+            wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, origin);
+        if (!wope::components::is_visible_on_canvas(sp, {16.0F, 16.0F}, canvas_sz, 16.0F)) {
+            continue;
+        }
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            renderer_.draw_rect_filled(RectF{sp.x + 3.0F, sp.y + 13.0F, 10.0F, 3.0F}, shadow_col);
+            if (dp.kind == DestructiblePropKind::TorchBrazier) {
+                const wope::f32 glow_r = 9.0F + std::sin(clock_sec_ * 7.0F + dp.flicker_phase);
+                wope::fx::draw_dashed_circle(renderer_, {sp.x + 8.0F, sp.y + 12.0F}, glow_r,
+                                             Color{136U, 78U, 30U, 255U}, clock_sec_ * 1.1F, 12U);
+            } else if (dp.kind == DestructiblePropKind::CursedBarrel &&
+                       dp.state == DestructibleState::Damaged) {
+                const bool pulse = (static_cast<wope::i32>(clock_sec_ * 14.0F) & 1) == 0;
+                wope::fx::draw_dashed_circle(renderer_, {sp.x + 8.0F, sp.y + 10.0F}, 11.0F,
+                                             pulse ? kCrimson : kGold, clock_sec_ * 5.0F, 12U);
+            }
+        } else if (textures_.props.valid()) {
+            const wope::u32 decal_idx = (dp.kind == DestructiblePropKind::CursedBarrel)
+                                            ? prop_index::kScorchDecal
+                                            : prop_index::kAshDecal;
+            const RectF src = wope::components::sprite_grid_rect(decal_idx, kPropSheetCols,
+                                                                 kPropSpriteSize, kPropSpriteSize);
+            renderer_.draw_texture(textures_.props, src, RectF{sp.x, sp.y + 2.0F, 16.0F, 16.0F});
+        }
     }
 
     // 3. Ground contact shadows under player & enemies + boss occult aura ring.
-    const Color shadow_col{14U, 12U, 22U, 255U};
     if (sim_.player_entity() != entt::null && registry.valid(sim_.player_entity())) {
         const auto& ptf = registry.get<wope::components::TransformComponent>(sim_.player_entity());
         const Vec2 sp =
@@ -171,18 +270,26 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         }
     }
 
-    // 1b. Torch hit-flash indicators.
-    auto tview = registry.view<const TorchComponent, const wope::components::TransformComponent>();
-    for (auto t : tview) {
-        const auto& tc = tview.get<const TorchComponent>(t);
-        if (tc.hit_flash_timer <= 0.0F) {
+    // 1b. Destructible prop hit-flash & primed explosive barrel warning outlines.
+    auto dview =
+        registry.view<const DestructiblePropComponent, const wope::components::TransformComponent>();
+    for (auto d : dview) {
+        const auto& dp = dview.get<const DestructiblePropComponent>(d);
+        const bool primed_barrel =
+            (dp.kind == DestructiblePropKind::CursedBarrel && dp.state == DestructibleState::Damaged);
+        if (dp.hit_flash_timer <= 0.0F && !primed_barrel) {
             continue;
         }
-        const auto& tf = tview.get<const wope::components::TransformComponent>(t);
-        const Vec2 sp = wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y},
-                                                              origin);
-        if (wope::components::is_visible_on_canvas(sp, {16.0F, 16.0F}, canvas_sz, 8.0F)) {
-            renderer_.draw_rect_outline(RectF{sp.x + 3.0F, sp.y + 3.0F, 10.0F, 11.0F}, kWhite);
+        const auto& tf = dview.get<const wope::components::TransformComponent>(d);
+        const Vec2 sp =
+            wope::components::snap_to_canvas_grid({tf.position.x, tf.position.y}, origin);
+        if (!wope::components::is_visible_on_canvas(sp, {16.0F, 16.0F}, canvas_sz, 8.0F)) {
+            continue;
+        }
+        if (dp.hit_flash_timer > 0.0F) {
+            renderer_.draw_rect_outline(RectF{sp.x + 2.0F, sp.y + 2.0F, 12.0F, 12.0F}, kWhite);
+        } else if (primed_barrel && ((static_cast<wope::i32>(clock_sec_ * 12.0F) & 1) == 0)) {
+            renderer_.draw_rect_outline(RectF{sp.x + 3.0F, sp.y + 3.0F, 10.0F, 11.0F}, kGold);
         }
     }
 
@@ -261,7 +368,7 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         renderer_.draw_circle_outline(dst, static_cast<wope::i32>(bolt.radius), main_col);
     }
 
-    // 7. Multi-lobe explosions (Boss & Mini-Boss death).
+    // 7. Multi-lobe explosions (Boss, Mini-Boss & Explosive Cursed Barrels).
     for (const auto& ex : sim_.explosions()) {
         const wope::f32 prog =
             1.0F - std::clamp(ex.life / std::max(0.001F, ex.max_life), 0.0F, 1.0F);
@@ -270,8 +377,44 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
                                            ex.max_radius * 0.45F, ex.spin, prog);
     }
 
+    // 7b. Radial pixel bursts (prop shatter, crit strikes, dash launch, boss waves).
+    for (const auto& rb : sim_.radial_bursts()) {
+        const wope::f32 progress =
+            1.0F - std::clamp(rb.life / std::max(0.001F, rb.max_life), 0.0F, 1.0F);
+        const Vec2 c = wope::components::snap_to_canvas_grid(rb.center, origin);
+        if (!wope::components::is_visible_on_canvas(c, {rb.outer_r * 2.0F, rb.outer_r * 2.0F},
+                                                    canvas_sz, rb.outer_r + 8.0F)) {
+            continue;
+        }
+        const wope::f32 inner = rb.inner_r + (rb.outer_r - rb.inner_r) * (progress * 0.55F);
+        const wope::f32 outer = rb.inner_r + (rb.outer_r - rb.inner_r) * (0.45F + 0.55F * progress);
+        wope::fx::draw_radial_burst(renderer_, c, inner, outer, rb.ray_count, rb.phase, rb.color);
+    }
+
+    // 7c. Crisp weapon impact flashes.
+    for (const auto& imp : sim_.impact_flashes()) {
+        const wope::f32 remain = std::clamp(imp.life / std::max(0.001F, imp.max_life), 0.0F, 1.0F);
+        const Vec2 c = wope::components::snap_to_canvas_grid(imp.pos, origin);
+        if (!wope::components::is_visible_on_canvas(c, {20.0F, 20.0F}, canvas_sz, 16.0F)) {
+            continue;
+        }
+        const wope::f32 r = std::max(2.0F, imp.radius * remain);
+        const wope::f32 phase = static_cast<wope::f32>(imp.seed & 15U) * 0.2F;
+        wope::fx::draw_radial_burst(renderer_, c, 1.0F, r, 4U, phase, imp.color);
+        renderer_.draw_rect_filled(RectF{c.x - 1.0F, c.y - 1.0F, 2.0F, 2.0F}, kWhite);
+    }
+
     // 8. Particle bursts.
     sim_.particles().render(renderer_, origin, canvas_sz, 1.0F);
+
+    // 8b. Lingering dark-to-light rising smoke plumes from destroyed props & fallen foes.
+    for (const auto& puff : sim_.smoke_puffs()) {
+        const Vec2 c = wope::components::snap_to_canvas_grid(puff.pos, origin);
+        if (!wope::components::is_visible_on_canvas(c, {20.0F, 20.0F}, canvas_sz, 16.0F)) {
+            continue;
+        }
+        draw_cutout_smoke_puff(renderer_, c, puff);
+    }
 
     // 9. Floating damage & heal numbers.
     sim_.floating_text().render(renderer_, origin, canvas_sz, 1.0F);
@@ -324,6 +467,16 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
             const Vec2 ep = wope::components::snap_to_canvas_grid(
                 {tf.position.x + hs, tf.position.y + hs}, origin);
             renderer_.draw_circle_outline(ep, static_cast<wope::i32>(ec.radius), kCrimson);
+        }
+        for (auto d : dview) {
+            const auto& dp = dview.get<const DestructiblePropComponent>(d);
+            if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
+                continue;
+            }
+            const auto& tf = dview.get<const wope::components::TransformComponent>(d);
+            const Vec2 dp_pos = wope::components::snap_to_canvas_grid(
+                {tf.position.x + 8.0F, tf.position.y + 8.0F}, origin);
+            renderer_.draw_circle_outline(dp_pos, static_cast<wope::i32>(dp.radius), kGold);
         }
     }
 }
@@ -418,6 +571,20 @@ void render_ui_overlays(wope::Renderer& renderer, const CrimsonSimulation& sim,
     const RectF playfield{0.0F, static_cast<wope::f32>(kHudHeight),
                           static_cast<wope::f32>(kScreenWidth),
                           static_cast<wope::f32>(kPlayfieldHeight)};
+
+    // 0. Cutout-safe 2D screen SFX: action speedlines & pulsing low-HP / boss danger vignette.
+    const SpeedlinesSnapshot speed = sim.compute_speedlines_state();
+    if (speed.intensity > 0.01F) {
+        wope::fx::draw_screen_speedlines(renderer, static_cast<wope::i32>(kScreenWidth),
+                                         static_cast<wope::i32>(kScreenHeight), speed.intensity,
+                                         ui_clock_sec, speed.color);
+    }
+    const wope::f32 danger = sim.compute_danger_vignette_intensity();
+    if (danger > 0.01F) {
+        wope::fx::draw_screen_danger_vignette(renderer, static_cast<wope::i32>(kScreenWidth),
+                                              static_cast<wope::i32>(kScreenHeight), danger,
+                                              ui_clock_sec, Color{220U, 32U, 42U, 255U});
+    }
 
     // 1. Cutout-safe screen flash effects.
     if (gs.lightning_flash_timer > 0.0F) {

@@ -5,6 +5,7 @@
 #include "cs_arena.hpp"
 #include "cs_art.hpp"
 #include "cs_components.hpp"
+#include "cs_render.hpp"
 #include "cs_simulation.hpp"
 #include "cs_types.hpp"
 #include "wope/wope.hpp"
@@ -856,6 +857,382 @@ int test_new_enemy_archetypes() {
     return 0;
 }
 
+int test_destructible_props_smoke_and_vfx() {
+    using namespace crimson_survivor;
+
+    // 1. Verify all 5 destructible prop kinds x 4 progressive stages + extra decals are strict
+    // cutout pixel art with visible opaque pixels.
+    const auto props_rgba = build_props_sheet_rgba();
+    auto check_prop_cell = [&](wope::u32 cell_idx, wope::u32 min_opaque, const char* label) -> bool {
+        const wope::u32 cx = (cell_idx % kPropSheetCols) * kPropSpriteSize;
+        const wope::u32 cy = (cell_idx / kPropSheetCols) * kPropSpriteSize;
+        wope::u32 opaque = 0U;
+        for (wope::u32 y = 0U; y < kPropSpriteSize; ++y) {
+            for (wope::u32 x = 0U; x < kPropSpriteSize; ++x) {
+                const wope::usize idx =
+                    (static_cast<wope::usize>(cy + y) * kPropSheetWidth + (cx + x)) * 4U;
+                const wope::u8 a = props_rgba[idx + 3U];
+                if (a != 0U && a != 255U) {
+                    std::fprintf(stderr, "Prop cell %u (%s) has semi-transparent pixel\n", cell_idx,
+                                 label);
+                    return false;
+                }
+                if (a == 255U) {
+                    ++opaque;
+                }
+            }
+        }
+        if (opaque < min_opaque) {
+            std::fprintf(stderr, "Prop cell %u (%s) has too few opaque pixels (%u < %u)\n",
+                         cell_idx, label, opaque, min_opaque);
+            return false;
+        }
+        return true;
+    };
+
+    for (wope::u32 k = 0U; k < static_cast<wope::u32>(DestructiblePropKind::Count); ++k) {
+        const auto kind = static_cast<DestructiblePropKind>(k);
+        for (wope::u32 stage = 0U; stage < 4U; ++stage) {
+            if (!check_prop_cell(destructible_prop_sprite_index(kind, stage), 20U,
+                                 "destructible_stage")) {
+                return 110;
+            }
+        }
+    }
+    if (!check_prop_cell(prop_index::kTorchFlicker, 20U, "torch_flicker") ||
+        !check_prop_cell(prop_index::kScorchDecal, 20U, "scorch_decal") ||
+        !check_prop_cell(prop_index::kAshDecal, 12U, "ash_decal") ||
+        !check_prop_cell(prop_index::kEmberDecal, 12U, "ember_decal")) {
+        return 111;
+    }
+
+    // 2. Verify arena prop slots: 14 torches + 26 gothic props = 40 total destructibles, all on
+    // non-solid tiles, clear of spawn center, covering all 4 new prop kinds.
+    const ArenaLayout arena = build_gothic_arena();
+    if (arena.torch_slots.size() != kMaxTorches || arena.prop_slots.size() != kMaxDestructibleProps ||
+        (arena.torch_slots.size() + arena.prop_slots.size()) < 30U) {
+        std::fprintf(stderr, "Unexpected arena destructible counts (torches=%zu, props=%zu)\n",
+                     arena.torch_slots.size(), arena.prop_slots.size());
+        return 112;
+    }
+    std::array<wope::u32, static_cast<wope::usize>(DestructiblePropKind::Count)> slot_kind_counts{};
+    for (const auto& ps : arena.prop_slots) {
+        const wope::i32 tx = static_cast<wope::i32>(ps.pos.x / static_cast<wope::f32>(kTileSize));
+        const wope::i32 ty = static_cast<wope::i32>(ps.pos.y / static_cast<wope::f32>(kTileSize));
+        if (tx <= 0 || ty <= 0 || tx >= static_cast<wope::i32>(arena.width) - 1 ||
+            ty >= static_cast<wope::i32>(arena.height) - 1) {
+            std::fprintf(stderr, "Prop slot out of arena bounds (%d,%d)\n", tx, ty);
+            return 113;
+        }
+        const wope::u16 tid =
+            arena.tiles[static_cast<wope::usize>(ty) * arena.width + static_cast<wope::usize>(tx)];
+        if (tid < arena.solid_flags.size() && arena.solid_flags[tid] != 0U) {
+            std::fprintf(stderr, "Prop slot placed on solid tile (%d,%d)\n", tx, ty);
+            return 114;
+        }
+        const wope::f32 dist_from_spawn =
+            std::hypot(ps.pos.x - arena.player_spawn.x, ps.pos.y - arena.player_spawn.y);
+        if (dist_from_spawn < 64.0F) {
+            std::fprintf(stderr, "Prop slot too close to player spawn (%.1f px)\n",
+                         static_cast<double>(dist_from_spawn));
+            return 115;
+        }
+        ++slot_kind_counts[static_cast<wope::usize>(ps.kind)];
+    }
+    if (slot_kind_counts[static_cast<wope::usize>(DestructiblePropKind::WoodenCrate)] < 4U ||
+        slot_kind_counts[static_cast<wope::usize>(DestructiblePropKind::CursedBarrel)] < 4U ||
+        slot_kind_counts[static_cast<wope::usize>(DestructiblePropKind::BoneUrn)] < 4U ||
+        slot_kind_counts[static_cast<wope::usize>(DestructiblePropKind::CrackedGravestone)] < 4U) {
+        std::fprintf(stderr, "Missing destructible prop kind variety in arena layout\n");
+        return 116;
+    }
+
+    auto make_clean_sim = [](wope::ecs::World& world, wope::EventBus& events, wope::u64 seed) {
+        CrimsonSimulation sim(world.registry(), events);
+        sim.initialize_world(seed);
+        sim.start_new_run(HeroId::Hunter, seed);
+        for (wope::u32 i = 0U; i < static_cast<wope::u32>(WeaponType::Count); ++i) {
+            sim.grant_weapon_level(static_cast<WeaponType>(i), 0U);
+        }
+        sim.player().max_hp = 200.0F;
+        sim.player().hp = 200.0F;
+        sim.state().spawn_timer = 999.0F;
+        sim.state().swarm_timer = 999.0F;
+        return sim;
+    };
+
+    // 3. Initial run spawns >= 30 active destructibles spanning all 5 kinds.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 7001ULL);
+        if (sim.active_destructible_count() < 30U) {
+            std::fprintf(stderr, "Expected >= 30 active destructibles at start, got %u\n",
+                         sim.active_destructible_count());
+            return 117;
+        }
+        std::array<wope::u32, static_cast<wope::usize>(DestructiblePropKind::Count)> live_counts{};
+        for (auto e : world.registry().view<DestructiblePropComponent>()) {
+            ++live_counts[static_cast<wope::usize>(
+                world.registry().get<DestructiblePropComponent>(e).kind)];
+        }
+        for (wope::u32 k = 0U; k < static_cast<wope::u32>(DestructiblePropKind::Count); ++k) {
+            if (live_counts[k] == 0U) {
+                std::fprintf(stderr, "DestructiblePropKind %u missing from initial spawn\n", k);
+                return 118;
+            }
+        }
+    }
+
+    // 4. Progressive destruction animation (Intact -> Damaged -> Breaking -> Rubble -> Destroyed)
+    // and lingering rising smoke plumes (~1.5-2.5s).
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 7002ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const auto crate =
+            sim.spawn_destructible(DestructiblePropKind::WoodenCrate, {pc.x + 48.0F, pc.y}, 99U);
+
+        // Partial hit transitions to Damaged (cracked) state with hit flash & shake.
+        sim.damage_destructible(crate, 9.0F);
+        {
+            const auto& dp = world.registry().get<DestructiblePropComponent>(crate);
+            if (dp.state != DestructibleState::Damaged || dp.hit_flash_timer <= 0.0F ||
+                dp.shake_timer <= 0.0F || sim.impact_flashes().empty()) {
+                std::fprintf(stderr, "WoodenCrate did not enter Damaged state cleanly\n");
+                return 119;
+            }
+        }
+
+        // Lethal hit enters Breaking state (not instant delete!) + bursts + lingering smoke!
+        sim.damage_destructible(crate, 20.0F);
+        if (!world.registry().valid(crate)) {
+            std::fprintf(stderr, "WoodenCrate popped out immediately instead of animating\n");
+            return 120;
+        }
+        {
+            const auto& dp = world.registry().get<DestructiblePropComponent>(crate);
+            if (dp.state != DestructibleState::Breaking || !dp.loot_spawned) {
+                std::fprintf(stderr, "WoodenCrate did not enter Breaking state or spawn loot\n");
+                return 121;
+            }
+            if (sim.radial_bursts().empty() || sim.pulse_rings().empty() ||
+                sim.smoke_puffs().size() < 4U || sim.particles().empty()) {
+                std::fprintf(stderr, "Destructible break missing layered VFX/smoke\n");
+                return 122;
+            }
+        }
+
+        // Verify smoke plumes rise upward over time and have lingering ~1.5-2.5s max_life.
+        bool found_lingering_puff = false;
+        wope::f32 avg_y_before = 0.0F;
+        for (const auto& sp : sim.smoke_puffs()) {
+            avg_y_before += sp.pos.y;
+            if (sp.max_life >= 1.50F && sp.max_life <= 2.55F) {
+                found_lingering_puff = true;
+            }
+        }
+        avg_y_before /= static_cast<wope::f32>(sim.smoke_puffs().size());
+        if (!found_lingering_puff) {
+            std::fprintf(stderr, "Destructible smoke puffs missing 1.5-2.5s lingering duration\n");
+            return 123;
+        }
+
+        // Step ~0.50s -> transitions from Breaking to Rubble, smoke rises upward!
+        for (int f = 0; f < 30; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        if (!world.registry().valid(crate) ||
+            world.registry().get<DestructiblePropComponent>(crate).state !=
+                DestructibleState::Rubble) {
+            std::fprintf(stderr, "WoodenCrate did not transition from Breaking to Rubble\n");
+            return 124;
+        }
+        wope::f32 avg_y_after = 0.0F;
+        for (const auto& sp : sim.smoke_puffs()) {
+            avg_y_after += sp.pos.y;
+        }
+        if (sim.smoke_puffs().empty() ||
+            (avg_y_after / static_cast<wope::f32>(sim.smoke_puffs().size())) >= avg_y_before) {
+            std::fprintf(stderr, "Smoke plume did not rise upward over time\n");
+            return 125;
+        }
+
+        // Step past rubble duration (~2.1s) -> rubble entity cleans up cleanly.
+        for (int f = 0; f < 130; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        if (world.registry().valid(crate)) {
+            std::fprintf(stderr, "WoodenCrate rubble failed to clean up after duration\n");
+            return 126;
+        }
+    }
+
+    // 5. Explosive CursedBarrel deals AoE splash damage to nearby enemies and chains to props!
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 7003ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        const wope::Vec2 bpos{pc.x + 70.0F, pc.y};
+
+        const auto barrel = sim.spawn_destructible(DestructiblePropKind::CursedBarrel, bpos, 98U);
+        const auto urn =
+            sim.spawn_destructible(DestructiblePropKind::BoneUrn, {bpos.x + 28.0F, bpos.y}, 97U);
+        (void)sim.spawn_enemy(EnemyKind::Skeleton, {bpos.x - 24.0F, bpos.y});
+        (void)sim.spawn_enemy(EnemyKind::Skeleton, {bpos.x, bpos.y + 26.0F});
+
+        sim.damage_destructible(barrel, 30.0F);
+        if (sim.state().kill_count < 2U) {
+            std::fprintf(stderr,
+                         "Explosive CursedBarrel failed to AoE-kill nearby Skeletons (kills=%u)\n",
+                         sim.state().kill_count);
+            return 127;
+        }
+        if (sim.explosions().empty() || sim.radial_bursts().empty() || sim.pulse_rings().empty() ||
+            sim.smoke_puffs().size() < 6U) {
+            std::fprintf(stderr, "Explosive CursedBarrel missing fireball/shockwave/smoke VFX\n");
+            return 128;
+        }
+        if (!world.registry().valid(urn) ||
+            world.registry().get<DestructiblePropComponent>(urn).state !=
+                DestructibleState::Breaking) {
+            std::fprintf(stderr, "Explosive CursedBarrel failed to chain-break adjacent BoneUrn\n");
+            return 129;
+        }
+    }
+
+    // 6. Torch Brazier preserves loot drops and enters progressive destruction animation.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 7004ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 tpos{ptf.position.x + 48.0F, ptf.position.y + 8.0F};
+        const auto torch = sim.spawn_torch(tpos, 0U);
+        const wope::u32 gems_before = sim.active_gem_count();
+        wope::u32 pickups_before = 0U;
+        for ([[maybe_unused]] auto pk : world.registry().view<PickupComponent>()) {
+            ++pickups_before;
+        }
+
+        sim.damage_destructible(torch, 25.0F);
+        wope::u32 pickups_after = 0U;
+        for ([[maybe_unused]] auto pk : world.registry().view<PickupComponent>()) {
+            ++pickups_after;
+        }
+        if (!world.registry().valid(torch) ||
+            world.registry().get<DestructiblePropComponent>(torch).state !=
+                DestructibleState::Breaking ||
+            (pickups_after <= pickups_before && sim.active_gem_count() <= gems_before)) {
+            std::fprintf(stderr, "TorchBrazier failed to break with animation and loot drop\n");
+            return 130;
+        }
+    }
+
+    // 7. 2D Visual SFX state: Danger Vignette (low HP + boss closing in) & Speedlines (dash +
+    // level-up + boss dash).
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 7005ULL);
+
+        // Healthy & no boss -> zero danger vignette.
+        if (sim.compute_danger_vignette_intensity() > 0.01F) {
+            std::fprintf(stderr, "Expected 0 danger vignette at full HP with no boss\n");
+            return 131;
+        }
+
+        // Low player HP -> strong danger vignette.
+        sim.player().hp = sim.player().max_hp * 0.15F;
+        if (sim.compute_danger_vignette_intensity() < 0.50F) {
+            std::fprintf(stderr, "Low HP failed to activate danger vignette\n");
+            return 132;
+        }
+
+        // Restore HP and bring MiniBoss close -> boss proximity activates danger vignette!
+        sim.player().hp = sim.player().max_hp;
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+        (void)sim.spawn_enemy(EnemyKind::MiniBoss, {pc.x + 56.0F, pc.y});
+        for (int f = 0; f < 18; ++f) {
+            sim.step(PlayerInputState{}, 1.0F / 60.0F);
+        }
+        if (sim.compute_danger_vignette_intensity() < 0.35F) {
+            std::fprintf(stderr, "Closing MiniBoss failed to activate danger vignette (val=%.2f)\n",
+                         static_cast<double>(sim.compute_danger_vignette_intensity()));
+            return 133;
+        }
+
+        // Player Dash activates screen speedlines!
+        sim.step(PlayerInputState{.move_dir = {1.0F, 0.0F}, .dash_pressed = true}, 1.0F / 60.0F);
+        if (sim.compute_speedlines_state().intensity < 0.60F) {
+            std::fprintf(stderr, "Player dash failed to activate screen speedlines\n");
+            return 134;
+        }
+
+        // Level-Up draft activates golden speedlines!
+        sim.grant_xp(sim.player().xp_to_next);
+        if (sim.state().phase != GamePhase::LevelUp ||
+            sim.compute_speedlines_state().intensity < 0.50F) {
+            std::fprintf(stderr, "Level-up failed to activate speedlines\n");
+            return 135;
+        }
+    }
+
+    // 8. Headless rendering smoke check: exercise WorldFxRenderSystem (ground + world FX +
+    // multi-stage smoke puffs + radial bursts + impact flashes) and render_ui_overlays
+    // (draw_screen_speedlines + draw_screen_danger_vignette) without crash.
+    {
+        wope::ecs::World world{};
+        wope::EventBus events{};
+        auto sim = make_clean_sim(world, events, 7006ULL);
+        const auto& ptf =
+            world.registry().get<wope::components::TransformComponent>(sim.player_entity());
+        const wope::Vec2 pc{ptf.position.x + 8.0F, ptf.position.y + 8.0F};
+
+        // Trigger active barrel explosion, gravestone break, low HP danger, and dash speedlines.
+        const auto barrel =
+            sim.spawn_destructible(DestructiblePropKind::CursedBarrel, {pc.x + 40.0F, pc.y}, 95U);
+        const auto grave = sim.spawn_destructible(DestructiblePropKind::CrackedGravestone,
+                                                  {pc.x - 40.0F, pc.y}, 94U);
+        sim.damage_destructible(barrel, 40.0F);
+        sim.damage_destructible(grave, 40.0F);
+        sim.player().hp = sim.player().max_hp * 0.20F;
+        sim.step(PlayerInputState{.move_dir = {1.0F, 0.0F}, .dash_pressed = true}, 1.0F / 60.0F);
+
+        wope::Renderer dummy_renderer{};
+        SpriteAtlasHandles empty_textures{};
+        WorldFxRenderSystem fx_sys(dummy_renderer, sim, empty_textures, wope::TextureHandle{});
+        const wope::components::WorldCanvasFrame frame =
+            wope::components::compute_world_canvas_frame(
+                pc, {static_cast<wope::f32>(kScreenWidth), static_cast<wope::f32>(kPlayfieldHeight)},
+                1.0F);
+
+        // Render across multiple smoke ages (0s -> 1.8s) to cover all 4 cutout smoke stages.
+        for (int s = 0; s < 4; ++s) {
+            fx_sys.set_clock(static_cast<wope::f32>(s) * 0.55F);
+            fx_sys.render_ground(world.registry(), frame);
+            fx_sys.update(world.registry(), 1.0F / 60.0F);
+            render_hud_bar(dummy_renderer, sim, empty_textures, false);
+            render_ui_overlays(dummy_renderer, sim, empty_textures,
+                               static_cast<wope::f32>(s) * 0.55F, true);
+            for (int f = 0; f < 30; ++f) {
+                sim.step(PlayerInputState{}, 1.0F / 60.0F);
+            }
+        }
+    }
+
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -884,6 +1261,9 @@ int main() {
         return r;
     }
     if (const int r = test_new_enemy_archetypes(); r != 0) {
+        return r;
+    }
+    if (const int r = test_destructible_props_smoke_and_vfx(); r != 0) {
         return r;
     }
     std::printf("wope_crimson_survivor_test: ALL CHECKS PASSED\n");

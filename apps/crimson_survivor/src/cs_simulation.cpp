@@ -141,7 +141,7 @@ void CrimsonSimulation::clear_run_entities() {
     destroy_all(reg_.view<EnemyProjectileComponent>());
     destroy_all(reg_.view<XpGemComponent>());
     destroy_all(reg_.view<PickupComponent>());
-    destroy_all(reg_.view<TorchComponent>());
+    destroy_all(reg_.view<DestructiblePropComponent>());
 
     if (player_entity_ != entt::null && reg_.valid(player_entity_)) {
         reg_.destroy(player_entity_);
@@ -155,6 +155,9 @@ void CrimsonSimulation::clear_run_entities() {
     pulse_rings_.clear();
     dash_telegraphs_.clear();
     explosions_.clear();
+    radial_bursts_.clear();
+    smoke_puffs_.clear();
+    impact_flashes_.clear();
 }
 
 void CrimsonSimulation::start_new_run(HeroId hero, wope::u64 rng_seed) {
@@ -174,6 +177,7 @@ void CrimsonSimulation::start_new_run(HeroId hero, wope::u64 rng_seed) {
     gs.spawn_timer = 0.65F;
     gs.swarm_timer = 14.0F;
     gs.torch_respawn_timer = 16.0F;
+    gs.prop_respawn_timer = 14.0F;
 
     // Spawn player at center of gothic ritual plaza.
     const HeroSpec& spec = hero_spec(hero);
@@ -225,11 +229,17 @@ void CrimsonSimulation::start_new_run(HeroId hero, wope::u64 rng_seed) {
     inv.weapon_levels[static_cast<wope::usize>(spec.starting_weapon)] = 1U;
     inv.weapon_cooldowns[static_cast<wope::usize>(spec.starting_weapon)] = 0.25F;
 
-    // Spawn initial destructible torch braziers around the arena.
+    // Spawn initial destructible torch braziers around the arena (10 of 14 slots active).
     for (wope::u32 i = 0U; i < static_cast<wope::u32>(arena_.torch_slots.size()); ++i) {
-        if ((i % 2U) == 0U) {
+        if ((i % 3U) != 2U) {
             (void)spawn_torch(arena_.torch_slots[i], i);
         }
+    }
+
+    // Spawn abundant gothic destructible props (crates, explosive barrels, urns, gravestones).
+    for (wope::u32 i = 0U; i < static_cast<wope::u32>(arena_.prop_slots.size()); ++i) {
+        const auto& slot = arena_.prop_slots[i];
+        (void)spawn_destructible(slot.kind, slot.pos, i, false);
     }
 
     // Snap any follow camera immediately onto the newly spawned player.
@@ -299,6 +309,9 @@ void CrimsonSimulation::step(const PlayerInputState& input, wope::f32 dt) {
     if (gs.impact_flash_timer > 0.0F) {
         gs.impact_flash_timer = std::max(0.0F, gs.impact_flash_timer - dt);
     }
+    if (gs.speedlines_timer > 0.0F) {
+        gs.speedlines_timer = std::max(0.0F, gs.speedlines_timer - dt);
+    }
 
     // Keep celebration explosions / VFX animating smoothly on Victory/GameOver screens.
     if (gs.phase != GamePhase::Playing) {
@@ -335,6 +348,7 @@ void CrimsonSimulation::step(const PlayerInputState& input, wope::f32 dt) {
         return;
     }
     update_pickups_and_gems(dt);
+    update_boss_danger_level(dt);
     update_vfx(dt);
 }
 
@@ -379,15 +393,27 @@ void CrimsonSimulation::update_player(const PlayerInputState& input, wope::f32 d
         p.facing = move;
     }
 
-    // Optional Dash evade with brief i-frames and ember trail.
+    // Optional Dash evade with brief i-frames, radial launch flash, speedlines, and ember trail.
     if (input.dash_pressed && p.dash_cooldown <= 0.0F && p.dash_timer <= 0.0F) {
         p.dash_timer = kDashDuration;
         p.dash_cooldown = kDashCooldown;
         p.invuln_timer = std::max(p.invuln_timer, kDashDuration + 0.06F);
         p.dash_dir = p.is_moving ? move : p.facing;
+        const wope::Color accent = hero_spec(p.hero).accent_color;
+        const wope::Vec2 launch_pos = entity_center(tf);
         emit_sfx(SfxKind::Dash);
-        emit_burst_particles(entity_center(tf), hero_spec(p.hero).accent_color, 8U, 20.0F, 65.0F,
-                             0.25F);
+        emit_burst_particles(launch_pos, accent, 10U, 24.0F, 72.0F, 0.26F);
+        radial_bursts_.push_back(RadialBurstFx{
+            .center = launch_pos,
+            .inner_r = 3.0F,
+            .outer_r = 16.0F,
+            .ray_count = 8U,
+            .phase = std::atan2(p.dash_dir.y, p.dash_dir.x),
+            .color = accent,
+            .life = 0.14F,
+            .max_life = 0.14F,
+        });
+        trigger_speedlines(0.24F, 0.78F, accent);
     }
 
     wope::Vec2 center = entity_center(tf);
@@ -498,6 +524,16 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
         (void)spawn_enemy(EnemyKind::MiniBoss, pos);
         emit_sfx(SfxKind::BossWarning);
         wope::components::trigger_camera_shake(reg_, 0.35F, 3.0F);
+        pulse_rings_.push_back(PulseRingFx{
+            .center = pos,
+            .radius = 52.0F,
+            .color = wope::Color{246U, 88U, 96U, 255U},
+            .life = 0.38F,
+            .max_life = 0.38F,
+        });
+        emit_smoke_plume(pos, 5U, wope::Color{38U, 20U, 28U, 255U},
+                         wope::Color{96U, 36U, 48U, 255U}, wope::Color{172U, 108U, 118U, 255U},
+                         1.40F, 2.00F, 4.5F);
         trigger_banner("MINI-BOSS: BLOOD WARDEN!", 3.2F, wope::Color{252U, 84U, 96U, 255U});
     }
 
@@ -510,6 +546,27 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
         gs.lightning_flash_timer = 0.55F;
         emit_sfx(SfxKind::BossWarning, 0.82F);
         wope::components::trigger_camera_shake(reg_, 0.60F, 5.0F);
+        pulse_rings_.push_back(PulseRingFx{
+            .center = pos,
+            .radius = 78.0F,
+            .color = wope::Color{240U, 44U, 68U, 255U},
+            .life = 0.45F,
+            .max_life = 0.45F,
+        });
+        radial_bursts_.push_back(RadialBurstFx{
+            .center = pos,
+            .inner_r = 10.0F,
+            .outer_r = 44.0F,
+            .ray_count = 14U,
+            .phase = 0.2F,
+            .color = wope::Color{252U, 198U, 72U, 255U},
+            .life = 0.30F,
+            .max_life = 0.30F,
+        });
+        emit_smoke_plume(pos, 7U, wope::Color{32U, 16U, 24U, 255U},
+                         wope::Color{98U, 30U, 46U, 255U}, wope::Color{178U, 114U, 128U, 255U},
+                         1.65F, 2.35F, 5.0F);
+        trigger_speedlines(0.50F, 0.62F, wope::Color{246U, 68U, 86U, 255U});
         trigger_banner("FINAL BOSS: LORD MALAKOR AWAKENS!", 4.0F,
                        wope::Color{255U, 64U, 82U, 255U});
     }
@@ -520,20 +577,59 @@ void CrimsonSimulation::update_wave_director(wope::f32 dt) {
         gs.torch_respawn_timer = 15.0F;
         std::array<bool, kMaxTorches> occupied{};
         wope::u32 torch_count = 0U;
-        auto tview = reg_.view<TorchComponent>();
-        for (auto e : tview) {
-            const auto& tc = tview.get<TorchComponent>(e);
-            if (tc.spawn_slot < kMaxTorches) {
-                occupied[tc.spawn_slot] = true;
+        auto dview = reg_.view<DestructiblePropComponent>();
+        for (auto e : dview) {
+            const auto& dp = dview.get<DestructiblePropComponent>(e);
+            if (!dp.is_torch_slot) {
+                continue;
             }
-            ++torch_count;
+            if (dp.spawn_slot < kMaxTorches) {
+                occupied[dp.spawn_slot] = true;
+            }
+            if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+                ++torch_count;
+            }
         }
-        if (torch_count < 8U) {
+        if (torch_count < 10U) {
             const wope::u32 start = rng_.next_range(kMaxTorches);
             for (wope::u32 offset = 0U; offset < kMaxTorches; ++offset) {
                 const wope::u32 slot = (start + offset) % kMaxTorches;
                 if (!occupied[slot] && slot < arena_.torch_slots.size()) {
                     (void)spawn_torch(arena_.torch_slots[slot], slot);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Periodic replenishment of gothic environment destructibles (crates, barrels, urns, graves).
+    gs.prop_respawn_timer -= dt;
+    if (gs.prop_respawn_timer <= 0.0F) {
+        gs.prop_respawn_timer = 13.0F;
+        std::array<bool, kMaxDestructibleProps> occupied{};
+        wope::u32 prop_count = 0U;
+        auto dview = reg_.view<DestructiblePropComponent>();
+        for (auto e : dview) {
+            const auto& dp = dview.get<DestructiblePropComponent>(e);
+            if (dp.is_torch_slot) {
+                continue;
+            }
+            if (dp.spawn_slot < kMaxDestructibleProps) {
+                occupied[dp.spawn_slot] = true;
+            }
+            if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+                ++prop_count;
+            }
+        }
+        if (prop_count < 22U && !arena_.prop_slots.empty()) {
+            const wope::u32 slot_cap =
+                std::min<wope::u32>(kMaxDestructibleProps, static_cast<wope::u32>(arena_.prop_slots.size()));
+            const wope::u32 start = rng_.next_range(slot_cap);
+            for (wope::u32 offset = 0U; offset < slot_cap; ++offset) {
+                const wope::u32 slot = (start + offset) % slot_cap;
+                if (!occupied[slot]) {
+                    const auto& ps = arena_.prop_slots[slot];
+                    (void)spawn_destructible(ps.kind, ps.pos, slot, false);
                     break;
                 }
             }
@@ -1080,9 +1176,12 @@ void CrimsonSimulation::fire_whip(const ComputedPlayerStats& stats, wope::u8 lev
     for (auto e : reg_.view<EnemyComponent>()) {
         enemies.push_back(e);
     }
-    std::vector<entt::entity> torches{};
-    for (auto t : reg_.view<TorchComponent>()) {
-        torches.push_back(t);
+    std::vector<entt::entity> props{};
+    for (auto t : reg_.view<DestructiblePropComponent>()) {
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            props.push_back(t);
+        }
     }
 
     for (const auto& box : boxes) {
@@ -1116,15 +1215,19 @@ void CrimsonSimulation::fire_whip(const ComputedPlayerStats& stats, wope::u8 lev
             }
         }
 
-        for (auto t : torches) {
+        for (auto t : props) {
             if (!reg_.valid(t)) {
+                continue;
+            }
+            const auto& dp = reg_.get<DestructiblePropComponent>(t);
+            if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
                 continue;
             }
             const auto& ttf = reg_.get<wope::components::TransformComponent>(t);
             const wope::Vec2 tc = entity_center(ttf);
-            if (std::abs(tc.x - box.center.x) <= half_w + 6.0F &&
-                std::abs(tc.y - box.center.y) <= half_h + 6.0F) {
-                damage_torch(t, base_dmg);
+            if (std::abs(tc.x - box.center.x) <= half_w + dp.radius &&
+                std::abs(tc.y - box.center.y) <= half_h + dp.radius) {
+                damage_destructible(t, base_dmg);
             }
         }
     }
@@ -1276,20 +1379,28 @@ void CrimsonSimulation::pulse_garlic(const ComputedPlayerStats& stats, wope::u8 
         }
     }
 
-    std::vector<entt::entity> torches{};
-    for (auto t : reg_.view<TorchComponent>()) {
-        torches.push_back(t);
+    std::vector<entt::entity> props{};
+    for (auto t : reg_.view<DestructiblePropComponent>()) {
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            props.push_back(t);
+        }
     }
-    for (auto t : torches) {
+    for (auto t : props) {
         if (!reg_.valid(t)) {
+            continue;
+        }
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
             continue;
         }
         const auto& ttf = reg_.get<wope::components::TransformComponent>(t);
         const wope::Vec2 tc = entity_center(ttf);
         const wope::f32 dx = tc.x - pc.x;
         const wope::f32 dy = tc.y - pc.y;
-        if (dx * dx + dy * dy <= (radius + 6.0F) * (radius + 6.0F)) {
-            damage_torch(t, dmg);
+        const wope::f32 reach = radius + dp.radius;
+        if (dx * dx + dy * dy <= reach * reach) {
+            damage_destructible(t, dmg);
         }
     }
 
@@ -1375,21 +1486,29 @@ void CrimsonSimulation::update_orbitals(const ComputedPlayerStats& stats, wope::
         }
     }
 
-    std::vector<entt::entity> torches{};
-    for (auto t : reg_.view<TorchComponent>()) {
-        torches.push_back(t);
+    std::vector<entt::entity> props{};
+    for (auto t : reg_.view<DestructiblePropComponent>()) {
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            props.push_back(t);
+        }
     }
-    for (auto t : torches) {
+    for (auto t : props) {
         if (!reg_.valid(t)) {
+            continue;
+        }
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
             continue;
         }
         const auto& ttf = reg_.get<wope::components::TransformComponent>(t);
         const wope::Vec2 tc = entity_center(ttf);
+        const wope::f32 reach = 8.0F + dp.radius;
         for (const auto& orb : orbs) {
             const wope::f32 dx = tc.x - orb.pos.x;
             const wope::f32 dy = tc.y - orb.pos.y;
-            if (dx * dx + dy * dy <= 14.0F * 14.0F) {
-                damage_torch(t, dmg);
+            if (dx * dx + dy * dy <= reach * reach) {
+                damage_destructible(t, dmg);
                 break;
             }
         }
@@ -1432,6 +1551,13 @@ void CrimsonSimulation::fire_lightning(const ComputedPlayerStats& stats, wope::u
     for (auto e : reg_.view<EnemyComponent>()) {
         all_enemies.push_back(e);
     }
+    std::vector<entt::entity> all_props{};
+    for (auto t : reg_.view<DestructiblePropComponent>()) {
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            all_props.push_back(t);
+        }
+    }
 
     for (wope::u32 s = 0U; s < strike_count; ++s) {
         if (candidates.empty()) {
@@ -1464,6 +1590,9 @@ void CrimsonSimulation::fire_lightning(const ComputedPlayerStats& stats, wope::u
         }
         emit_burst_particles(strike_pos, wope::Color{164U, 234U, 255U, 255U}, 8U, 35.0F, 95.0F,
                              0.25F);
+        emit_impact_flash(strike_pos, evolved ? wope::Color{252U, 224U, 102U, 255U}
+                                              : wope::Color{170U, 236U, 255U, 255U},
+                          evolved ? 12.0F : 9.0F);
 
         for (auto e : all_enemies) {
             if (!reg_.valid(e)) {
@@ -1482,6 +1611,24 @@ void CrimsonSimulation::fire_lightning(const ComputedPlayerStats& stats, wope::u
                              {push.x * 70.0F, push.y * 70.0F}, is_direct && evolved);
             }
         }
+
+        for (auto t : all_props) {
+            if (!reg_.valid(t)) {
+                continue;
+            }
+            const auto& dp = reg_.get<DestructiblePropComponent>(t);
+            if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
+                continue;
+            }
+            const auto& dtf = reg_.get<wope::components::TransformComponent>(t);
+            const wope::Vec2 tp = entity_center(dtf);
+            const wope::f32 dx = tp.x - strike_pos.x;
+            const wope::f32 dy = tp.y - strike_pos.y;
+            const wope::f32 reach = blast_r + dp.radius;
+            if (dx * dx + dy * dy <= reach * reach) {
+                damage_destructible(t, dmg);
+            }
+        }
     }
 }
 
@@ -1498,9 +1645,12 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
     for (auto e : reg_.view<EnemyComponent>()) {
         enemies.push_back(e);
     }
-    std::vector<entt::entity> torches{};
-    for (auto t : reg_.view<TorchComponent>()) {
-        torches.push_back(t);
+    std::vector<entt::entity> props{};
+    for (auto t : reg_.view<DestructiblePropComponent>()) {
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            props.push_back(t);
+        }
     }
 
     for (auto p_ent : projs) {
@@ -1516,7 +1666,15 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
         const wope::Vec2 pos = entity_center(tf);
         const wope::i32 tx = static_cast<wope::i32>(pos.x / static_cast<wope::f32>(kTileSize));
         const wope::i32 ty = static_cast<wope::i32>(pos.y / static_cast<wope::f32>(kTileSize));
-        if (proj.lifetime <= 0.0F || tm.is_tile_solid(tx, ty)) {
+        const bool hit_wall = tm.is_tile_solid(tx, ty);
+        if (proj.lifetime <= 0.0F || hit_wall) {
+            if (hit_wall) {
+                emit_impact_flash(pos, proj.evolved ? wope::Color{252U, 214U, 82U, 255U}
+                                                    : wope::Color{174U, 214U, 246U, 255U},
+                                  5.0F);
+                emit_burst_particles(pos, wope::Color{188U, 198U, 220U, 255U}, 3U, 18.0F, 52.0F,
+                                     0.18F);
+            }
             doomed.push_back(p_ent);
             continue;
         }
@@ -1551,17 +1709,22 @@ void CrimsonSimulation::update_projectiles(wope::f32 dt) {
             continue;
         }
 
-        // Check torch collisions.
-        for (auto t : torches) {
+        // Check destructible prop collisions.
+        for (auto t : props) {
             if (!reg_.valid(t)) {
+                continue;
+            }
+            const auto& dp = reg_.get<DestructiblePropComponent>(t);
+            if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
                 continue;
             }
             const auto& ttf = reg_.get<wope::components::TransformComponent>(t);
             const wope::Vec2 tc = entity_center(ttf);
             const wope::f32 dx = tc.x - pos.x;
             const wope::f32 dy = tc.y - pos.y;
-            if (dx * dx + dy * dy <= (proj.radius + 6.0F) * (proj.radius + 6.0F)) {
-                damage_torch(t, proj.damage);
+            const wope::f32 reach = proj.radius + dp.radius;
+            if (dx * dx + dy * dy <= reach * reach) {
+                damage_destructible(t, proj.damage);
                 --proj.pierce_left;
                 if (proj.pierce_left <= 0) {
                     doomed.push_back(p_ent);
@@ -1822,6 +1985,23 @@ void CrimsonSimulation::update_enemies(wope::f32 dt) {
                 ec.ai_timer -= dt;
                 if (ec.ai_timer <= 0.0F && dist < 190.0F) {
                     ec.ai_timer = 2.2F;
+                    pulse_rings_.push_back(PulseRingFx{
+                        .center = pos,
+                        .radius = 30.0F,
+                        .color = wope::Color{246U, 90U, 96U, 255U},
+                        .life = 0.24F,
+                        .max_life = 0.24F,
+                    });
+                    radial_bursts_.push_back(RadialBurstFx{
+                        .center = pos,
+                        .inner_r = 8.0F,
+                        .outer_r = 24.0F,
+                        .ray_count = 6U,
+                        .phase = std::atan2(dir.y, dir.x),
+                        .color = wope::Color{252U, 198U, 74U, 255U},
+                        .life = 0.16F,
+                        .max_life = 0.16F,
+                    });
                     const wope::f32 base_ang = std::atan2(dir.y, dir.x);
                     for (wope::i32 k = 0; k < 6; ++k) {
                         const wope::f32 ang = base_ang + static_cast<wope::f32>(k) * (wope::kTwoPi / 6.0F);
@@ -1971,6 +2151,20 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
             .life = 0.40F,
             .max_life = 0.40F,
         });
+        radial_bursts_.push_back(RadialBurstFx{
+            .center = pos,
+            .inner_r = 10.0F,
+            .outer_r = 46.0F,
+            .ray_count = 14U,
+            .phase = 0.15F,
+            .color = wope::Color{255U, 108U, 96U, 255U},
+            .life = 0.28F,
+            .max_life = 0.28F,
+        });
+        emit_smoke_plume(pos, 6U, wope::Color{36U, 16U, 24U, 255U},
+                         wope::Color{110U, 32U, 48U, 255U}, wope::Color{184U, 114U, 126U, 255U},
+                         1.50F, 2.20F, 5.0F);
+        trigger_speedlines(0.42F, 0.65F, wope::Color{248U, 74U, 92U, 255U});
     } else if (boss.phase == 2U && hp_ratio <= 0.30F) {
         boss.phase = 3U;
         boss.attack_state = 0U;
@@ -1981,6 +2175,27 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
         wope::components::trigger_camera_shake(reg_, 0.55F, 5.0F);
         trigger_banner("MALAKOR PHASE III: CRIMSON ECLIPSE!", 3.2F,
                        wope::Color{255U, 54U, 66U, 255U});
+        pulse_rings_.push_back(PulseRingFx{
+            .center = pos,
+            .radius = 96.0F,
+            .color = wope::Color{252U, 198U, 72U, 255U},
+            .life = 0.46F,
+            .max_life = 0.46F,
+        });
+        radial_bursts_.push_back(RadialBurstFx{
+            .center = pos,
+            .inner_r = 12.0F,
+            .outer_r = 56.0F,
+            .ray_count = 16U,
+            .phase = 0.0F,
+            .color = wope::Color{252U, 212U, 88U, 255U},
+            .life = 0.32F,
+            .max_life = 0.32F,
+        });
+        emit_smoke_plume(pos, 8U, wope::Color{32U, 14U, 22U, 255U},
+                         wope::Color{128U, 34U, 52U, 255U}, wope::Color{214U, 146U, 110U, 255U},
+                         1.65F, 2.40F, 5.5F);
+        trigger_speedlines(0.55F, 0.80F, wope::Color{252U, 198U, 72U, 255U});
         // Unleash an immediate 12-orb Blood Nova!
         for (wope::i32 k = 0; k < 12; ++k) {
             const wope::f32 ang = static_cast<wope::f32>(k) * (wope::kTwoPi / 12.0F);
@@ -2034,7 +2249,7 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
 
         if (boss.state_timer <= 0.0F) {
             if (boss.phase >= 2U) {
-                // Enter telegraphed Crimson Dash!
+                // Enter telegraphed Crimson Dash with warning shockwave!
                 boss.attack_state = 1U;
                 boss.state_timer = (boss.phase == 3U) ? 0.55F : 0.68F;
                 boss.dash_target = {
@@ -2047,6 +2262,13 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
                     .end = boss.dash_target,
                     .life = boss.state_timer,
                     .max_life = boss.state_timer,
+                });
+                pulse_rings_.push_back(PulseRingFx{
+                    .center = pos,
+                    .radius = 44.0F,
+                    .color = wope::Color{252U, 206U, 72U, 255U},
+                    .life = 0.34F,
+                    .max_life = 0.34F,
                 });
             } else {
                 // Phase 1 transitions into a short radial spiral cast.
@@ -2065,6 +2287,24 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
             boss.state_timer = 0.44F;
             emit_sfx(SfxKind::BossDash);
             wope::components::trigger_camera_shake(reg_, 0.18F, 2.5F);
+            pulse_rings_.push_back(PulseRingFx{
+                .center = pos,
+                .radius = 48.0F,
+                .color = wope::Color{242U, 54U, 76U, 255U},
+                .life = 0.26F,
+                .max_life = 0.26F,
+            });
+            radial_bursts_.push_back(RadialBurstFx{
+                .center = pos,
+                .inner_r = 8.0F,
+                .outer_r = 32.0F,
+                .ray_count = 10U,
+                .phase = std::atan2(boss.dash_vel.y, boss.dash_vel.x),
+                .color = wope::Color{255U, 96U, 108U, 255U},
+                .life = 0.18F,
+                .max_life = 0.18F,
+            });
+            trigger_speedlines(0.42F, 0.68F, wope::Color{244U, 62U, 82U, 255U});
         }
     } else if (boss.attack_state == 2U) {
         // High-speed crimson dash lunge!
@@ -2079,8 +2319,20 @@ void CrimsonSimulation::update_final_boss(entt::entity entity, EnemyComponent& e
                 .size = 3U,
             });
         }
+        if ((state().tick_count % 4U) == 0U) {
+            emit_smoke_plume(pos, 1U, wope::Color{38U, 18U, 26U, 255U},
+                             wope::Color{104U, 34U, 48U, 255U}, wope::Color{178U, 114U, 128U, 255U},
+                             0.75F, 1.15F, 4.0F);
+        }
         if (boss.state_timer <= 0.0F) {
-            // Release a crimson ring on dash end, then move into spiral cast or stalk.
+            // Release a crimson shockwave + ring on dash end, then move into spiral cast or stalk.
+            pulse_rings_.push_back(PulseRingFx{
+                .center = pos,
+                .radius = 52.0F,
+                .color = wope::Color{242U, 54U, 76U, 255U},
+                .life = 0.30F,
+                .max_life = 0.30F,
+            });
             const wope::i32 ring_n = (boss.phase == 3U) ? 10 : 6;
             for (wope::i32 k = 0; k < ring_n; ++k) {
                 const wope::f32 ang = static_cast<wope::f32>(k) * (wope::kTwoPi / static_cast<wope::f32>(ring_n));
@@ -2145,11 +2397,28 @@ void CrimsonSimulation::damage_enemy(entt::entity entity, wope::f32 amount,
         is_crit ? wope::Color{252U, 214U, 66U, 255U} : wope::Color{245U, 245U, 250U, 255U},
         is_crit);
 
+    const wope::Color flash_col =
+        is_crit ? wope::Color{252U, 224U, 96U, 255U} : wope::Color{248U, 244U, 252U, 255U};
+    emit_impact_flash(pos, flash_col, is_crit ? 9.5F : 6.0F);
+    if (is_crit) {
+        radial_bursts_.push_back(RadialBurstFx{
+            .center = pos,
+            .inner_r = 3.0F,
+            .outer_r = 14.0F,
+            .ray_count = 6U,
+            .phase = rng_.next_unit_f32() * wope::kTwoPi,
+            .color = wope::Color{252U, 214U, 66U, 255U},
+            .life = 0.12F,
+            .max_life = 0.12F,
+        });
+    }
+
     if (ec.hp <= 0.0F) {
         const EnemyComponent copy = ec;
         kill_enemy(entity, copy, pos);
     } else {
-        emit_burst_particles(pos, wope::Color{224U, 54U, 72U, 255U}, 3U, 25.0F, 65.0F, 0.22F);
+        emit_burst_particles(pos, wope::Color{224U, 54U, 72U, 255U}, is_crit ? 5U : 3U, 25.0F,
+                             65.0F, 0.22F);
         emit_sfx(SfxKind::EnemyHit, is_crit ? 1.25F : 1.0F);
     }
 }
@@ -2162,19 +2431,40 @@ void CrimsonSimulation::kill_enemy(entt::entity entity, const EnemyComponent& en
     ++gs.kill_count;
 
     wope::Color burst_col{232U, 218U, 196U, 255U};
+    wope::Color smoke_dark{38U, 34U, 46U, 255U};
+    wope::Color smoke_mid{86U, 82U, 98U, 255U};
+    wope::Color smoke_light{156U, 154U, 170U, 255U};
     if (enemy.kind == EnemyKind::Ghost) {
         burst_col = wope::Color{170U, 208U, 252U, 255U};
+        smoke_dark = wope::Color{44U, 52U, 96U, 255U};
+        smoke_mid = wope::Color{96U, 134U, 198U, 255U};
+        smoke_light = wope::Color{178U, 214U, 252U, 255U};
     } else if (enemy.kind == EnemyKind::BloatFiend) {
         burst_col = wope::Color{168U, 242U, 92U, 255U};
+        smoke_dark = wope::Color{38U, 66U, 34U, 255U};
+        smoke_mid = wope::Color{94U, 158U, 62U, 255U};
+        smoke_light = wope::Color{178U, 232U, 122U, 255U};
     } else if (enemy.kind == EnemyKind::InfernalSkull) {
         burst_col = wope::Color{250U, 142U, 46U, 255U};
+        smoke_dark = wope::Color{42U, 24U, 24U, 255U};
+        smoke_mid = wope::Color{116U, 54U, 36U, 255U};
+        smoke_light = wope::Color{198U, 134U, 88U, 255U};
     } else if (enemy.kind == EnemyKind::Necromancer) {
         burst_col = wope::Color{110U, 214U, 255U, 255U};
-    } else if (enemy.kind == EnemyKind::VampireSpawn) {
+        smoke_dark = wope::Color{46U, 28U, 72U, 255U};
+        smoke_mid = wope::Color{96U, 78U, 168U, 255U};
+        smoke_light = wope::Color{154U, 214U, 252U, 255U};
+    } else if (enemy.kind == EnemyKind::VampireSpawn || enemy.is_boss) {
         burst_col = wope::Color{232U, 54U, 82U, 255U};
+        smoke_dark = wope::Color{42U, 18U, 28U, 255U};
+        smoke_mid = wope::Color{112U, 38U, 56U, 255U};
+        smoke_light = wope::Color{188U, 118U, 132U, 255U};
     }
-    emit_burst_particles(pos, burst_col, enemy.is_boss ? 28U : 7U, 30.0F,
-                         enemy.is_boss ? 130.0F : 85.0F, enemy.is_boss ? 0.65F : 0.32F);
+    emit_burst_particles(pos, burst_col, enemy.is_boss ? 28U : 8U, 30.0F,
+                         enemy.is_boss ? 130.0F : 85.0F, enemy.is_boss ? 0.65F : 0.34F);
+    emit_smoke_plume(pos, enemy.is_boss ? 7U : 2U, smoke_dark, smoke_mid, smoke_light,
+                     enemy.is_boss ? 1.65F : 0.85F, enemy.is_boss ? 2.45F : 1.35F,
+                     enemy.is_boss ? 5.5F : 3.5F);
     emit_sfx(SfxKind::EnemyDie, enemy.is_boss ? 0.65F : (0.92F + rng_.next_unit_f32() * 0.16F));
 
     if (enemy.kind == EnemyKind::FinalBoss) {
@@ -2379,47 +2669,421 @@ entt::entity CrimsonSimulation::spawn_pickup(wope::Vec2 pos, PickupKind kind) {
 }
 
 entt::entity CrimsonSimulation::spawn_torch(wope::Vec2 pos, wope::u32 slot_index) {
+    return spawn_destructible(DestructiblePropKind::TorchBrazier, pos, slot_index, true);
+}
+
+entt::entity CrimsonSimulation::spawn_destructible(DestructiblePropKind kind, wope::Vec2 pos,
+                                                   wope::u32 slot_index, bool is_torch_slot) {
+    wope::f32 max_hp = 12.0F;
+    wope::f32 radius = 6.5F;
+    wope::f32 anim_dur = 0.36F;
+    wope::f32 rubble_dur = 1.85F;
+
+    switch (kind) {
+        case DestructiblePropKind::TorchBrazier:
+            max_hp = 10.0F;
+            radius = 6.5F;
+            anim_dur = 0.36F;
+            rubble_dur = 1.85F;
+            break;
+        case DestructiblePropKind::WoodenCrate:
+            max_hp = 16.0F;
+            radius = 7.0F;
+            anim_dur = 0.38F;
+            rubble_dur = 1.75F;
+            break;
+        case DestructiblePropKind::CursedBarrel:
+            max_hp = 14.0F;
+            radius = 7.0F;
+            anim_dur = 0.34F;
+            rubble_dur = 2.30F;
+            break;
+        case DestructiblePropKind::BoneUrn:
+            max_hp = 10.0F;
+            radius = 6.0F;
+            anim_dur = 0.32F;
+            rubble_dur = 1.65F;
+            break;
+        case DestructiblePropKind::CrackedGravestone:
+            max_hp = 24.0F;
+            radius = 7.5F;
+            anim_dur = 0.44F;
+            rubble_dur = 2.15F;
+            break;
+        default:
+            break;
+    }
+
     const auto e = reg_.create();
     reg_.emplace<wope::components::TransformComponent>(
         e, wope::components::TransformComponent{.position = {pos.x - 8.0F, pos.y - 8.0F, 0.0F}});
     reg_.emplace<wope::components::SpriteComponent>(
         e, wope::components::SpriteComponent{
                .texture = textures_.props,
-               .source_rect = prop_source_rect(prop_index::kTorch),
+               .source_rect = prop_source_rect(destructible_prop_sprite_index(kind, 0U)),
                .size = {16.0F, 16.0F},
                .sort_layer = 9,
                .visible = true,
            });
-    reg_.emplace<TorchComponent>(e, TorchComponent{.hp = 10.0F, .spawn_slot = slot_index});
+    reg_.emplace<DestructiblePropComponent>(
+        e, DestructiblePropComponent{
+               .kind = kind,
+               .state = DestructibleState::Intact,
+               .hp = max_hp,
+               .max_hp = max_hp,
+               .radius = radius,
+               .anim_duration = anim_dur,
+               .rubble_duration = rubble_dur,
+               .flicker_phase = rng_.next_unit_f32() * wope::kTwoPi,
+               .spawn_slot = slot_index,
+               .is_torch_slot = is_torch_slot,
+               .loot_spawned = false,
+           });
     return e;
 }
 
-void CrimsonSimulation::damage_torch(entt::entity entity, wope::f32 amount) {
-    if (!reg_.valid(entity) || !reg_.all_of<TorchComponent>(entity)) {
+void CrimsonSimulation::damage_destructible(entt::entity entity, wope::f32 amount) {
+    if (!reg_.valid(entity) || !reg_.all_of<DestructiblePropComponent>(entity)) {
         return;
     }
-    auto& tc = reg_.get<TorchComponent>(entity);
-    tc.hp -= amount;
-    tc.hit_flash_timer = 0.08F;
-    if (tc.hp > 0.0F) {
+    auto& dp = reg_.get<DestructiblePropComponent>(entity);
+    if (dp.state == DestructibleState::Breaking || dp.state == DestructibleState::Rubble) {
         return;
     }
+
+    dp.hp -= std::max(1.0F, amount);
+    dp.hit_flash_timer = 0.09F;
+    dp.shake_timer = 0.14F;
+
     const auto& tf = reg_.get<wope::components::TransformComponent>(entity);
     const wope::Vec2 pos = entity_center(tf);
-    reg_.destroy(entity);
 
-    emit_sfx(SfxKind::TorchBreak);
-    emit_burst_particles(pos, wope::Color{248U, 152U, 48U, 255U}, 10U, 30.0F, 85.0F, 0.35F);
+    if (dp.hp <= 0.0F) {
+        begin_destructible_break(entity);
+        return;
+    }
 
-    const wope::u32 roll = rng_.next_range(100U);
-    if (roll < 42U) {
-        (void)spawn_pickup(pos, PickupKind::RoastChicken);
-    } else if (roll < 72U) {
-        (void)spawn_pickup(pos, PickupKind::MagnetOrb);
-    } else if (roll < 90U) {
-        (void)spawn_pickup(pos, PickupKind::HolyRosary);
-    } else {
-        (void)spawn_xp_gem(pos, XpGemTier::Red);
+    // Material chip feedback on non-lethal hits.
+    wope::Color chip_col{184U, 134U, 82U, 255U};
+    switch (dp.kind) {
+        case DestructiblePropKind::TorchBrazier:
+            chip_col = wope::Color{248U, 162U, 54U, 255U};
+            break;
+        case DestructiblePropKind::WoodenCrate:
+            chip_col = wope::Color{166U, 112U, 66U, 255U};
+            break;
+        case DestructiblePropKind::CursedBarrel:
+            chip_col = wope::Color{252U, 92U, 108U, 255U};
+            break;
+        case DestructiblePropKind::BoneUrn:
+            chip_col = wope::Color{232U, 224U, 202U, 255U};
+            break;
+        case DestructiblePropKind::CrackedGravestone:
+            chip_col = wope::Color{144U, 152U, 174U, 255U};
+            break;
+        default:
+            break;
+    }
+    emit_burst_particles(pos, chip_col, 4U, 22.0F, 58.0F, 0.22F);
+    emit_impact_flash(pos, chip_col, 5.5F);
+
+    // Transition to cracked/damaged visual stage when <= 55% HP.
+    if (dp.state == DestructibleState::Intact && dp.hp <= dp.max_hp * 0.55F) {
+        dp.state = DestructibleState::Damaged;
+        if (reg_.all_of<wope::components::SpriteComponent>(entity)) {
+            auto& sp = reg_.get<wope::components::SpriteComponent>(entity);
+            sp.source_rect = prop_source_rect(destructible_prop_sprite_index(dp.kind, 1U));
+        }
+        emit_smoke_plume(pos, 1U, wope::Color{44U, 40U, 52U, 255U},
+                         wope::Color{96U, 92U, 108U, 255U}, wope::Color{166U, 164U, 178U, 255U},
+                         0.95F, 1.35F, 3.0F);
+    }
+}
+
+void CrimsonSimulation::begin_destructible_break(entt::entity entity) {
+    if (!reg_.valid(entity) || !reg_.all_of<DestructiblePropComponent>(entity)) {
+        return;
+    }
+    auto& dp = reg_.get<DestructiblePropComponent>(entity);
+    if (dp.state == DestructibleState::Breaking || dp.state == DestructibleState::Rubble) {
+        return;
+    }
+
+    const DestructiblePropKind kind = dp.kind;
+    const auto& tf = reg_.get<wope::components::TransformComponent>(entity);
+    const wope::Vec2 pos = entity_center(tf);
+
+    // Transition into multi-frame progressive destruction animation (never instant pop-out!).
+    dp.state = DestructibleState::Breaking;
+    dp.hp = 0.0F;
+    dp.anim_timer = 0.0F;
+    dp.smoke_emit_timer = 0.16F;
+    dp.shake_timer = 0.16F;
+
+    if (reg_.all_of<wope::components::SpriteComponent>(entity)) {
+        auto& sp = reg_.get<wope::components::SpriteComponent>(entity);
+        sp.source_rect = prop_source_rect(destructible_prop_sprite_index(kind, 2U));
+        sp.sort_layer = 7;
+    }
+
+    // Material-tailored multi-layered debris shards, radial burst, pulse ring & lingering smoke.
+    switch (kind) {
+        case DestructiblePropKind::TorchBrazier: {
+            emit_sfx(SfxKind::TorchBreak);
+            emit_burst_particles(pos, wope::Color{248U, 152U, 48U, 255U}, 10U, 30.0F, 88.0F, 0.38F);
+            emit_burst_particles(pos, wope::Color{114U, 126U, 146U, 255U}, 6U, 24.0F, 68.0F, 0.34F);
+            radial_bursts_.push_back(RadialBurstFx{
+                .center = pos,
+                .inner_r = 4.0F,
+                .outer_r = 20.0F,
+                .ray_count = 10U,
+                .phase = rng_.next_unit_f32() * wope::kTwoPi,
+                .color = wope::Color{252U, 206U, 82U, 255U},
+                .life = 0.18F,
+                .max_life = 0.18F,
+            });
+            pulse_rings_.push_back(PulseRingFx{
+                .center = pos,
+                .radius = 22.0F,
+                .color = wope::Color{248U, 144U, 48U, 255U},
+                .life = 0.22F,
+                .max_life = 0.22F,
+            });
+            emit_smoke_plume(pos, 5U, wope::Color{40U, 34U, 42U, 255U},
+                             wope::Color{96U, 86U, 96U, 255U}, wope::Color{174U, 166U, 176U, 255U},
+                             1.60F, 2.35F, 4.0F);
+            break;
+        }
+        case DestructiblePropKind::WoodenCrate: {
+            emit_sfx(SfxKind::PropBreak, 1.05F);
+            emit_burst_particles(pos, wope::Color{166U, 112U, 66U, 255U}, 11U, 32.0F, 92.0F, 0.42F);
+            emit_burst_particles(pos, wope::Color{116U, 72U, 42U, 255U}, 7U, 20.0F, 64.0F, 0.36F);
+            radial_bursts_.push_back(RadialBurstFx{
+                .center = pos,
+                .inner_r = 4.0F,
+                .outer_r = 18.0F,
+                .ray_count = 8U,
+                .phase = rng_.next_unit_f32() * wope::kTwoPi,
+                .color = wope::Color{216U, 168U, 108U, 255U},
+                .life = 0.16F,
+                .max_life = 0.16F,
+            });
+            pulse_rings_.push_back(PulseRingFx{
+                .center = pos,
+                .radius = 20.0F,
+                .color = wope::Color{188U, 140U, 88U, 255U},
+                .life = 0.20F,
+                .max_life = 0.20F,
+            });
+            emit_smoke_plume(pos, 5U, wope::Color{54U, 44U, 42U, 255U},
+                             wope::Color{112U, 98U, 92U, 255U}, wope::Color{182U, 172U, 164U, 255U},
+                             1.55F, 2.25F, 4.0F);
+            break;
+        }
+        case DestructiblePropKind::CursedBarrel: {
+            detonate_cursed_barrel(pos);
+            break;
+        }
+        case DestructiblePropKind::BoneUrn: {
+            emit_sfx(SfxKind::PropBreak, 1.32F);
+            emit_burst_particles(pos, wope::Color{232U, 224U, 202U, 255U}, 10U, 30.0F, 86.0F, 0.38F);
+            emit_burst_particles(pos, wope::Color{156U, 82U, 218U, 255U}, 6U, 26.0F, 72.0F, 0.34F);
+            radial_bursts_.push_back(RadialBurstFx{
+                .center = pos,
+                .inner_r = 3.0F,
+                .outer_r = 20.0F,
+                .ray_count = 10U,
+                .phase = rng_.next_unit_f32() * wope::kTwoPi,
+                .color = wope::Color{198U, 138U, 252U, 255U},
+                .life = 0.18F,
+                .max_life = 0.18F,
+            });
+            pulse_rings_.push_back(PulseRingFx{
+                .center = pos,
+                .radius = 22.0F,
+                .color = wope::Color{174U, 114U, 238U, 255U},
+                .life = 0.22F,
+                .max_life = 0.22F,
+            });
+            emit_smoke_plume(pos, 5U, wope::Color{44U, 32U, 64U, 255U},
+                             wope::Color{104U, 84U, 146U, 255U}, wope::Color{188U, 178U, 214U, 255U},
+                             1.55F, 2.30F, 4.0F);
+            break;
+        }
+        case DestructiblePropKind::CrackedGravestone: {
+            emit_sfx(SfxKind::PropBreak, 0.72F);
+            wope::components::trigger_camera_shake(reg_, 0.10F, 1.4F);
+            emit_burst_particles(pos, wope::Color{144U, 152U, 174U, 255U}, 12U, 26.0F, 82.0F, 0.44F);
+            emit_burst_particles(pos, wope::Color{86U, 92U, 112U, 255U}, 8U, 18.0F, 56.0F, 0.40F);
+            radial_bursts_.push_back(RadialBurstFx{
+                .center = pos,
+                .inner_r = 4.0F,
+                .outer_r = 22.0F,
+                .ray_count = 10U,
+                .phase = rng_.next_unit_f32() * wope::kTwoPi,
+                .color = wope::Color{194U, 202U, 222U, 255U},
+                .life = 0.20F,
+                .max_life = 0.20F,
+            });
+            pulse_rings_.push_back(PulseRingFx{
+                .center = pos,
+                .radius = 24.0F,
+                .color = wope::Color{144U, 152U, 174U, 255U},
+                .life = 0.24F,
+                .max_life = 0.24F,
+            });
+            emit_smoke_plume(pos, 6U, wope::Color{44U, 46U, 58U, 255U},
+                             wope::Color{98U, 102U, 118U, 255U}, wope::Color{174U, 178U, 194U, 255U},
+                             1.70F, 2.45F, 4.5F);
+            break;
+        }
+        default:
+            break;
+    }
+
+    // Spawn loot once (preserving exact Torch Brazier loot table!).
+    if (!dp.loot_spawned) {
+        dp.loot_spawned = true;
+        const wope::u32 roll = rng_.next_range(100U);
+        switch (kind) {
+            case DestructiblePropKind::TorchBrazier:
+                if (roll < 42U) {
+                    (void)spawn_pickup(pos, PickupKind::RoastChicken);
+                } else if (roll < 72U) {
+                    (void)spawn_pickup(pos, PickupKind::MagnetOrb);
+                } else if (roll < 90U) {
+                    (void)spawn_pickup(pos, PickupKind::HolyRosary);
+                } else {
+                    (void)spawn_xp_gem(pos, XpGemTier::Red);
+                }
+                break;
+            case DestructiblePropKind::WoodenCrate:
+                if (roll < 26U) {
+                    (void)spawn_pickup(pos, PickupKind::RoastChicken);
+                } else if (roll < 76U) {
+                    (void)spawn_xp_gem(pos, XpGemTier::Green);
+                } else {
+                    (void)spawn_xp_gem(pos, XpGemTier::Blue);
+                }
+                break;
+            case DestructiblePropKind::CursedBarrel:
+                if (roll < 30U) {
+                    (void)spawn_xp_gem(pos, XpGemTier::Red);
+                } else if (roll < 75U) {
+                    (void)spawn_xp_gem(pos, XpGemTier::Green);
+                }
+                break;
+            case DestructiblePropKind::BoneUrn:
+                if (roll < 18U) {
+                    (void)spawn_pickup(pos, PickupKind::MagnetOrb);
+                } else if (roll < 62U) {
+                    (void)spawn_xp_gem(pos, XpGemTier::Green);
+                } else {
+                    (void)spawn_xp_gem(pos, XpGemTier::Blue);
+                }
+                break;
+            case DestructiblePropKind::CrackedGravestone:
+                if (roll < 14U) {
+                    (void)spawn_pickup(pos, PickupKind::HolyRosary);
+                } else if (roll < 44U) {
+                    (void)spawn_xp_gem(pos, XpGemTier::Red);
+                } else {
+                    (void)spawn_xp_gem(pos, XpGemTier::Green);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void CrimsonSimulation::detonate_cursed_barrel(wope::Vec2 center) {
+    constexpr wope::f32 kBlastRadius = 58.0F;
+    constexpr wope::f32 kChainRadius = 48.0F;
+    const ComputedPlayerStats stats = compute_player_stats();
+    const wope::f32 blast_dmg = 58.0F * stats.might_mult;
+
+    emit_sfx(SfxKind::BarrelExplode, 0.94F + rng_.next_unit_f32() * 0.12F);
+    wope::components::trigger_camera_shake(reg_, 0.28F, 3.4F);
+
+    explosions_.push_back(FireballExplosionFx{
+        .center = center,
+        .max_radius = 22.0F,
+        .life = 0.52F,
+        .max_life = 0.52F,
+        .spin = rng_.next_unit_f32() * wope::kTwoPi,
+    });
+    pulse_rings_.push_back(PulseRingFx{
+        .center = center,
+        .radius = kBlastRadius,
+        .color = wope::Color{252U, 118U, 46U, 255U},
+        .life = 0.30F,
+        .max_life = 0.30F,
+    });
+    pulse_rings_.push_back(PulseRingFx{
+        .center = center,
+        .radius = kBlastRadius * 0.65F,
+        .color = wope::Color{252U, 214U, 72U, 255U},
+        .life = 0.22F,
+        .max_life = 0.22F,
+    });
+    radial_bursts_.push_back(RadialBurstFx{
+        .center = center,
+        .inner_r = 6.0F,
+        .outer_r = 34.0F,
+        .ray_count = 14U,
+        .phase = rng_.next_unit_f32() * wope::kTwoPi,
+        .color = wope::Color{255U, 224U, 108U, 255U},
+        .life = 0.22F,
+        .max_life = 0.22F,
+    });
+    emit_burst_particles(center, wope::Color{252U, 134U, 44U, 255U}, 14U, 42.0F, 125.0F, 0.48F);
+    emit_burst_particles(center, wope::Color{116U, 58U, 46U, 255U}, 10U, 28.0F, 92.0F, 0.42F);
+    emit_smoke_plume(center, 8U, wope::Color{28U, 22U, 28U, 255U},
+                     wope::Color{78U, 64U, 70U, 255U}, wope::Color{164U, 154U, 162U, 255U},
+                     1.75F, 2.50F, 5.0F);
+
+    // AoE splash damage to nearby enemies!
+    std::vector<entt::entity> enemies{};
+    for (auto e : reg_.view<EnemyComponent>()) {
+        enemies.push_back(e);
+    }
+    for (auto e : enemies) {
+        if (!reg_.valid(e)) {
+            continue;
+        }
+        const auto& ec = reg_.get<EnemyComponent>(e);
+        const auto& etf = reg_.get<wope::components::TransformComponent>(e);
+        const wope::Vec2 ep = entity_center(etf, ec.is_boss ? 16.0F : 8.0F);
+        const wope::f32 dx = ep.x - center.x;
+        const wope::f32 dy = ep.y - center.y;
+        const wope::f32 reach = kBlastRadius + ec.radius;
+        if (dx * dx + dy * dy <= reach * reach) {
+            const wope::Vec2 dir = normalize_or_default({dx, dy});
+            damage_enemy(e, blast_dmg, WeaponType::Lightning, {dir.x * 135.0F, dir.y * 135.0F},
+                         true);
+        }
+    }
+
+    // Chain-detonate nearby living destructibles (barrels/crates/urns)!
+    std::vector<entt::entity> nearby_props{};
+    for (auto t : reg_.view<DestructiblePropComponent>()) {
+        const auto& dp = reg_.get<DestructiblePropComponent>(t);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            nearby_props.push_back(t);
+        }
+    }
+    for (auto t : nearby_props) {
+        if (!reg_.valid(t)) {
+            continue;
+        }
+        const auto& dtf = reg_.get<wope::components::TransformComponent>(t);
+        const wope::Vec2 tp = entity_center(dtf);
+        const wope::f32 dx = tp.x - center.x;
+        const wope::f32 dy = tp.y - center.y;
+        if (dx * dx + dy * dy <= kChainRadius * kChainRadius) {
+            damage_destructible(t, 24.0F);
+        }
     }
 }
 
@@ -2429,12 +3093,23 @@ void CrimsonSimulation::trigger_rosary_blast() {
     state().lightning_flash_timer = 0.45F;
     emit_sfx(SfxKind::RosaryBlast);
     wope::components::trigger_camera_shake(reg_, 0.38F, 4.0F);
+    trigger_speedlines(0.45F, 0.72F, wope::Color{252U, 232U, 128U, 255U});
     pulse_rings_.push_back(PulseRingFx{
         .center = pc,
         .radius = 180.0F,
         .color = wope::Color{252U, 232U, 128U, 255U},
         .life = 0.35F,
         .max_life = 0.35F,
+    });
+    radial_bursts_.push_back(RadialBurstFx{
+        .center = pc,
+        .inner_r = 12.0F,
+        .outer_r = 72.0F,
+        .ray_count = 16U,
+        .phase = 0.0F,
+        .color = wope::Color{252U, 232U, 128U, 255U},
+        .life = 0.28F,
+        .max_life = 0.28F,
     });
 
     std::vector<entt::entity> enemies{};
@@ -2545,6 +3220,7 @@ void CrimsonSimulation::update_pickups_and_gems(wope::f32 dt) {
                         reg_.get<XpGemComponent>(g).magnetized = true;
                     }
                     emit_sfx(SfxKind::PickupMagnet);
+                    trigger_speedlines(0.50F, 0.58F, wope::Color{96U, 206U, 255U, 255U});
                     trigger_banner("MAGNET SURGE!", 1.8F, wope::Color{96U, 206U, 255U, 255U});
                     break;
                 }
@@ -2554,6 +3230,7 @@ void CrimsonSimulation::update_pickups_and_gems(wope::f32 dt) {
                 case PickupKind::TreasureChest:
                     heal_player(35.0F);
                     emit_sfx(SfxKind::ChestOpen);
+                    trigger_speedlines(0.55F, 0.72F, wope::Color{252U, 214U, 72U, 255U});
                     trigger_banner("TREASURE CHEST - BONUS UPGRADE!", 2.6F,
                                    wope::Color{252U, 214U, 72U, 255U});
                     ++state().pending_level_ups;
@@ -2605,6 +3282,18 @@ void CrimsonSimulation::open_level_up_draft() {
     }
     gs.selected_choice = 0U;
     gs.phase = GamePhase::LevelUp;
+    trigger_speedlines(0.55F, 0.72F, wope::Color{252U, 214U, 72U, 255U});
+    if (player_entity_ != entt::null && reg_.valid(player_entity_)) {
+        const auto& ptf = reg_.get<wope::components::TransformComponent>(player_entity_);
+        const wope::Vec2 pc = entity_center(ptf);
+        pulse_rings_.push_back(PulseRingFx{
+            .center = pc,
+            .radius = 42.0F,
+            .color = wope::Color{252U, 214U, 72U, 255U},
+            .life = 0.30F,
+            .max_life = 0.30F,
+        });
+    }
     emit_sfx(SfxKind::LevelUp);
 }
 
@@ -2726,6 +3415,7 @@ bool CrimsonSimulation::select_upgrade(wope::u32 choice_index) {
         heal_player(40.0F);
         p.base_might += 0.10F;
         emit_sfx(SfxKind::UpgradePick);
+        trigger_speedlines(0.35F, 0.55F, wope::Color{252U, 214U, 72U, 255U});
     } else if (chosen.is_weapon) {
         const wope::usize idx = static_cast<wope::usize>(chosen.weapon);
         inv.weapon_levels[idx] = static_cast<wope::u8>(chosen.target_level);
@@ -2733,10 +3423,12 @@ bool CrimsonSimulation::select_upgrade(wope::u32 choice_index) {
         if (chosen.is_evolution) {
             emit_sfx(SfxKind::Evolution);
             gs.lightning_flash_timer = 0.32F;
+            trigger_speedlines(0.65F, 0.88F, wope::Color{252U, 214U, 72U, 255U});
             trigger_banner(std::string("EVOLVED: ") + std::string(chosen.title) + "!", 2.8F,
                            wope::Color{252U, 214U, 72U, 255U});
         } else {
             emit_sfx(SfxKind::UpgradePick);
+            trigger_speedlines(0.32F, 0.52F, wope::Color{235U, 246U, 255U, 255U});
         }
     } else {
         const wope::usize idx = static_cast<wope::usize>(chosen.passive);
@@ -2746,6 +3438,7 @@ bool CrimsonSimulation::select_upgrade(wope::u32 choice_index) {
             heal_player(25.0F);
         }
         emit_sfx(SfxKind::UpgradePick);
+        trigger_speedlines(0.32F, 0.50F, wope::Color{174U, 232U, 255U, 255U});
     }
 
     if (gs.pending_level_ups > 0U) {
@@ -2799,16 +3492,155 @@ void CrimsonSimulation::merge_excess_gems() {
     (void)spawn_xp_gem(merged_pos, XpGemTier::Red, merged_xp);
 }
 
-void CrimsonSimulation::update_vfx(wope::f32 dt) {
-    particles_.update(dt, 4.5F);
+void CrimsonSimulation::update_destructibles(wope::f32 dt) {
+    std::vector<entt::entity> expired{};
+    auto dview = reg_.view<DestructiblePropComponent, wope::components::TransformComponent,
+                           wope::components::SpriteComponent>();
+    for (auto e : dview) {
+        auto& dp = dview.get<DestructiblePropComponent>(e);
+        const auto& tf = dview.get<wope::components::TransformComponent>(e);
+        auto& sp = dview.get<wope::components::SpriteComponent>(e);
 
-    for (auto t : reg_.view<TorchComponent>()) {
-        auto& tc = reg_.get<TorchComponent>(t);
-        if (tc.hit_flash_timer > 0.0F) {
-            tc.hit_flash_timer = std::max(0.0F, tc.hit_flash_timer - dt);
+        if (dp.hit_flash_timer > 0.0F) {
+            dp.hit_flash_timer = std::max(0.0F, dp.hit_flash_timer - dt);
+        }
+        if (dp.shake_timer > 0.0F) {
+            dp.shake_timer = std::max(0.0F, dp.shake_timer - dt);
+            const wope::f32 dir = ((state().tick_count & 1U) == 0U) ? 1.0F : -1.0F;
+            sp.origin.x = dp.shake_timer > 0.0F ? dir : 0.0F;
+        } else {
+            sp.origin.x = 0.0F;
+        }
+
+        if (dp.state == DestructibleState::Intact) {
+            // Animate living TorchBrazier flames with a crisp 2-frame flicker.
+            if (dp.kind == DestructiblePropKind::TorchBrazier) {
+                dp.flicker_phase += dt * 7.5F;
+                const bool alt = (static_cast<wope::i32>(dp.flicker_phase) & 1) != 0;
+                sp.source_rect = prop_source_rect(
+                    alt ? prop_index::kTorchFlicker : destructible_prop_sprite_index(dp.kind, 0U));
+            }
+            continue;
+        }
+
+        if (dp.state == DestructibleState::Damaged) {
+            // Damaged CursedBarrel periodically vents warning ember smoke!
+            if (dp.kind == DestructiblePropKind::CursedBarrel) {
+                dp.smoke_emit_timer -= dt;
+                if (dp.smoke_emit_timer <= 0.0F) {
+                    dp.smoke_emit_timer = 0.45F;
+                    emit_smoke_plume(entity_center(tf), 1U, wope::Color{42U, 26U, 30U, 255U},
+                                     wope::Color{96U, 54U, 58U, 255U},
+                                     wope::Color{174U, 146U, 152U, 255U}, 1.0F, 1.4F, 3.0F);
+                }
+            }
+            continue;
+        }
+
+        const wope::Vec2 pos = entity_center(tf);
+
+        if (dp.state == DestructibleState::Breaking) {
+            dp.anim_timer += dt;
+            // Subtle progressive vertical settle during collapse.
+            const wope::f32 t = std::clamp(dp.anim_timer / std::max(0.05F, dp.anim_duration), 0.0F,
+                                           1.0F);
+            sp.origin.y = std::round(t * 2.0F);
+
+            dp.smoke_emit_timer -= dt;
+            if (dp.smoke_emit_timer <= 0.0F) {
+                dp.smoke_emit_timer = 0.16F;
+                emit_smoke_plume(pos, 1U, wope::Color{38U, 34U, 46U, 255U},
+                                 wope::Color{88U, 84U, 98U, 255U},
+                                 wope::Color{164U, 160U, 174U, 255U}, 1.50F, 2.25F, 4.0F);
+            }
+
+            if (dp.anim_timer >= dp.anim_duration) {
+                dp.state = DestructibleState::Rubble;
+                dp.anim_timer = 0.0F;
+                dp.smoke_emit_timer = 0.30F;
+                sp.source_rect = prop_source_rect(destructible_prop_sprite_index(dp.kind, 3U));
+                sp.sort_layer = 3;
+                sp.origin = {0.0F, 0.0F};
+            }
+            continue;
+        }
+
+        // DestructibleState::Rubble: smolder & emit lingering rising smoke plumes before clearing.
+        dp.anim_timer += dt;
+        dp.smoke_emit_timer -= dt;
+        if (dp.smoke_emit_timer <= 0.0F && dp.anim_timer < dp.rubble_duration - 0.35F) {
+            dp.smoke_emit_timer = (dp.kind == DestructiblePropKind::CursedBarrel ||
+                                   dp.kind == DestructiblePropKind::TorchBrazier)
+                                      ? 0.34F
+                                      : 0.48F;
+            wope::Color dark_c{42U, 38U, 48U, 255U};
+            wope::Color mid_c{92U, 88U, 102U, 255U};
+            wope::Color light_c{166U, 162U, 178U, 255U};
+            if (dp.kind == DestructiblePropKind::CursedBarrel) {
+                dark_c = wope::Color{30U, 24U, 30U, 255U};
+                mid_c = wope::Color{82U, 66U, 72U, 255U};
+                light_c = wope::Color{166U, 156U, 164U, 255U};
+            } else if (dp.kind == DestructiblePropKind::BoneUrn) {
+                dark_c = wope::Color{48U, 36U, 68U, 255U};
+                mid_c = wope::Color{106U, 88U, 148U, 255U};
+                light_c = wope::Color{188U, 178U, 214U, 255U};
+            }
+            emit_smoke_plume(pos, 1U, dark_c, mid_c, light_c, 1.50F, 2.20F, 3.6F);
+        }
+
+        // Brief pixel blink right before rubble fades away.
+        const wope::f32 rem = dp.rubble_duration - dp.anim_timer;
+        if (rem <= 0.35F) {
+            sp.visible = ((state().tick_count / 3U) % 2U) == 0U;
+        }
+        if (dp.anim_timer >= dp.rubble_duration) {
+            expired.push_back(e);
         }
     }
 
+    for (auto e : expired) {
+        if (reg_.valid(e)) {
+            reg_.destroy(e);
+        }
+    }
+}
+
+void CrimsonSimulation::update_boss_danger_level(wope::f32 dt) {
+    wope::f32 target = 0.0F;
+    if (player_entity_ != entt::null && reg_.valid(player_entity_)) {
+        const auto& ptf = reg_.get<wope::components::TransformComponent>(player_entity_);
+        const wope::Vec2 pc = entity_center(ptf);
+        auto eview = reg_.view<const EnemyComponent, const wope::components::TransformComponent>();
+        for (auto e : eview) {
+            const auto& ec = eview.get<const EnemyComponent>(e);
+            if (!ec.is_boss) {
+                continue;
+            }
+            const auto& etf = eview.get<const wope::components::TransformComponent>(e);
+            const wope::Vec2 ep = entity_center(etf, 16.0F);
+            const wope::f32 dist = std::hypot(ep.x - pc.x, ep.y - pc.y);
+            // Smooth proximity ramp when a MiniBoss or FinalBoss closes inside 150px.
+            wope::f32 proximity = std::clamp((150.0F - dist) / 110.0F, 0.0F, 1.0F);
+            if (ec.kind == EnemyKind::FinalBoss && reg_.all_of<BossComponent>(e)) {
+                const auto& boss = reg_.get<BossComponent>(e);
+                if (boss.attack_state == 1U || boss.attack_state == 2U) {
+                    proximity = std::min(1.0F, proximity + 0.35F);
+                }
+            }
+            target = std::max(target, proximity);
+        }
+    }
+    auto& gs = state();
+    const wope::f32 blend = std::clamp(dt * 8.0F, 0.0F, 1.0F);
+    gs.boss_danger_level += (target - gs.boss_danger_level) * blend;
+    if (gs.boss_danger_level < 0.005F && target <= 0.0F) {
+        gs.boss_danger_level = 0.0F;
+    }
+}
+
+void CrimsonSimulation::update_vfx(wope::f32 dt) {
+    particles_.update(dt, 4.5F);
+    update_destructibles(dt);
     floating_text_.update(dt, 3.0F);
 
     for (auto& fx : slash_fx_) {
@@ -2836,6 +3668,25 @@ void CrimsonSimulation::update_vfx(wope::f32 dt) {
         fx.spin += dt * 3.8F;
     }
     std::erase_if(explosions_, [](const FireballExplosionFx& f) { return f.life <= 0.0F; });
+
+    for (auto& fx : radial_bursts_) {
+        fx.life -= dt;
+    }
+    std::erase_if(radial_bursts_, [](const RadialBurstFx& f) { return f.life <= 0.0F; });
+
+    for (auto& fx : impact_flashes_) {
+        fx.life -= dt;
+    }
+    std::erase_if(impact_flashes_, [](const ImpactFlashFx& f) { return f.life <= 0.0F; });
+
+    for (auto& puff : smoke_puffs_) {
+        puff.age += dt;
+        const wope::f32 sway = std::cos(puff.age * 2.8F + puff.sway_phase) * puff.sway_amp;
+        puff.pos.x += (puff.vel.x + sway) * dt;
+        puff.pos.y += puff.vel.y * dt;
+        puff.vel.x *= std::max(0.0F, 1.0F - 1.2F * dt);
+    }
+    std::erase_if(smoke_puffs_, [](const SmokePuffFx& p) { return p.age >= p.max_life; });
 }
 
 void CrimsonSimulation::emit_burst_particles(wope::Vec2 pos, wope::Color color, wope::u32 count,
@@ -2851,6 +3702,65 @@ void CrimsonSimulation::emit_burst_particles(wope::Vec2 pos, wope::Color color, 
             .life = life * (0.75F + rng_.next_unit_f32() * 0.5F),
             .size = static_cast<wope::u8>((i % 3U == 0U) ? 2U : 1U),
         });
+    }
+}
+
+void CrimsonSimulation::emit_smoke_plume(wope::Vec2 pos, wope::u32 count, wope::Color dark_col,
+                                         wope::Color mid_col, wope::Color light_col,
+                                         wope::f32 life_min, wope::f32 life_max, wope::f32 radius) {
+    constexpr wope::usize kMaxSmokePuffs = 180U;
+    for (wope::u32 i = 0U; i < count; ++i) {
+        if (smoke_puffs_.size() >= kMaxSmokePuffs) {
+            smoke_puffs_.erase(smoke_puffs_.begin());
+        }
+        const wope::f32 ox = (rng_.next_unit_f32() - 0.5F) * 10.0F;
+        const wope::f32 oy = (rng_.next_unit_f32() - 0.5F) * 6.0F;
+        const wope::f32 vx = (rng_.next_unit_f32() - 0.5F) * 8.0F;
+        const wope::f32 vy = -(9.0F + rng_.next_unit_f32() * 8.0F);
+        const wope::f32 life = life_min + rng_.next_unit_f32() * std::max(0.05F, life_max - life_min);
+        smoke_puffs_.push_back(SmokePuffFx{
+            .pos = {pos.x + ox, pos.y + oy},
+            .vel = {vx, vy},
+            .age = 0.0F,
+            .max_life = life,
+            .sway_phase = rng_.next_unit_f32() * wope::kTwoPi,
+            .sway_amp = 2.5F + rng_.next_unit_f32() * 3.0F,
+            .radius = radius * (0.85F + rng_.next_unit_f32() * 0.35F),
+            .dark_color = dark_col,
+            .mid_color = mid_col,
+            .light_color = light_col,
+            .flip_x = (rng_.next_range(2U) != 0U),
+        });
+    }
+}
+
+void CrimsonSimulation::emit_impact_flash(wope::Vec2 pos, wope::Color color, wope::f32 radius) {
+    constexpr wope::usize kMaxImpactFlashes = 48U;
+    if (impact_flashes_.size() >= kMaxImpactFlashes) {
+        impact_flashes_.erase(impact_flashes_.begin());
+    }
+    impact_flashes_.push_back(ImpactFlashFx{
+        .pos = pos,
+        .color = color,
+        .radius = radius,
+        .life = 0.095F,
+        .max_life = 0.095F,
+        .seed = rng_.next_u32(),
+    });
+}
+
+void CrimsonSimulation::trigger_speedlines(wope::f32 duration, wope::f32 intensity,
+                                           wope::Color color) {
+    auto& gs = state();
+    const wope::f32 clamped_i = std::clamp(intensity, 0.0F, 1.0F);
+    if (duration <= 0.0F || clamped_i <= 0.0F) {
+        return;
+    }
+    if (gs.speedlines_timer <= 0.0F || clamped_i >= gs.speedlines_intensity) {
+        gs.speedlines_timer = std::max(gs.speedlines_timer, duration);
+        gs.speedlines_max_timer = std::max(duration, 0.10F);
+        gs.speedlines_intensity = clamped_i;
+        gs.speedlines_color = color;
     }
 }
 
@@ -2981,6 +3891,81 @@ wope::u32 CrimsonSimulation::active_gem_count() const noexcept {
         ++count;
     }
     return count;
+}
+
+wope::u32 CrimsonSimulation::active_destructible_count() const noexcept {
+    wope::u32 count = 0U;
+    auto view = reg_.view<const DestructiblePropComponent>();
+    for (auto e : view) {
+        const auto& dp = view.get<const DestructiblePropComponent>(e);
+        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+wope::f32 CrimsonSimulation::compute_danger_vignette_intensity() const noexcept {
+    if (state_entity_ == entt::null || !reg_.valid(state_entity_) ||
+        player_entity_ == entt::null || !reg_.valid(player_entity_)) {
+        return 0.0F;
+    }
+    const auto& gs = state();
+    if (gs.phase != GamePhase::Playing) {
+        return 0.0F;
+    }
+    const auto& p = player();
+    const wope::f32 hp_ratio = std::clamp(p.hp / std::max(1.0F, p.max_hp), 0.0F, 1.0F);
+    const wope::f32 low_hp_danger =
+        (hp_ratio < 0.38F) ? std::clamp((0.38F - hp_ratio) / 0.38F, 0.0F, 1.0F) : 0.0F;
+    const wope::f32 hurt_danger = (p.hit_flash_timer > 0.0F) ? 0.55F : 0.0F;
+    const wope::f32 boss_danger = std::clamp(gs.boss_danger_level * 0.85F, 0.0F, 0.85F);
+    return std::clamp(std::max({low_hp_danger, hurt_danger, boss_danger}), 0.0F, 1.0F);
+}
+
+SpeedlinesSnapshot CrimsonSimulation::compute_speedlines_state() const noexcept {
+    SpeedlinesSnapshot out{};
+    if (state_entity_ == entt::null || !reg_.valid(state_entity_) ||
+        player_entity_ == entt::null || !reg_.valid(player_entity_)) {
+        return out;
+    }
+    const auto& gs = state();
+    if (gs.phase != GamePhase::Playing && gs.phase != GamePhase::LevelUp) {
+        return out;
+    }
+    const auto& p = player();
+
+    // 1. Timed burst speedlines (dash launch, level-up, evolution, magnet surge, rosary, boss dash).
+    if (gs.speedlines_timer > 0.0F) {
+        const wope::f32 decay =
+            std::clamp(gs.speedlines_timer / std::max(0.05F, gs.speedlines_max_timer), 0.0F, 1.0F);
+        out.intensity = std::clamp(gs.speedlines_intensity * (0.35F + 0.65F * decay), 0.0F, 1.0F);
+        out.color = gs.speedlines_color;
+    }
+
+    // 2. Sustained player dash speedlines.
+    if (gs.phase == GamePhase::Playing && p.dash_timer > 0.0F) {
+        const wope::f32 dash_i = 0.72F;
+        if (dash_i > out.intensity) {
+            out.intensity = dash_i;
+            out.color = hero_spec(p.hero).accent_color;
+        }
+    }
+
+    // 3. Subtle sprint speedlines when moving fast with Swift Boots Lv 2+.
+    if (gs.phase == GamePhase::Playing && p.is_moving) {
+        const wope::u8 boots =
+            inventory().passive_levels[static_cast<wope::usize>(PassiveType::SwiftBoots)];
+        if (boots >= 2U) {
+            const wope::f32 sprint_i = (boots >= 3U) ? 0.30F : 0.18F;
+            if (sprint_i > out.intensity) {
+                out.intensity = sprint_i;
+                out.color = wope::Color{178U, 238U, 214U, 255U};
+            }
+        }
+    }
+
+    return out;
 }
 
 const GameStateComponent& CrimsonSimulation::state() const {
