@@ -33,9 +33,8 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
     track.total_length = spline.total_length();
 }
 
-[[nodiscard]] wope::ClosedSpline2D build_spline_samples(
-    TrackData& track, const std::vector<wope::Vec2>& ctrl_pts,
-    const std::vector<wope::u8>& ctrl_layers = {}) {
+void build_spline_samples(TrackData& track, const std::vector<wope::Vec2>& ctrl_pts,
+                          const std::vector<wope::u8>& ctrl_layers = {}) {
     wope::ClosedSpline2D spline =
         wope::ClosedSpline2D::from_catmull_rom(ctrl_pts, kSplineSamples, ctrl_layers, 4U);
     const auto& initial = spline.samples();
@@ -138,7 +137,7 @@ void copy_spline_samples(TrackData& track, const wope::ClosedSpline2D& spline) {
             smp.is_bridge = (track.land_signed_distance(smp.pos) > -2.0F);
         }
     }
-    return spline;
+    track.spline = std::move(spline);
 }
 
 void build_grid_slots(TrackData& track) noexcept {
@@ -269,7 +268,7 @@ void bake_single_layer_grid(const TrackData& track, const std::vector<bool>& inc
         wope::SignedDistanceField2D::build_from_mask(kGridWidth, kGridHeight, cell_f, inside_mask);
 }
 
-void bake_track_grid(TrackData& track, const wope::ClosedSpline2D& spline) {
+void bake_track_grid(TrackData& track) {
     const wope::usize n = track.samples.size();
     if (!track.has_overpass) {
         std::vector<bool> include_all(n, true);
@@ -281,10 +280,10 @@ void bake_track_grid(TrackData& track, const wope::ClosedSpline2D& spline) {
 
     constexpr wope::usize kRampOverlapSamples = 5U;
     const wope::f32 crossing_clear = track.corridor_half_width * 2.0F + 12.0F;
-    const std::vector<bool> ground_mask =
-        spline.build_layer_segment_mask(kTrackLayerGround, kRampOverlapSamples, crossing_clear);
-    const std::vector<bool> overpass_mask =
-        spline.build_layer_segment_mask(kTrackLayerOverpass, kRampOverlapSamples, crossing_clear);
+    const std::vector<bool> ground_mask = track.spline.build_layer_segment_mask(
+        kTrackLayerGround, kRampOverlapSamples, crossing_clear);
+    const std::vector<bool> overpass_mask = track.spline.build_layer_segment_mask(
+        kTrackLayerOverpass, kRampOverlapSamples, crossing_clear);
     bake_single_layer_grid(track, ground_mask, track.grid, track.barrier_sdf);
     bake_single_layer_grid(track, overpass_mask, track.overpass_grid, track.overpass_barrier_sdf);
 }
@@ -927,49 +926,23 @@ BarrierQueryResult TrackData::sample_barrier(wope::Vec2 world_pos, wope::u8 laye
 }
 
 SplineSample TrackData::sample_at_distance(wope::f32 s) const noexcept {
-    if (samples.empty()) {
+    if (spline.samples().empty()) {
         return SplineSample{};
     }
-    if (total_length <= 0.001F) {
-        return samples.front();
-    }
-
-    wope::f32 wrapped = std::fmod(s, total_length);
-    if (wrapped < 0.0F) {
-        wrapped += total_length;
-    }
-
-    const wope::usize n = samples.size();
-    wope::usize lo = 0U;
-    wope::usize hi = n - 1U;
-    while (lo < hi) {
-        const wope::usize mid = (lo + hi + 1U) / 2U;
-        if (samples[mid].arc_s <= wrapped) {
-            lo = mid;
-        } else {
-            hi = mid - 1U;
-        }
-    }
-
-    const wope::usize next = (lo + 1U) % n;
-    const SplineSample& a = samples[lo];
-    const SplineSample& b = samples[next];
-    const wope::f32 next_s = (next == 0U) ? total_length : b.arc_s;
-    const wope::f32 span = std::max(0.001F, next_s - a.arc_s);
-    const wope::f32 t = std::clamp((wrapped - a.arc_s) / span, 0.0F, 1.0F);
-
-    const wope::Vec2 tan = wope::normalized(wope::lerp(a.tangent, b.tangent, t));
-    const wope::Vec2 final_tan = wope::length_sq(tan) > 0.0F ? tan : a.tangent;
+    const wope::SplineSample2D base = spline.sample_at_distance(s);
+    const bool is_bridge = (palette.theme == TrackTheme::Islands && !land_zones.empty())
+                               ? (land_signed_distance(base.pos) > -2.0F)
+                               : false;
     return SplineSample{
-        .pos = wope::lerp(a.pos, b.pos, t),
-        .tangent = final_tan,
-        .normal = wope::Vec2{-final_tan.y, final_tan.x},
-        .arc_s = wrapped,
-        .curvature = a.curvature + (b.curvature - a.curvature) * t,
-        .half_width = a.half_width + (b.half_width - a.half_width) * t,
-        .is_bridge = (t < 0.5F) ? a.is_bridge : b.is_bridge,
-        .layer = (t < 0.5F) ? a.layer : b.layer,
-        .elevation = a.elevation + (b.elevation - a.elevation) * t,
+        .pos = base.pos,
+        .tangent = base.tangent,
+        .normal = base.normal,
+        .arc_s = base.arc_s,
+        .curvature = base.curvature,
+        .half_width = road_half_width,
+        .is_bridge = is_bridge,
+        .layer = base.layer,
+        .elevation = base.elevation,
     };
 }
 
@@ -1513,10 +1486,9 @@ TrackData build_track(CircuitId id) {
             return build_track(CircuitId::Monza);
     }
 
-    const wope::ClosedSpline2D spline =
-        build_spline_samples(track, control_points, control_layers);
+    build_spline_samples(track, control_points, control_layers);
     build_grid_slots(track);
-    bake_track_grid(track, spline);
+    bake_track_grid(track);
     build_track_props(track);
     build_destructible_props(track);
     build_goal_spectators(track);
