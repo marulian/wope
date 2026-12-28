@@ -810,7 +810,8 @@ struct RefinedTrackSample {
                                                              wope::Vec2 world_pos) noexcept {
     const wope::f32 coarse_signed = static_cast<wope::f32>(coarse_cell.signed_offset_q) / 16.0F;
     const wope::usize n = track.samples.size();
-    if (n == 0U || std::abs(coarse_signed) > track.corridor_half_width + 32.0F) {
+    if (n == 0U || track.spline.samples().size() != n ||
+        std::abs(coarse_signed) > track.corridor_half_width + 32.0F) {
         const SplineSample* smp =
             (n > 0U) ? &track.samples[static_cast<wope::usize>(coarse_cell.nearest_sample) % n]
                      : nullptr;
