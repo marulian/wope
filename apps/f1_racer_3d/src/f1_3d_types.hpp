@@ -24,6 +24,57 @@ inline constexpr wope::f32 kWorldScale = 1.0F / 8.0F;
 inline constexpr wope::f32 kWorldWidth = static_cast<wope::f32>(f1_racer::kTrackWidth) * kWorldScale;
 inline constexpr wope::f32 kWorldDepth = static_cast<wope::f32>(f1_racer::kTrackHeight) * kWorldScale;
 inline constexpr wope::f32 kBridgeDeckY = 0.24F;
+inline constexpr wope::f32 kOverpassDeckY = 2.25F;
+inline constexpr wope::f32 kOverpassDeckThickness = 0.40F;
+
+/// Computes the 3D world Y surface height for a track spline sample (flat ground, ocean bridge, or sloped overpass).
+[[nodiscard]] inline wope::f32 sample_deck_y(const f1_racer::SplineSample& smp) noexcept {
+    const wope::f32 base_y = smp.is_bridge ? kBridgeDeckY : 0.0F;
+    const wope::f32 elev = (smp.elevation < 0.0F) ? 0.0F : (smp.elevation > 1.0F ? 1.0F : smp.elevation);
+    return base_y + elev * (kOverpassDeckY - base_y);
+}
+
+/// Computes continuous layer-aware 3D deck height and optional local ramp pitch (radians, +nose up) for a sim position.
+[[nodiscard]] inline wope::f32 world_deck_y(const f1_racer::TrackData& track, wope::Vec2 sim_pos,
+                                            wope::u8 layer = f1_racer::kTrackLayerGround,
+                                            wope::f32* out_pitch_rad = nullptr,
+                                            wope::f32 car_heading = 0.0F) noexcept {
+    if (out_pitch_rad != nullptr) {
+        *out_pitch_rad = 0.0F;
+    }
+    const auto tq = track.sample_at(sim_pos, layer);
+    if (!track.has_overpass || track.samples.empty() || track.total_length <= 1.0F) {
+        return tq.on_bridge ? kBridgeDeckY : 0.0F;
+    }
+
+    // Refine discrete grid spline_s by projecting onto the local spline tangent for buttery-smooth ramps.
+    const f1_racer::SplineSample base_smp = track.sample_at_distance(tq.spline_s);
+    const wope::f32 along = wope::dot(sim_pos - base_smp.pos, base_smp.tangent);
+    const wope::f32 exact_s = tq.spline_s + along;
+    const f1_racer::SplineSample smp = track.sample_at_distance(exact_s);
+    const wope::f32 deck_y = sample_deck_y(smp);
+
+    if (out_pitch_rad != nullptr) {
+        constexpr wope::f32 kProbeSim = 7.5F;
+        const f1_racer::SplineSample ahead = track.sample_at_distance(exact_s + kProbeSim);
+        const f1_racer::SplineSample behind = track.sample_at_distance(exact_s - kProbeSim);
+        const wope::f32 base_now = smp.is_bridge ? kBridgeDeckY : 0.0F;
+        const wope::f32 span_y = kOverpassDeckY - base_now;
+        const wope::f32 e_ahead =
+            (ahead.elevation < 0.0F) ? 0.0F : (ahead.elevation > 1.0F ? 1.0F : ahead.elevation);
+        const wope::f32 e_behind =
+            (behind.elevation < 0.0F) ? 0.0F : (behind.elevation > 1.0F ? 1.0F : behind.elevation);
+        const wope::f32 dy = (e_ahead - e_behind) * span_y;
+        if (std::abs(dy) > 0.0005F) {
+            const wope::f32 dy_ds = dy / (2.0F * kProbeSim * kWorldScale);
+            const wope::Vec2 car_fwd = wope::angle_to_vec2(car_heading);
+            const wope::f32 align = wope::dot(car_fwd, smp.tangent);
+            *out_pitch_rad = std::atan(dy_ds * align);
+        }
+    }
+
+    return deck_y;
+}
 
 // Shared F1 broadcast UI palette.
 inline constexpr wope::Color kBgDark{12U, 14U, 20U, 255U};

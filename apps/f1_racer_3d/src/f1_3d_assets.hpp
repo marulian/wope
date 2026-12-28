@@ -115,6 +115,8 @@ struct CircuitScene3D {
     wope::Mesh3D kerbs_mesh{};
     wope::Mesh3D barriers_mesh{};
     wope::Mesh3D bridges_mesh{};
+    wope::Mesh3D overpass_mesh{};
+    wope::Mesh3D overpass_rails_mesh{};
     wope::Mesh3D gantry_mesh{};
     wope::Mesh3D fences_mesh{};
 
