@@ -1049,16 +1049,8 @@ std::vector<wope::u8> build_props_sheet_rgba() {
     // 37: Scorch Decal (charred blast crater for exploded cursed barrels)
     {
         auto [ox, oy] = cell_origin(prop_index::kScorchDecal);
-        for (wope::i32 dy = -6; dy <= 6; ++dy) {
-            for (wope::i32 dx = -6; dx <= 6; ++dx) {
-                const wope::i32 d2 = dx * dx + dy * dy;
-                if (d2 <= 16) {
-                    buf.set_pixel(ox + 8 + dx, oy + 8 + dy, kOutline);
-                } else if (d2 <= 32 && (((dx + dy) & 1) == 0)) {
-                    buf.set_pixel(ox + 8 + dx, oy + 8 + dy, ash_dark);
-                }
-            }
-        }
+        buf.fill_circle_bayer(ox + 8, oy + 8, 6, ash_dark, 8U);
+        buf.fill_circle(ox + 8, oy + 8, 4, kOutline);
         buf.set_pixel(ox + 7, oy + 8, kCrimsonDark);
         buf.set_pixel(ox + 9, oy + 7, kCrimsonDark);
     }
@@ -1066,14 +1058,8 @@ std::vector<wope::u8> build_props_sheet_rgba() {
     // 38: Ash Smudge Decal (cutout dithered dust ring)
     {
         auto [ox, oy] = cell_origin(prop_index::kAshDecal);
-        for (wope::i32 dy = -5; dy <= 5; ++dy) {
-            for (wope::i32 dx = -5; dx <= 5; ++dx) {
-                const wope::i32 d2 = dx * dx + dy * dy;
-                if (d2 <= 22 && (((dx ^ dy) & 1) == 0)) {
-                    buf.set_pixel(ox + 8 + dx, oy + 8 + dy, d2 <= 9 ? ash_dark : ash_mid);
-                }
-            }
-        }
+        buf.fill_circle_bayer(ox + 8, oy + 8, 5, ash_mid, 8U);
+        buf.fill_circle_bayer(ox + 8, oy + 8, 3, ash_dark, 8U);
     }
 
     // 39: Glowing Ember Cluster
@@ -1088,54 +1074,18 @@ std::vector<wope::u8> build_props_sheet_rgba() {
 
     // Row 5 (40..47): Pre-baked 4-stage progressive cutout Bayer smoke puffs
     // (ash grey 40..43, crimson/ember 44..47). Strictly 0/255 cutout alpha.
-    auto bake_smoke_stages = [&](wope::u32 base_idx, Color dark_col, Color mid_col,
-                                 Color light_col) {
-        // Stage 0: Dense dark rising core with secondary lobe and mid-tone crest.
-        {
-            auto [ox, oy] = cell_origin(base_idx + 0U);
-            buf.fill_circle(ox + 8, oy + 8, 4, dark_col);
-            buf.fill_circle(ox + 10, oy + 7, 3, dark_col);
-            buf.fill_circle(ox + 7, oy + 7, 2, mid_col);
-        }
-        // Stage 1: Billowing mid-tone plume with dark underside and light crest.
-        {
-            auto [ox, oy] = cell_origin(base_idx + 1U);
-            buf.fill_circle(ox + 8, oy + 9, 5, dark_col);
-            buf.fill_circle(ox + 8, oy + 8, 5, mid_col);
-            buf.fill_circle(ox + 10, oy + 7, 4, mid_col);
-            buf.fill_circle(ox + 7, oy + 6, 2, light_col);
-        }
-        // Stage 2: 50% checkerboard Bayer-dithered thinning smoke.
-        {
-            auto [ox, oy] = cell_origin(base_idx + 2U);
-            for (wope::i32 dy = -6; dy <= 6; ++dy) {
-                for (wope::i32 dx = -6; dx <= 6; ++dx) {
-                    const wope::i32 d2_main = dx * dx + dy * dy;
-                    const wope::i32 d2_lobe = (dx - 2) * (dx - 2) + (dy + 1) * (dy + 1);
-                    if ((d2_main <= 36 || d2_lobe <= 20) && (((dx + dy) & 1) == 0)) {
-                        const Color col = (dy > 1) ? mid_col : light_col;
-                        buf.set_pixel(ox + 8 + dx, oy + 8 + dy, col);
-                    }
-                }
-            }
-        }
-        // Stage 3: 25% sparse Bayer-dithered fading wisp.
-        {
-            auto [ox, oy] = cell_origin(base_idx + 3U);
-            for (wope::i32 dy = -6; dy <= 6; ++dy) {
-                for (wope::i32 dx = -6; dx <= 6; ++dx) {
-                    if (dx * dx + dy * dy <= 40 && ((dx & 1) == 0) && ((dy & 1) == 0)) {
-                        buf.set_pixel(ox + 8 + dx, oy + 8 + dy, light_col);
-                    }
-                }
-            }
-        }
-    };
-
-    bake_smoke_stages(prop_index::kSmokeBase, Color{38U, 34U, 46U, 255U},
-                      Color{94U, 90U, 106U, 255U}, Color{174U, 170U, 186U, 255U});
-    bake_smoke_stages(prop_index::kSmokeCrimsonBase, Color{40U, 20U, 28U, 255U},
-                      Color{110U, 44U, 56U, 255U}, Color{186U, 134U, 144U, 255U});
+    {
+        auto [ox, oy] = cell_origin(prop_index::kSmokeBase);
+        buf.bake_smoke_puff_strip(ox, oy, static_cast<wope::i32>(kPropSpriteSize),
+                                  Color{38U, 34U, 46U, 255U}, Color{94U, 90U, 106U, 255U},
+                                  Color{174U, 170U, 186U, 255U});
+    }
+    {
+        auto [ox, oy] = cell_origin(prop_index::kSmokeCrimsonBase);
+        buf.bake_smoke_puff_strip(ox, oy, static_cast<wope::i32>(kPropSpriteSize),
+                                  Color{40U, 20U, 28U, 255U}, Color{110U, 44U, 56U, 255U},
+                                  Color{186U, 134U, 144U, 255U});
+    }
 
     return buf.take_sanitized(wope::TextureAlphaMode::Cutout);
 }

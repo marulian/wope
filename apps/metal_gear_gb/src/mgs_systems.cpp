@@ -15,6 +15,7 @@
 #include "wope/ecs/components/sprite.hpp"
 #include "wope/ecs/components/tilemap.hpp"
 #include "wope/ecs/components/transform.hpp"
+#include "wope/ecs/registry_utils.hpp"
 #include "wope/ecs/spatial_query.hpp"
 #include "wope/platform/input.hpp"
 #include "wope/renderer/renderer.hpp"
@@ -22,14 +23,6 @@
 namespace metal_gear {
 
 namespace {
-
-[[nodiscard]] MissionStateComponent* find_mission_state(entt::registry& registry) {
-    auto view = registry.view<MissionStateComponent>();
-    for (auto e : view) {
-        return &view.get<MissionStateComponent>(e);
-    }
-    return nullptr;
-}
 
 [[nodiscard]] entt::entity find_snake(const entt::registry& registry) {
     auto view = registry.view<const SnakeComponent>();
@@ -353,7 +346,7 @@ SnakeMovementSystem::SnakeMovementSystem(const wope::Input& input, wope::EventBu
     : input_(input), events_(events) {}
 
 void SnakeMovementSystem::update(entt::registry& registry, wope::f32 dt) {
-    const auto* state = find_mission_state(registry);
+    const auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry);
     if (state == nullptr || state->status != StageStatus::Playing) {
         return;
     }
@@ -612,7 +605,7 @@ SnakeActionSystem::SnakeActionSystem(const wope::Input& input, wope::EventBus& e
     : input_(input), events_(events), icon_tex_(icon_tex) {}
 
 void SnakeActionSystem::update(entt::registry& registry, wope::f32 dt) {
-    const auto* state = find_mission_state(registry);
+    const auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry);
     if (state == nullptr || state->status != StageStatus::Playing) {
         return;
     }
@@ -783,7 +776,7 @@ void StealthAISystem::on_noise(const NoiseEvent& event) {
 }
 
 void StealthAISystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_mission_state(registry);
+    auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry);
     if (state == nullptr || state->status != StageStatus::Playing) {
         return;
     }
@@ -1069,7 +1062,7 @@ ProjectileAndInteractionSystem::~ProjectileAndInteractionSystem() {
 }
 
 void ProjectileAndInteractionSystem::on_hit(const wope::HitEvent& event) {
-    auto* state = find_mission_state(registry_);
+    auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry_);
     if (state == nullptr || state->status != StageStatus::Playing) {
         return;
     }
@@ -1134,7 +1127,7 @@ void ProjectileAndInteractionSystem::on_hit(const wope::HitEvent& event) {
 }
 
 void ProjectileAndInteractionSystem::on_trigger(const wope::TriggerEvent& event) {
-    auto* state = find_mission_state(registry_);
+    auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry_);
     if (state == nullptr || state->status != StageStatus::Playing) {
         return;
     }
@@ -1187,7 +1180,7 @@ void ProjectileAndInteractionSystem::on_trigger(const wope::TriggerEvent& event)
 }
 
 void ProjectileAndInteractionSystem::update(entt::registry& registry, wope::f32 dt) {
-    auto* state = find_mission_state(registry);
+    auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry);
     if (state == nullptr || state->status != StageStatus::Playing) {
         return;
     }
@@ -1303,7 +1296,7 @@ void StealthOverlayRenderSystem::update(entt::registry& registry, [[maybe_unused
     const auto frame =
         wope::components::compute_world_canvas_frame(cam.position, viewport_size_, cam.zoom);
 
-    const auto* state = find_mission_state(registry);
+    const auto* state = wope::ecs::find_singleton<MissionStateComponent>(registry);
     const AlertPhase phase = state != nullptr ? state->alert_phase : AlertPhase::Infiltration;
 
     const wope::Color cone_color = (phase == AlertPhase::Alert)
