@@ -133,6 +133,56 @@ ArenaLayout build_gothic_arena() {
         });
     }
 
+    // 4. Abundant destructible gothic environment props (crates, explosive cursed barrels,
+    // bone urns, and cracked gravestones) spaced cleanly across the courtyard & graveyard.
+    struct PropTileSpec {
+        wope::i32 tx;
+        wope::i32 ty;
+        DestructiblePropKind kind;
+    };
+    const std::array<PropTileSpec, kMaxDestructibleProps> prop_tiles = {{
+        // Inner courtyard ring (outside spawn clear zone & cardinal test corridor)
+        {cx - 6, cy - 4, DestructiblePropKind::WoodenCrate},
+        {cx + 6, cy - 5, DestructiblePropKind::CursedBarrel},
+        {cx - 6, cy + 4, DestructiblePropKind::CursedBarrel},
+        {cx + 6, cy + 5, DestructiblePropKind::BoneUrn},
+        {cx - 4, cy - 8, DestructiblePropKind::BoneUrn},
+        {cx + 4, cy + 8, DestructiblePropKind::WoodenCrate},
+        // Mid courtyard & gothic pillar flanks
+        {cx - 13, cy - 9, DestructiblePropKind::WoodenCrate},
+        {cx + 13, cy - 9, DestructiblePropKind::BoneUrn},
+        {cx - 13, cy + 9, DestructiblePropKind::BoneUrn},
+        {cx + 13, cy + 9, DestructiblePropKind::WoodenCrate},
+        {cx - 9, cy - 14, DestructiblePropKind::CursedBarrel},
+        {cx + 9, cy - 14, DestructiblePropKind::CrackedGravestone},
+        {cx - 9, cy + 14, DestructiblePropKind::CrackedGravestone},
+        {cx + 9, cy + 14, DestructiblePropKind::CursedBarrel},
+        {cx - 16, cy + 3, DestructiblePropKind::WoodenCrate},
+        {cx + 16, cy + 4, DestructiblePropKind::CursedBarrel},
+        // Outer graveyard quadrants & avenues
+        {cx - 24, cy - 14, DestructiblePropKind::CrackedGravestone},
+        {cx + 24, cy - 14, DestructiblePropKind::WoodenCrate},
+        {cx - 24, cy + 14, DestructiblePropKind::WoodenCrate},
+        {cx + 24, cy + 14, DestructiblePropKind::CrackedGravestone},
+        {cx - 15, cy - 24, DestructiblePropKind::BoneUrn},
+        {cx + 15, cy - 24, DestructiblePropKind::CursedBarrel},
+        {cx - 15, cy + 24, DestructiblePropKind::CursedBarrel},
+        {cx + 15, cy + 24, DestructiblePropKind::BoneUrn},
+        {cx - 27, cy - 6, DestructiblePropKind::CrackedGravestone},
+        {cx + 27, cy + 6, DestructiblePropKind::CrackedGravestone},
+    }};
+    layout.prop_slots.reserve(prop_tiles.size());
+    for (const auto& pt : prop_tiles) {
+        layout.prop_slots.push_back(DestructiblePropSlot{
+            .pos =
+                wope::Vec2{
+                    (static_cast<wope::f32>(pt.tx) + 0.5F) * static_cast<wope::f32>(kTileSize),
+                    (static_cast<wope::f32>(pt.ty) + 0.5F) * static_cast<wope::f32>(kTileSize),
+                },
+            .kind = pt.kind,
+        });
+    }
+
     return layout;
 }
 

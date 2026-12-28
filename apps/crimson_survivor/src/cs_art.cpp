@@ -736,7 +736,7 @@ std::vector<wope::u8> build_props_sheet_rgba() {
         add_outline_region(buf, ox, oy, 16, 16);
     }
 
-    // 15: Torch Brazier
+    // 15: Torch Brazier (legacy intact slot)
     {
         auto [ox, oy] = cell_origin(prop_index::kTorch);
         buf.fill_rect(ox + 6, oy + 9, 4, 5, kSteelDark);
@@ -744,6 +744,345 @@ std::vector<wope::u8> build_props_sheet_rgba() {
         buf.fill_circle(ox + 8, oy + 6, 3, kAmber);
         buf.fill_rect(ox + 7, oy + 4, 2, 3, kGold);
         buf.set_pixel(ox + 8, oy + 3, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    const Color wood_dark{74U, 44U, 26U, 255U};
+    const Color wood_mid{122U, 76U, 44U, 255U};
+    const Color wood_hi{166U, 112U, 66U, 255U};
+    const Color barrel_dark{54U, 28U, 30U, 255U};
+    const Color barrel_mid{96U, 46U, 44U, 255U};
+    const Color stone_dark{54U, 58U, 74U, 255U};
+    const Color stone_mid{96U, 102U, 122U, 255U};
+    const Color stone_hi{144U, 152U, 174U, 255U};
+    const Color ash_dark{36U, 34U, 44U, 255U};
+    const Color ash_mid{68U, 66U, 78U, 255U};
+
+    // Row 2 (16..19): WoodenCrate [Intact, Cracked, Breaking, Rubble]
+    {
+        // 16: Intact iron-bound gothic oak crate
+        auto [ox, oy] = cell_origin(prop_index::kCrateBase + 0U);
+        buf.fill_rect(ox + 3, oy + 3, 10, 11, wood_mid);
+        buf.fill_rect(ox + 3, oy + 3, 10, 2, wood_hi);
+        buf.fill_rect(ox + 3, oy + 12, 10, 2, wood_dark);
+        // Horizontal plank seams & diagonal brace
+        buf.fill_rect(ox + 4, oy + 7, 8, 1, wood_dark);
+        buf.fill_rect(ox + 4, oy + 10, 8, 1, wood_dark);
+        buf.draw_line({static_cast<wope::f32>(ox + 4), static_cast<wope::f32>(oy + 4)},
+                      {static_cast<wope::f32>(ox + 11), static_cast<wope::f32>(oy + 11)}, wood_hi);
+        // Iron corner straps & rivets
+        buf.fill_rect(ox + 3, oy + 3, 2, 11, kSteelDark);
+        buf.fill_rect(ox + 11, oy + 3, 2, 11, kSteelDark);
+        buf.set_pixel(ox + 3, oy + 4, kSilver);
+        buf.set_pixel(ox + 12, oy + 4, kSilver);
+        buf.set_pixel(ox + 3, oy + 12, kSilver);
+        buf.set_pixel(ox + 12, oy + 12, kSilver);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 17: Cracked oak crate (split corner + dark fissure)
+        auto [ox, oy] = cell_origin(prop_index::kCrateBase + 1U);
+        buf.fill_rect(ox + 3, oy + 4, 10, 10, wood_mid);
+        buf.fill_rect(ox + 3, oy + 4, 7, 2, wood_hi);
+        buf.fill_rect(ox + 3, oy + 12, 10, 2, wood_dark);
+        buf.fill_rect(ox + 3, oy + 4, 2, 10, kSteelDark);
+        buf.fill_rect(ox + 11, oy + 5, 2, 9, kSteelDark);
+        // Jagged crack across face + missing top-right chip
+        buf.fill_rect(ox + 10, oy + 3, 2, 2, wood_hi);
+        buf.draw_line({static_cast<wope::f32>(ox + 10), static_cast<wope::f32>(oy + 4)},
+                      {static_cast<wope::f32>(ox + 6), static_cast<wope::f32>(oy + 9)}, kOutline);
+        buf.draw_line({static_cast<wope::f32>(ox + 6), static_cast<wope::f32>(oy + 9)},
+                      {static_cast<wope::f32>(ox + 9), static_cast<wope::f32>(oy + 12)}, kOutline);
+        buf.set_pixel(ox + 7, oy + 7, wood_dark);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 18: Shattering crate mid-collapse (flying splinters & split walls)
+        auto [ox, oy] = cell_origin(prop_index::kCrateBase + 2U);
+        buf.fill_rect(ox + 2, oy + 8, 5, 6, wood_mid);
+        buf.fill_rect(ox + 2, oy + 8, 2, 6, kSteelDark);
+        buf.fill_rect(ox + 9, oy + 7, 5, 7, wood_dark);
+        buf.fill_rect(ox + 10, oy + 8, 3, 4, wood_mid);
+        // Flying top plank & wood splinters
+        buf.fill_rect(ox + 4, oy + 3, 6, 2, wood_hi);
+        buf.fill_rect(ox + 11, oy + 4, 3, 2, wood_hi);
+        buf.fill_rect(ox + 6, oy + 6, 2, 3, wood_hi);
+        buf.set_pixel(ox + 3, oy + 5, wood_hi);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 19: Crate rubble heap
+        auto [ox, oy] = cell_origin(prop_index::kCrateBase + 3U);
+        buf.fill_rect(ox + 2, oy + 11, 12, 3, wood_dark);
+        buf.fill_rect(ox + 3, oy + 10, 6, 2, wood_mid);
+        buf.fill_rect(ox + 8, oy + 9, 4, 2, wood_hi);
+        buf.fill_rect(ox + 5, oy + 12, 3, 1, kSteel);
+        buf.set_pixel(ox + 11, oy + 12, kSilver);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 2 (20..23): CursedBarrel [Intact, Cracked/Primed, Bursting, Scorched Rubble]
+    {
+        // 20: Intact cursed explosive barrel with crimson alchemy sigil
+        auto [ox, oy] = cell_origin(prop_index::kBarrelBase + 0U);
+        buf.fill_rect(ox + 4, oy + 3, 8, 11, barrel_mid);
+        buf.fill_rect(ox + 3, oy + 5, 10, 7, barrel_mid);
+        buf.fill_rect(ox + 4, oy + 3, 8, 2, barrel_dark);
+        buf.fill_rect(ox + 11, oy + 5, 2, 7, barrel_dark);
+        // Iron hoops
+        buf.fill_rect(ox + 3, oy + 5, 10, 2, kSteelDark);
+        buf.fill_rect(ox + 3, oy + 10, 10, 2, kSteelDark);
+        buf.fill_rect(ox + 4, oy + 5, 3, 1, kSilver);
+        buf.fill_rect(ox + 4, oy + 10, 3, 1, kSilver);
+        // Glowing crimson hazard rune
+        buf.fill_rect(ox + 7, oy + 7, 2, 3, kCrimsonBright);
+        buf.set_pixel(ox + 6, oy + 8, kCrimson);
+        buf.set_pixel(ox + 9, oy + 8, kCrimson);
+        buf.set_pixel(ox + 7, oy + 8, kGold);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 21: Cracked / Primed cursed barrel leaking fiery magma glow
+        auto [ox, oy] = cell_origin(prop_index::kBarrelBase + 1U);
+        buf.fill_rect(ox + 4, oy + 3, 8, 11, barrel_mid);
+        buf.fill_rect(ox + 3, oy + 5, 10, 7, barrel_mid);
+        buf.fill_rect(ox + 3, oy + 5, 10, 2, kSteelDark);
+        buf.fill_rect(ox + 3, oy + 10, 10, 2, kSteelDark);
+        // Glowing volatile fissures bursting through staves
+        buf.draw_line({static_cast<wope::f32>(ox + 5), static_cast<wope::f32>(oy + 4)},
+                      {static_cast<wope::f32>(ox + 10), static_cast<wope::f32>(oy + 12)},
+                      kCrimsonBright);
+        buf.fill_rect(ox + 7, oy + 7, 3, 3, kAmber);
+        buf.set_pixel(ox + 8, oy + 8, kWhite);
+        buf.set_pixel(ox + 6, oy + 3, kGold);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 22: Bursting barrel mid-explosion (staves blowing outward + fiery core)
+        auto [ox, oy] = cell_origin(prop_index::kBarrelBase + 2U);
+        buf.fill_circle(ox + 8, oy + 8, 5, kCrimson);
+        buf.fill_circle(ox + 8, oy + 8, 3, kAmber);
+        buf.fill_rect(ox + 7, oy + 7, 3, 3, kWhite);
+        // Blown-out charred staves
+        buf.fill_rect(ox + 2, oy + 4, 2, 5, barrel_dark);
+        buf.fill_rect(ox + 12, oy + 4, 2, 5, barrel_dark);
+        buf.fill_rect(ox + 3, oy + 11, 3, 2, kSteel);
+        buf.fill_rect(ox + 10, oy + 11, 3, 2, kSteel);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 23: Scorched smoldering barrel staves & glowing embers
+        auto [ox, oy] = cell_origin(prop_index::kBarrelBase + 3U);
+        buf.fill_rect(ox + 2, oy + 10, 12, 4, ash_dark);
+        buf.fill_rect(ox + 3, oy + 11, 4, 2, barrel_dark);
+        buf.fill_rect(ox + 9, oy + 10, 4, 2, barrel_dark);
+        buf.fill_rect(ox + 5, oy + 12, 6, 1, kSteelDark);
+        // Glowing red-orange coals
+        buf.set_pixel(ox + 6, oy + 11, kCrimsonBright);
+        buf.set_pixel(ox + 8, oy + 11, kAmber);
+        buf.set_pixel(ox + 9, oy + 12, kGold);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 3 (24..27): BoneUrn [Intact, Cracked, Shattering, Rubble]
+    {
+        // 24: Intact gothic ossuary bone urn
+        auto [ox, oy] = cell_origin(prop_index::kUrnBase + 0U);
+        buf.fill_rect(ox + 5, oy + 3, 6, 2, kBone);        // rim
+        buf.fill_rect(ox + 6, oy + 5, 4, 2, kBoneShade);   // neck
+        buf.fill_circle(ox + 8, oy + 9, 4, kBone);         // belly
+        buf.fill_rect(ox + 9, oy + 7, 3, 5, kBoneShade);   // right shade
+        buf.fill_rect(ox + 5, oy + 13, 6, 1, kSteelDark);  // pedestal base
+        buf.fill_rect(ox + 5, oy + 8, 6, 1, kViolet);      // occult trim band
+        buf.set_pixel(ox + 7, oy + 10, kOutline);          // tiny skull eyes
+        buf.set_pixel(ox + 9, oy + 10, kOutline);
+        buf.set_pixel(ox + 6, oy + 7, kWhite);             // porcelain glint
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 25: Cracked ossuary urn with violet spectral glow
+        auto [ox, oy] = cell_origin(prop_index::kUrnBase + 1U);
+        buf.fill_rect(ox + 5, oy + 3, 5, 2, kBone);
+        buf.fill_rect(ox + 6, oy + 5, 4, 2, kBoneShade);
+        buf.fill_circle(ox + 8, oy + 9, 4, kBone);
+        buf.fill_rect(ox + 9, oy + 7, 3, 5, kBoneShade);
+        buf.fill_rect(ox + 5, oy + 13, 6, 1, kSteelDark);
+        // Jagged crack + glowing spectral core
+        buf.draw_line({static_cast<wope::f32>(ox + 9), static_cast<wope::f32>(oy + 4)},
+                      {static_cast<wope::f32>(ox + 6), static_cast<wope::f32>(oy + 11)}, kViolet);
+        buf.set_pixel(ox + 8, oy + 8, kCyan);
+        buf.set_pixel(ox + 7, oy + 9, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 26: Shattering urn (flying ceramic halves + spectral flash)
+        auto [ox, oy] = cell_origin(prop_index::kUrnBase + 2U);
+        buf.fill_rect(ox + 2, oy + 6, 4, 6, kBone);
+        buf.fill_rect(ox + 10, oy + 5, 4, 6, kBoneShade);
+        buf.fill_rect(ox + 6, oy + 7, 4, 4, kViolet);
+        buf.fill_rect(ox + 7, oy + 8, 2, 2, kCyan);
+        buf.fill_rect(ox + 5, oy + 3, 3, 2, kBone);
+        buf.fill_rect(ox + 5, oy + 12, 6, 2, kBoneShade);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 27: Urn shards & scattered bones
+        auto [ox, oy] = cell_origin(prop_index::kUrnBase + 3U);
+        buf.fill_rect(ox + 3, oy + 11, 4, 3, kBoneShade);
+        buf.fill_rect(ox + 8, oy + 10, 5, 3, kBone);
+        buf.fill_rect(ox + 6, oy + 12, 3, 2, kVioletDark);
+        buf.set_pixel(ox + 4, oy + 11, kWhite);
+        buf.set_pixel(ox + 10, oy + 11, kBoneShade);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 3 (28..31): CrackedGravestone [Intact, Cracked, Crumbling, Rubble]
+    {
+        // 28: Intact weathered gothic gravestone (destructible variant with hairline fracture)
+        auto [ox, oy] = cell_origin(prop_index::kGravestoneBase + 0U);
+        buf.fill_rect(ox + 4, oy + 4, 8, 10, stone_mid);
+        buf.fill_rect(ox + 5, oy + 3, 6, 2, stone_hi);
+        buf.fill_rect(ox + 10, oy + 4, 2, 10, stone_dark);
+        buf.fill_rect(ox + 3, oy + 13, 10, 2, stone_dark);
+        // Carved cross & hairline crack
+        buf.fill_rect(ox + 7, oy + 5, 2, 5, stone_hi);
+        buf.fill_rect(ox + 6, oy + 6, 4, 2, stone_hi);
+        buf.set_pixel(ox + 5, oy + 10, kGreenDark);
+        buf.set_pixel(ox + 6, oy + 11, kGreen);
+        buf.draw_line({static_cast<wope::f32>(ox + 9), static_cast<wope::f32>(oy + 5)},
+                      {static_cast<wope::f32>(ox + 7), static_cast<wope::f32>(oy + 9)}, kOutline);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 29: Deeply fractured gravestone with chipped top
+        auto [ox, oy] = cell_origin(prop_index::kGravestoneBase + 1U);
+        buf.fill_rect(ox + 4, oy + 5, 8, 9, stone_mid);
+        buf.fill_rect(ox + 4, oy + 4, 4, 2, stone_hi);
+        buf.fill_rect(ox + 10, oy + 6, 2, 8, stone_dark);
+        buf.fill_rect(ox + 3, oy + 13, 10, 2, stone_dark);
+        buf.draw_line({static_cast<wope::f32>(ox + 8), static_cast<wope::f32>(oy + 5)},
+                      {static_cast<wope::f32>(ox + 6), static_cast<wope::f32>(oy + 12)}, kOutline);
+        buf.draw_line({static_cast<wope::f32>(ox + 7), static_cast<wope::f32>(oy + 8)},
+                      {static_cast<wope::f32>(ox + 11), static_cast<wope::f32>(oy + 10)}, kOutline);
+        buf.fill_rect(ox + 11, oy + 3, 2, 2, stone_hi);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 30: Crumbling gravestone toppling sideways into chunks
+        auto [ox, oy] = cell_origin(prop_index::kGravestoneBase + 2U);
+        buf.fill_rect(ox + 3, oy + 10, 7, 4, stone_dark);
+        buf.fill_rect(ox + 4, oy + 9, 5, 2, stone_mid);
+        // Falling upper slab & flying masonry chips
+        buf.fill_rect(ox + 8, oy + 6, 5, 6, stone_mid);
+        buf.fill_rect(ox + 9, oy + 5, 3, 2, stone_hi);
+        buf.fill_rect(ox + 3, oy + 5, 3, 2, stone_hi);
+        buf.fill_rect(ox + 7, oy + 3, 2, 2, stone_hi);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 31: Stone rubble pile & mossy fragments
+        auto [ox, oy] = cell_origin(prop_index::kGravestoneBase + 3U);
+        buf.fill_rect(ox + 2, oy + 11, 12, 3, stone_dark);
+        buf.fill_rect(ox + 3, oy + 10, 5, 2, stone_mid);
+        buf.fill_rect(ox + 9, oy + 10, 4, 2, stone_hi);
+        buf.fill_rect(ox + 6, oy + 9, 3, 2, stone_mid);
+        buf.set_pixel(ox + 4, oy + 12, kGreenDark);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // Row 4 (32..35): TorchBrazier [Intact, Cracked, Breaking, Smoldering Rubble]
+    {
+        // 32: Intact brazier (frame 0)
+        auto [ox, oy] = cell_origin(prop_index::kTorchBase + 0U);
+        buf.fill_rect(ox + 6, oy + 9, 4, 5, kSteelDark);
+        buf.fill_rect(ox + 5, oy + 8, 6, 2, kSteel);
+        buf.fill_circle(ox + 8, oy + 6, 3, kAmber);
+        buf.fill_rect(ox + 7, oy + 4, 2, 3, kGold);
+        buf.set_pixel(ox + 8, oy + 3, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 33: Cracked/bent sputtering brazier
+        auto [ox, oy] = cell_origin(prop_index::kTorchBase + 1U);
+        buf.fill_rect(ox + 6, oy + 10, 4, 4, kSteelDark);
+        buf.fill_rect(ox + 4, oy + 8, 6, 2, kSteel);
+        buf.fill_circle(ox + 7, oy + 6, 2, kAmber);
+        buf.set_pixel(ox + 7, oy + 5, kGold);
+        buf.set_pixel(ox + 10, oy + 4, kAmber);
+        buf.set_pixel(ox + 11, oy + 6, kCrimsonBright);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 34: Toppling brazier spilling burning coals
+        auto [ox, oy] = cell_origin(prop_index::kTorchBase + 2U);
+        buf.fill_rect(ox + 3, oy + 10, 6, 3, kSteelDark);
+        buf.fill_rect(ox + 7, oy + 8, 4, 3, kSteel);
+        buf.fill_circle(ox + 11, oy + 7, 2, kAmber);
+        buf.set_pixel(ox + 11, oy + 7, kWhite);
+        buf.set_pixel(ox + 9, oy + 5, kGold);
+        buf.set_pixel(ox + 4, oy + 7, kCrimsonBright);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+    {
+        // 35: Fallen brazier rubble with glowing embers
+        auto [ox, oy] = cell_origin(prop_index::kTorchBase + 3U);
+        buf.fill_rect(ox + 3, oy + 11, 10, 3, ash_dark);
+        buf.fill_rect(ox + 4, oy + 10, 5, 2, kSteelDark);
+        buf.fill_rect(ox + 9, oy + 11, 3, 2, kSteel);
+        buf.set_pixel(ox + 7, oy + 11, kAmber);
+        buf.set_pixel(ox + 10, oy + 10, kCrimsonBright);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 36: Torch Brazier Flame Flicker (frame 1 for animated intact braziers)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kTorchFlicker);
+        buf.fill_rect(ox + 6, oy + 9, 4, 5, kSteelDark);
+        buf.fill_rect(ox + 5, oy + 8, 6, 2, kSteel);
+        buf.fill_circle(ox + 8, oy + 6, 3, kCrimsonBright);
+        buf.fill_rect(ox + 6, oy + 5, 3, 3, kAmber);
+        buf.fill_rect(ox + 7, oy + 3, 2, 4, kGold);
+        buf.set_pixel(ox + 7, oy + 2, kWhite);
+        add_outline_region(buf, ox, oy, 16, 16);
+    }
+
+    // 37: Scorch Decal (charred blast crater for exploded cursed barrels)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kScorchDecal);
+        for (wope::i32 dy = -6; dy <= 6; ++dy) {
+            for (wope::i32 dx = -6; dx <= 6; ++dx) {
+                const wope::i32 d2 = dx * dx + dy * dy;
+                if (d2 <= 16) {
+                    buf.set_pixel(ox + 8 + dx, oy + 8 + dy, kOutline);
+                } else if (d2 <= 32 && (((dx + dy) & 1) == 0)) {
+                    buf.set_pixel(ox + 8 + dx, oy + 8 + dy, ash_dark);
+                }
+            }
+        }
+        buf.set_pixel(ox + 7, oy + 8, kCrimsonDark);
+        buf.set_pixel(ox + 9, oy + 7, kCrimsonDark);
+    }
+
+    // 38: Ash Smudge Decal (cutout dithered dust ring)
+    {
+        auto [ox, oy] = cell_origin(prop_index::kAshDecal);
+        for (wope::i32 dy = -5; dy <= 5; ++dy) {
+            for (wope::i32 dx = -5; dx <= 5; ++dx) {
+                const wope::i32 d2 = dx * dx + dy * dy;
+                if (d2 <= 22 && (((dx ^ dy) & 1) == 0)) {
+                    buf.set_pixel(ox + 8 + dx, oy + 8 + dy, d2 <= 9 ? ash_dark : ash_mid);
+                }
+            }
+        }
+    }
+
+    // 39: Glowing Ember Cluster
+    {
+        auto [ox, oy] = cell_origin(prop_index::kEmberDecal);
+        buf.fill_rect(ox + 5, oy + 6, 2, 2, kAmber);
+        buf.fill_rect(ox + 9, oy + 8, 2, 2, kCrimsonBright);
+        buf.set_pixel(ox + 7, oy + 10, kGold);
+        buf.set_pixel(ox + 6, oy + 6, kWhite);
         add_outline_region(buf, ox, oy, 16, 16);
     }
 

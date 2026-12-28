@@ -86,6 +86,9 @@ public:
     entt::entity spawn_xp_gem(wope::Vec2 pos, XpGemTier tier, wope::u32 custom_xp = 0U);
     entt::entity spawn_pickup(wope::Vec2 pos, PickupKind kind);
     entt::entity spawn_torch(wope::Vec2 pos, wope::u32 slot_index);
+    entt::entity spawn_destructible(DestructiblePropKind kind, wope::Vec2 pos,
+                                    wope::u32 slot_index, bool is_torch_slot = false);
+    void damage_destructible(entt::entity entity, wope::f32 amount);
     void grant_xp(wope::u32 amount);
     void grant_weapon_level(WeaponType weapon, wope::u8 level);
     void grant_passive_level(PassiveType passive, wope::u8 level);
@@ -97,6 +100,9 @@ public:
     [[nodiscard]] BossHudSnapshot boss_hud() const noexcept;
     [[nodiscard]] wope::u32 active_enemy_count() const noexcept;
     [[nodiscard]] wope::u32 active_gem_count() const noexcept;
+    [[nodiscard]] wope::u32 active_destructible_count() const noexcept;
+    [[nodiscard]] wope::f32 compute_danger_vignette_intensity() const noexcept;
+    [[nodiscard]] SpeedlinesSnapshot compute_speedlines_state() const noexcept;
 
     [[nodiscard]] entt::entity state_entity() const noexcept { return state_entity_; }
     [[nodiscard]] entt::entity player_entity() const noexcept { return player_entity_; }
@@ -128,6 +134,15 @@ public:
     [[nodiscard]] const std::vector<FireballExplosionFx>& explosions() const noexcept {
         return explosions_;
     }
+    [[nodiscard]] const std::vector<RadialBurstFx>& radial_bursts() const noexcept {
+        return radial_bursts_;
+    }
+    [[nodiscard]] const std::vector<SmokePuffFx>& smoke_puffs() const noexcept {
+        return smoke_puffs_;
+    }
+    [[nodiscard]] const std::vector<ImpactFlashFx>& impact_flashes() const noexcept {
+        return impact_flashes_;
+    }
 
 private:
     void clear_run_entities();
@@ -139,6 +154,8 @@ private:
     void update_final_boss(entt::entity entity, EnemyComponent& enemy, BossComponent& boss,
                            wope::Vec2 player_pos, wope::f32 dt);
     void update_pickups_and_gems(wope::f32 dt);
+    void update_destructibles(wope::f32 dt);
+    void update_boss_danger_level(wope::f32 dt);
     void update_vfx(wope::f32 dt);
 
     void fire_whip(const ComputedPlayerStats& stats, wope::u8 level);
@@ -153,11 +170,17 @@ private:
     void kill_enemy(entt::entity entity, const EnemyComponent& enemy, wope::Vec2 pos);
     void damage_player(wope::f32 raw_damage);
     void heal_player(wope::f32 amount);
-    void damage_torch(entt::entity entity, wope::f32 amount);
+    void begin_destructible_break(entt::entity entity);
+    void detonate_cursed_barrel(wope::Vec2 center);
     void trigger_rosary_blast();
     void spawn_enemy_orb(wope::Vec2 origin, wope::Vec2 velocity, wope::f32 damage, bool from_boss);
     void emit_burst_particles(wope::Vec2 pos, wope::Color color, wope::u32 count,
                               wope::f32 speed_min, wope::f32 speed_max, wope::f32 life = 0.35F);
+    void emit_smoke_plume(wope::Vec2 pos, wope::u32 count, wope::Color dark_col,
+                          wope::Color mid_col, wope::Color light_col, wope::f32 life_min = 1.55F,
+                          wope::f32 life_max = 2.45F, wope::f32 radius = 4.0F);
+    void emit_impact_flash(wope::Vec2 pos, wope::Color color, wope::f32 radius = 7.0F);
+    void trigger_speedlines(wope::f32 duration, wope::f32 intensity, wope::Color color);
     void push_damage_number(wope::Vec2 pos, wope::i32 value, wope::Color color, bool is_crit,
                             bool is_heal = false);
     void emit_sfx(SfxKind kind, wope::f32 pitch_scale = 1.0F);
@@ -176,13 +199,16 @@ private:
     entt::entity tilemap_entity_{entt::null};
     entt::entity player_entity_{entt::null};
 
-    wope::fx::ParticleBuffer particles_{260U};
+    wope::fx::ParticleBuffer particles_{340U};
     wope::fx::FloatingTextBuffer floating_text_{64U};
     std::vector<SlashArcFx> slash_fx_{};
     std::vector<LightningBoltFx> lightning_fx_{};
     std::vector<PulseRingFx> pulse_rings_{};
     std::vector<BossDashTelegraphFx> dash_telegraphs_{};
     std::vector<FireballExplosionFx> explosions_{};
+    std::vector<RadialBurstFx> radial_bursts_{};
+    std::vector<SmokePuffFx> smoke_puffs_{};
+    std::vector<ImpactFlashFx> impact_flashes_{};
 };
 
 }  // namespace crimson_survivor

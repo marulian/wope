@@ -14,6 +14,11 @@
 
 namespace crimson_survivor {
 
+struct DestructiblePropSlot {
+    wope::Vec2 pos{0.0F, 0.0F};
+    DestructiblePropKind kind{DestructiblePropKind::WoodenCrate};
+};
+
 struct ArenaLayout {
     wope::u32 width{kArenaTilesW};
     wope::u32 height{kArenaTilesH};
@@ -21,6 +26,7 @@ struct ArenaLayout {
     std::vector<wope::u8> solid_flags{};
     wope::Vec2 player_spawn{kArenaWidthF * 0.5F, kArenaHeightF * 0.5F};
     std::vector<wope::Vec2> torch_slots{};
+    std::vector<DestructiblePropSlot> prop_slots{};
 };
 
 [[nodiscard]] std::vector<wope::u8> build_arena_solid_flags();

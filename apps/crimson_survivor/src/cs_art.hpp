@@ -34,10 +34,10 @@ inline constexpr wope::u32 kBossSpriteSize = 32U;
 inline constexpr wope::u32 kBossSheetWidth = 2U * kBossSpriteSize;
 inline constexpr wope::u32 kBossSheetHeight = 2U * kBossSpriteSize;
 
-// Props, projectiles, gems & pickups: 8 cols x 2 rows (16x16 each).
+// Props, projectiles, gems, pickups & multi-stage destructibles: 8 cols x 5 rows (16x16 each).
 inline constexpr wope::u32 kPropSpriteSize = 16U;
 inline constexpr wope::u32 kPropSheetCols = 8U;
-inline constexpr wope::u32 kPropSheetRows = 2U;
+inline constexpr wope::u32 kPropSheetRows = 5U;
 inline constexpr wope::u32 kPropSheetWidth = kPropSheetCols * kPropSpriteSize;
 inline constexpr wope::u32 kPropSheetHeight = kPropSheetRows * kPropSpriteSize;
 
@@ -66,7 +66,41 @@ inline constexpr wope::u32 kMagnet = 12U;
 inline constexpr wope::u32 kRosary = 13U;
 inline constexpr wope::u32 kChest = 14U;
 inline constexpr wope::u32 kTorch = 15U;
+
+// Row 2: WoodenCrate (16..19) & CursedBarrel (20..23) [Intact, Cracked, Breaking, Rubble]
+inline constexpr wope::u32 kCrateBase = 16U;
+inline constexpr wope::u32 kBarrelBase = 20U;
+
+// Row 3: BoneUrn (24..27) & CrackedGravestone (28..31) [Intact, Cracked, Breaking, Rubble]
+inline constexpr wope::u32 kUrnBase = 24U;
+inline constexpr wope::u32 kGravestoneBase = 28U;
+
+// Row 4: TorchBrazier (32..35) [Intact, Cracked, Breaking, Rubble] + extras (36..39)
+inline constexpr wope::u32 kTorchBase = 32U;
+inline constexpr wope::u32 kTorchFlicker = 36U;
+inline constexpr wope::u32 kScorchDecal = 37U;
+inline constexpr wope::u32 kAshDecal = 38U;
+inline constexpr wope::u32 kEmberDecal = 39U;
 }  // namespace prop_index
+
+[[nodiscard]] constexpr wope::u32 destructible_prop_sprite_index(DestructiblePropKind kind,
+                                                                 wope::u32 stage) noexcept {
+    const wope::u32 s = stage < 4U ? stage : 3U;
+    switch (kind) {
+        case DestructiblePropKind::TorchBrazier:
+            return prop_index::kTorchBase + s;
+        case DestructiblePropKind::WoodenCrate:
+            return prop_index::kCrateBase + s;
+        case DestructiblePropKind::CursedBarrel:
+            return prop_index::kBarrelBase + s;
+        case DestructiblePropKind::BoneUrn:
+            return prop_index::kUrnBase + s;
+        case DestructiblePropKind::CrackedGravestone:
+            return prop_index::kGravestoneBase + s;
+        default:
+            return prop_index::kCrateBase + s;
+    }
+}
 
 [[nodiscard]] std::vector<wope::u8> build_tileset_rgba();
 [[nodiscard]] std::vector<wope::u8> build_hero_sheet_rgba();
