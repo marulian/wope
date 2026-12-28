@@ -6,6 +6,7 @@
 
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/transform.hpp"
+#include "wope/math/math.hpp"
 #include "wope/platform/input.hpp"
 
 namespace wope::systems {
@@ -58,7 +59,7 @@ void Camera2DSystem::update(entt::registry& registry, f32 dt) {
         if (follow.snap_next_frame) {
             follow.current_look_offset = follow.target_look_offset;
         } else {
-            const f32 look_t = std::min(1.0F, std::max(0.0F, dt) * follow.look_smoothing);
+            const f32 look_t = exp_decay_factor(follow.look_smoothing, dt);
             follow.current_look_offset =
                 lerp(follow.current_look_offset, follow.target_look_offset, look_t);
         }
@@ -108,7 +109,7 @@ void Camera2DSystem::update(entt::registry& registry, f32 dt) {
             follow.base_position = desired;
             follow.snap_next_frame = false;
         } else {
-            const f32 follow_t = std::min(1.0F, std::max(0.0F, dt) * follow.follow_smoothing);
+            const f32 follow_t = exp_decay_factor(follow.follow_smoothing, dt);
             follow.base_position = lerp(follow.base_position, desired, follow_t);
         }
 

@@ -3508,5 +3508,165 @@ int main() {
         }
     }
 
+    // 111. High-FPS interpolation primitives (exp_decay_factor, TimeStep, World::time,
+    //      Input fixed-tick edge latching, VSyncMode, OrbitCameraRig3D alpha interpolation).
+    {
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        const wope::f32 kInf = std::numeric_limits<wope::f32>::infinity();
+
+        // 111a. exp_decay_factor guards, exact value, clamping, and framerate invariance.
+        if (wope::exp_decay_factor(0.0F, 0.016F) != 0.0F ||
+            wope::exp_decay_factor(-5.0F, 0.016F) != 0.0F ||
+            wope::exp_decay_factor(5.0F, 0.0F) != 0.0F ||
+            wope::exp_decay_factor(5.0F, -0.016F) != 0.0F ||
+            wope::exp_decay_factor(kNaN, 0.016F) != 0.0F ||
+            wope::exp_decay_factor(5.0F, kNaN) != 0.0F ||
+            wope::exp_decay_factor(kInf, 0.016F) != 0.0F ||
+            wope::exp_decay_factor(5.0F, kInf) != 0.0F) {
+            return 111;
+        }
+        const wope::f32 decay_full = wope::exp_decay_factor(8.0F, 1.0F / 60.0F);
+        const wope::f32 decay_half = wope::exp_decay_factor(8.0F, 1.0F / 120.0F);
+        const wope::f32 expected_full = 1.0F - std::exp(-8.0F / 60.0F);
+        const wope::f32 composed_two_halves =
+            1.0F - (1.0F - decay_half) * (1.0F - decay_half);
+        if (std::abs(decay_full - expected_full) > 1e-5F ||
+            std::abs(composed_two_halves - decay_full) > 1e-5F ||
+            wope::exp_decay_factor(1.0e6F, 100.0F) != 1.0F) {
+            return 111;
+        }
+
+        // 111b. TimeStep defaults & World::set_time / World::time backed by registry ctx.
+        wope::TimeStep ts{};
+        if (ts.raw_delta_seconds != 0.0F || ts.interpolation_alpha != 1.0F ||
+            ts.accumulator_seconds != 0.0 || ts.fixed_tick_count != 0U ||
+            ts.fixed_steps_this_frame != 0U) {
+            return 111;
+        }
+        ts.delta_seconds = 1.0F / 240.0F;
+        ts.raw_delta_seconds = 1.0F / 240.0F;
+        ts.interpolation_alpha = 0.25F;
+        ts.accumulator_seconds = 0.0041666667;
+        ts.fixed_tick_count = 42U;
+        ts.fixed_steps_this_frame = 0U;
+
+        wope::ecs::World time_world{};
+        time_world.set_time(ts);
+        const auto& wt = time_world.time();
+        const auto* ctx_ts = time_world.registry().ctx().find<wope::TimeStep>();
+        if (ctx_ts == nullptr || std::abs(wt.interpolation_alpha - 0.25F) > 1e-6F ||
+            wt.fixed_tick_count != 42U || ctx_ts->fixed_tick_count != 42U ||
+            std::abs(ctx_ts->interpolation_alpha - 0.25F) > 1e-6F) {
+            return 111;
+        }
+
+        // 111c. Input fixed-tick edge latching: 0-tick preservation & multi-tick single-fire.
+        wope::Input latched_in{};
+        latched_in.set_gamepad_connected(0U, true);
+
+        // Render frame 1 (0 fixed ticks): press Space + South + scroll +1.0.
+        latched_in.begin_frame();
+        latched_in.set_key_state(wope::KeyCode::Space, true);
+        latched_in.set_gamepad_button(0U, wope::GamepadButton::South, true);
+        latched_in.add_scroll_delta(1.0F);
+        if (!latched_in.is_key_pressed(wope::KeyCode::Space) ||
+            !latched_in.is_key_pressed_fixed(wope::KeyCode::Space) ||
+            !latched_in.is_gamepad_pressed_fixed(0U, wope::GamepadButton::South) ||
+            std::abs(latched_in.scroll_delta_fixed() - 1.0F) > 1e-6F) {
+            return 111;
+        }
+
+        // Render frame 2 (0 fixed ticks): begin_frame() clears render-rate edges, NOT fixed latches.
+        // Releasing Space & South here latches released while preserving earlier pressed latch.
+        latched_in.begin_frame();
+        latched_in.set_key_state(wope::KeyCode::Space, false);
+        latched_in.set_gamepad_button(0U, wope::GamepadButton::South, false);
+        latched_in.add_scroll_delta(0.5F);
+        if (latched_in.is_key_pressed(wope::KeyCode::Space) ||
+            !latched_in.is_key_pressed_fixed(wope::KeyCode::Space) ||
+            !latched_in.is_key_released_fixed(wope::KeyCode::Space) ||
+            !latched_in.is_gamepad_pressed_fixed(0U, wope::GamepadButton::South) ||
+            !latched_in.is_gamepad_released_fixed(0U, wope::GamepadButton::South) ||
+            std::abs(latched_in.scroll_delta_fixed() - 1.5F) > 1e-6F) {
+            return 111;
+        }
+
+        // Render frame 3 (2 catch-up fixed ticks): tick 1 consumes all latched edges; tick 2 sees none.
+        latched_in.consume_fixed_tick();
+        if (latched_in.is_key_pressed_fixed(wope::KeyCode::Space) ||
+            latched_in.is_key_released_fixed(wope::KeyCode::Space) ||
+            latched_in.is_gamepad_pressed_fixed(0U, wope::GamepadButton::South) ||
+            latched_in.is_gamepad_released_fixed(0U, wope::GamepadButton::South) ||
+            latched_in.scroll_delta_fixed() != 0.0F) {
+            return 111;
+        }
+
+        // 111d. VSyncMode enum integer values & Renderer initial mode tracking.
+        if (static_cast<wope::i8>(wope::VSyncMode::Disabled) != 0 ||
+            static_cast<wope::i8>(wope::VSyncMode::Enabled) != 1 ||
+            static_cast<wope::i8>(wope::VSyncMode::Adaptive) != -1) {
+            return 111;
+        }
+        wope::Renderer r_off(wope::RendererConfig{.vsync = false});
+        wope::Renderer r_on(wope::RendererConfig{.vsync = true});
+        wope::Renderer r_adapt(wope::RendererConfig{.vsync = true, .adaptive_vsync = true});
+        if (r_off.vsync_mode() != wope::VSyncMode::Disabled ||
+            r_on.vsync_mode() != wope::VSyncMode::Enabled ||
+            r_adapt.vsync_mode() != wope::VSyncMode::Adaptive) {
+            return 111;
+        }
+
+        // 111e. OrbitCameraRig3D capture_previous(), shortest-arc 350->10 deg yaw wrap,
+        //       alpha = 0 / 0.5 / 1, and snap_to_target().
+        wope::OrbitCameraRig3D interp_rig{};
+        interp_rig.set_blend_speed(1000.0F);
+        interp_rig.set_anchor_focus({0.0F, 0.0F, 0.0F});
+        interp_rig.set_target_preset(wope::OrbitCameraPreset3D{
+            .pitch_deg = 40.0F,
+            .yaw_deg = 350.0F,
+            .distance = 20.0F,
+            .fov_deg = 40.0F,
+        });
+        interp_rig.snap_to_target();
+        // After snap_to_target(), prev == curr so alpha=0 and alpha=1 match.
+        const wope::Camera3D snap_a0 = interp_rig.build_camera(0.0F);
+        const wope::Camera3D snap_a1 = interp_rig.build_camera(1.0F);
+        if (wope::distance(snap_a0.eye, snap_a1.eye) > 1e-4F ||
+            wope::distance(snap_a0.target, snap_a1.target) > 1e-4F ||
+            std::abs(snap_a0.fov_y_rad - snap_a1.fov_y_rad) > 1e-5F) {
+            return 111;
+        }
+
+        // Snapshot prev at (focus=(0,0,0), yaw=350, pitch=40, dist=20, fov=40), then advance to
+        // (focus=(10,0,0), yaw=10, pitch=60, dist=30, fov=60).
+        interp_rig.capture_previous();
+        interp_rig.set_anchor_focus({10.0F, 0.0F, 0.0F});
+        interp_rig.set_target_preset(wope::OrbitCameraPreset3D{
+            .pitch_deg = 60.0F,
+            .yaw_deg = 10.0F,
+            .distance = 30.0F,
+            .fov_deg = 60.0F,
+        });
+        interp_rig.update(0.1F);
+
+        const wope::Camera3D cam_0 = interp_rig.build_camera(0.0F);
+        const wope::Camera3D cam_half = interp_rig.build_camera(0.5F);
+        const wope::Camera3D cam_1 = interp_rig.build_camera(1.0F);
+        const wope::Camera3D cam_default = interp_rig.build_camera();
+        // At alpha=0 -> prev focus (0,0,0), yaw=350 (-10 deg -> eye.x < 0, eye.z > 0).
+        // At alpha=0.5 -> midpoint focus (5,0,0), yaw=0 deg (shortest arc 350->10 -> eye.x ~= 5, eye.z > 0).
+        // At alpha=1 -> curr focus (10,0,0), yaw=+10 deg (eye.x > 10, eye.z > 0), matching default build_camera().
+        constexpr wope::f32 kDegToRad = wope::kPi / 180.0F;
+        if (std::abs(cam_0.target.x - 0.0F) > 1e-3F ||
+            std::abs(cam_half.target.x - 5.0F) > 1e-2F ||
+            std::abs(cam_1.target.x - 10.0F) > 1e-2F ||
+            std::abs(cam_half.eye.x - cam_half.target.x) > 0.05F ||
+            cam_half.eye.z <= 0.0F ||
+            std::abs(cam_half.fov_y_rad - 50.0F * kDegToRad) > 1e-3F ||
+            wope::distance(cam_1.eye, cam_default.eye) > 1e-5F) {
+            return 111;
+        }
+    }
+
     return 0;
 }

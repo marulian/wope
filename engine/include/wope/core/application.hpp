@@ -11,6 +11,7 @@
 #include "wope/core/events.hpp"
 #include "wope/core/time.hpp"
 #include "wope/core/types.hpp"
+#include "wope/renderer/render_types.hpp"
 
 namespace wope {
 
@@ -28,6 +29,10 @@ struct ApplicationConfig {
     bool vsync{true};
     bool resizable{true};
     f32 fixed_timestep{1.0F / 60.0F};
+    u32 target_fps{0U};
+    bool adaptive_vsync{false};
+    f32 max_frame_delta{0.1F};
+    u32 max_fixed_steps_per_frame{6U};
 };
 
 class Application : NonCopyable {
@@ -38,6 +43,12 @@ public:
     int run();
     void quit() noexcept;
 
+    void set_target_fps(u32 fps) noexcept;
+    [[nodiscard]] u32 target_fps() const noexcept { return config_.target_fps; }
+    bool set_vsync(VSyncMode mode) noexcept;
+    [[nodiscard]] VSyncMode vsync_mode() const noexcept;
+    void set_fixed_timestep(f32 dt) noexcept;
+
     [[nodiscard]] const ApplicationConfig& config() const noexcept { return config_; }
     [[nodiscard]] Window& window() noexcept { return *window_; }
     [[nodiscard]] Input& input() noexcept { return *input_; }
@@ -47,13 +58,14 @@ public:
 
 protected:
     virtual void on_init() {}
+    virtual void on_pre_fixed_update() {}
     virtual void on_fixed_update([[maybe_unused]] f32 fixed_dt) {}
     virtual void on_update([[maybe_unused]] f32 dt) {}
     virtual void on_render() {}
     virtual void on_shutdown() {}
 
 private:
-    bool step_frame(u64& prev_ns, f32& accumulator);
+    bool step_frame();
     void shutdown_runtime();
 
     ApplicationConfig config_{};
@@ -62,6 +74,9 @@ private:
     std::unique_ptr<Renderer> renderer_{};
     TimeStep time_{};
     EventBus events_{};
+    u64 prev_ns_{0ULL};
+    f64 accumulator_ns_{0.0};
+    u64 next_frame_deadline_ns_{0ULL};
 };
 
 }  // namespace wope

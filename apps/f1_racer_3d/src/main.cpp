@@ -43,6 +43,15 @@ using wope::ui::draw_panel;
 
 class F1Racer3DApp final : public wope::Application {
 public:
+    enum class FramePacingMode : wope::u8 {
+        VSync = 0,
+        Adaptive = 1,
+        Fps120 = 2,
+        Fps240 = 3,
+        Uncapped = 4,
+        Count = 5
+    };
+
     F1Racer3DApp()
         : wope::Application(wope::ApplicationConfig{
               .title = "WOPE - F1 Racer 3D (WASD Drive, Shift ERS, F Camera, M Map, K Mute, R Retry)",
@@ -54,6 +63,10 @@ public:
               .vsync = true,
               .resizable = true,
               .fixed_timestep = 1.0F / 60.0F,
+              .target_fps = 0U,
+              .adaptive_vsync = false,
+              .max_frame_delta = 0.1F,
+              .max_fixed_steps_per_frame = 6U,
           }),
           f1_sim_(scene_.world().registry(), events()),
           online_(web_transport_, f1_sim_,
@@ -65,6 +78,16 @@ public:
                       .heartbeat_interval_s = 0.5F,
                       .disconnect_timeout_s = 8.0F,
                   }) {}
+
+    void cycle_frame_pacing_mode() {
+        const auto next = static_cast<FramePacingMode>(
+            (static_cast<wope::u32>(frame_pacing_mode_) + 1U) %
+            static_cast<wope::u32>(FramePacingMode::Count));
+        apply_frame_pacing_mode(next);
+        set_banner(std::string("PACING: ") + frame_pacing_label(next), 1.6F, kCyan);
+        events().enqueue<f1_racer::SfxEvent>(
+            f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
+    }
 
 protected:
     void on_init() override {
@@ -135,6 +158,14 @@ protected:
         scene_.on_load();
     }
 
+    void on_pre_fixed_update() override {
+        auto& reg = scene_.world().registry();
+        const auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
+        if (is_sim_stepping_phase(state)) {
+            renderer3d_.capture_previous_state(reg);
+        }
+    }
+
     void on_fixed_update(wope::f32 fixed_dt) override {
         auto& reg = scene_.world().registry();
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
@@ -146,9 +177,12 @@ protected:
                 state.phase == f1_racer::RacePhase::Results) {
                 const wope::PlayerInputFrame local_frame =
                     f1_racer::sample_local_f1_input(input());
-                (void)online_.fixed_step(local_frame, fixed_dt);
-                if (state.phase != f1_racer::RacePhase::Results) {
-                    f1_sim_.decay_visual_timers(fixed_dt);
+                const bool stepped = online_.fixed_step(local_frame, fixed_dt);
+                if (stepped) {
+                    if (state.phase != f1_racer::RacePhase::Results) {
+                        f1_sim_.decay_visual_timers(fixed_dt);
+                    }
+                    renderer3d_.fixed_update(fixed_dt, reg, track_, state, player_entity_);
                 }
             }
             return;
@@ -161,10 +195,13 @@ protected:
             f1_sim_.advance_tick(sp_tick_++,
                                  std::span<const wope::PlayerInputFrame>(&local_frame, 1U));
             f1_sim_.decay_visual_timers(fixed_dt);
+            renderer3d_.fixed_update(fixed_dt, reg, track_, state, player_entity_);
         }
     }
 
     void on_update(wope::f32 dt) override {
+        update_fps_counter();
+
         if (flash_timer_ > 0.0F) {
             flash_timer_ = std::max(0.0F, flash_timer_ - dt);
         }
@@ -191,7 +228,10 @@ protected:
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
         sync_weather_ambience(state);
 
-        // Global controls: minimap (M), mute (K), debug wireframes (B/F1), 3D camera preset (F) & zoom.
+        // Global controls: minimap (M), mute (K), debug wireframes (B/F1), framepacing (F7), 3D camera preset (F) & zoom.
+        if (input().is_key_pressed(wope::KeyCode::F7)) {
+            cycle_frame_pacing_mode();
+        }
         if (input().is_key_pressed(wope::KeyCode::M)) {
             state.show_minimap = !state.show_minimap;
         }
@@ -287,7 +327,7 @@ protected:
                         f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
                 }
             }
-            renderer3d_.update(dt, reg, track_, state, player_entity_);
+            renderer3d_.update_visuals(dt, reg, track_, state, player_entity_);
             return;
         }
 
@@ -312,7 +352,7 @@ protected:
                                              : f1_racer::RacePhase::GridCountdown);
                     events().enqueue<f1_racer::SfxEvent>(
                         f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
-                    renderer3d_.update(dt, reg, track_,
+                    renderer3d_.update_visuals(dt, reg, track_,
                                        reg.get<f1_racer::RaceStateComponent>(state_entity_),
                                        player_entity_);
                     return;
@@ -382,7 +422,7 @@ protected:
                 events().enqueue<f1_racer::SfxEvent>(
                     f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
             }
-            renderer3d_.update(dt, reg, track_,
+            renderer3d_.update_visuals(dt, reg, track_,
                                reg.get<f1_racer::RaceStateComponent>(state_entity_),
                                player_entity_);
             return;
@@ -447,9 +487,9 @@ protected:
                                  f1_racer::RacePhase::GridCountdown);
                 }
             }
-            renderer3d_.update(dt, reg, track_,
-                               reg.get<f1_racer::RaceStateComponent>(state_entity_),
-                               player_entity_);
+            renderer3d_.update_visuals(dt, reg, track_,
+                                       reg.get<f1_racer::RaceStateComponent>(state_entity_),
+                                       player_entity_);
             return;
         }
 
@@ -457,9 +497,9 @@ protected:
             (input().is_key_pressed(wope::KeyCode::R) ||
              input().is_gamepad_pressed(0U, wope::GamepadButton::Back))) {
             load_circuit(state.circuit_id, f1_racer::RacePhase::GridCountdown);
-            renderer3d_.update(dt, reg, track_,
-                               reg.get<f1_racer::RaceStateComponent>(state_entity_),
-                               player_entity_);
+            renderer3d_.update_visuals(dt, reg, track_,
+                                       reg.get<f1_racer::RaceStateComponent>(state_entity_),
+                                       player_entity_);
             return;
         }
 
@@ -473,7 +513,7 @@ protected:
                 }
                 sync_weather_ambience(state);
             }
-            renderer3d_.update(dt, reg, track_, state, player_entity_);
+            renderer3d_.update_visuals(dt, reg, track_, state, player_entity_);
             return;
         }
 
@@ -483,9 +523,9 @@ protected:
             load_circuit(state.circuit_id, f1_racer::RacePhase::CircuitSelect);
             events().enqueue<f1_racer::SfxEvent>(
                 f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
-            renderer3d_.update(dt, reg, track_,
-                               reg.get<f1_racer::RaceStateComponent>(state_entity_),
-                               player_entity_);
+            renderer3d_.update_visuals(dt, reg, track_,
+                                       reg.get<f1_racer::RaceStateComponent>(state_entity_),
+                                       player_entity_);
             return;
         }
 
@@ -493,13 +533,16 @@ protected:
             (state.phase == f1_racer::RacePhase::Racing ||
              state.phase == f1_racer::RacePhase::Paused) &&
             (input().is_key_pressed(wope::KeyCode::P) || confirm_pressed)) {
-            state.phase = (state.phase == f1_racer::RacePhase::Paused)
-                              ? f1_racer::RacePhase::Racing
-                              : f1_racer::RacePhase::Paused;
+            const bool resuming = (state.phase == f1_racer::RacePhase::Paused);
+            state.phase =
+                resuming ? f1_racer::RacePhase::Racing : f1_racer::RacePhase::Paused;
+            if (resuming) {
+                renderer3d_.capture_previous_state(reg);
+            }
             sync_weather_ambience(state);
             events().enqueue<f1_racer::SfxEvent>(
                 f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
-            renderer3d_.update(dt, reg, track_, state, player_entity_);
+            renderer3d_.update_visuals(dt, reg, track_, state, player_entity_);
             return;
         }
 
@@ -540,15 +583,17 @@ protected:
             }
         }
 
-        renderer3d_.update(dt, reg, track_, state, player_entity_);
+        renderer3d_.update_visuals(dt, reg, track_, state, player_entity_);
     }
 
     void on_render() override {
         auto& reg = scene_.world().registry();
         const auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
+        const wope::f32 render_alpha =
+            is_sim_stepping_phase(state) ? time().interpolation_alpha : 1.0F;
 
         // Pass 1: CPU 3D software rasterization into 480x336 viewport buffer.
-        renderer3d_.render(reg, track_, state, player_entity_);
+        renderer3d_.render(reg, track_, state, player_entity_, render_alpha);
 
         // Pass 2: Composite onto 480x360 pixel-art canvas (HUD + 3D viewport + overlays).
         renderer().set_render_target(screen_canvas_);
@@ -566,13 +611,14 @@ protected:
         // Top 480x24 broadcast F1 telemetry HUD bar.
         render_hud(reg, state);
 
-        // In-race HUD widgets (weather badge, minimap, lap feed, countdown/GO lights, warnings, banners).
+        // In-race HUD widgets (weather badge, FPS/pacing badge, minimap, lap feed, countdown/GO lights, warnings, banners).
         if (state.phase == f1_racer::RacePhase::Racing ||
             state.phase == f1_racer::RacePhase::GridCountdown ||
             state.phase == f1_racer::RacePhase::CheckeredFlag) {
             render_weather_badge(state);
+            render_fps_badge();
             if (state.show_minimap) {
-                render_minimap(reg);
+                render_minimap(reg, render_alpha);
             }
             if (state.show_lap_feed && !state.lap_log.empty()) {
                 render_lap_feed(state);
@@ -989,7 +1035,8 @@ private:
             },
             &track_, state_entity_, car_entities_);
         f1_racer::sort_race_standings(reg, state);
-        renderer3d_.update(0.0F, reg, track_, state, player_entity_);
+        renderer3d_.snap_all();
+        renderer3d_.update_visuals(0.0F, reg, track_, state, player_entity_);
 
         const auto wp = f1_racer::get_weather_params(weather);
         wope::Log::write(wope::LogLevel::Info, "F1Racer3D",
@@ -1174,6 +1221,21 @@ private:
                               wp.short_name, wp.badge_color, 1);
     }
 
+    void render_fps_badge() {
+        char buf[32]{};
+        if (displayed_fps_ > 0U) {
+            std::snprintf(buf, sizeof(buf), "%3uFPS %s", displayed_fps_,
+                          frame_pacing_short_label(frame_pacing_mode_));
+        } else {
+            std::snprintf(buf, sizeof(buf), "---FPS %s",
+                          frame_pacing_short_label(frame_pacing_mode_));
+        }
+        draw_panel(renderer(), {6.0F, static_cast<wope::f32>(kHudHeight) + 23.0F, 82.0F, 13.0F},
+                   kPanelBg, kPanelBorder);
+        wope::draw_pixel_text(renderer(), {10.0F, static_cast<wope::f32>(kHudHeight) + 26.0F}, buf,
+                              kTextMuted, 1);
+    }
+
     void render_countdown_bar(const f1_racer::RaceStateComponent& state, bool go_flash) {
         const wope::f32 w = 136.0F;
         const wope::f32 x = (static_cast<wope::f32>(kScreenWidth) - w) * 0.5F;
@@ -1194,7 +1256,7 @@ private:
         }
     }
 
-    void render_minimap(const entt::registry& reg) {
+    void render_minimap(const entt::registry& reg, wope::f32 alpha) {
         if (track_.samples.empty()) {
             return;
         }
@@ -1238,14 +1300,14 @@ private:
                              const f1_racer::CarPhysicsComponent>();
         for (wope::u8 draw_layer = 0U; draw_layer <= 1U; ++draw_layer) {
             for (auto e : view) {
-                const auto& tf = view.get<const wope::components::TransformComponent>(e);
                 const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
                 const auto& ph = view.get<const f1_racer::CarPhysicsComponent>(e);
-                if (ph.layer != draw_layer) {
+                const auto pose = renderer3d_.interpolated_car_pose(e, reg, track_, alpha);
+                if (pose.layer != draw_layer) {
                     continue;
                 }
-                const wope::f32 px = mx + 5.0F + tf.position.x * sx;
-                const wope::f32 py = my + 5.0F + tf.position.y * sy;
+                const wope::f32 px = mx + 5.0F + pose.pos.x * sx;
+                const wope::f32 py = my + 5.0F + pose.pos.y * sy;
                 const wope::f32 sz = id.is_player ? 4.0F : 3.0F;
                 const wope::Color dot =
                     ph.destroyed ? kTextMuted : roster[id.car_index].primary_color;
@@ -1401,14 +1463,23 @@ private:
     void render_pause_overlay(const f1_racer::RaceStateComponent& state) {
         (void)state;
         const wope::f32 cx = static_cast<wope::f32>(kScreenWidth) * 0.5F;
-        draw_panel(renderer(), {110.0F, 118.0F, 260.0F, 112.0F}, kPanelBg, kGold);
-        renderer().draw_rect_filled({111.0F, 119.0F, 258.0F, 18.0F}, kF1Red);
-        draw_centered_text(renderer(), cx, 125.0F, "RACE PAUSED", kTextWhite, 1);
-        draw_centered_text(renderer(), cx, 150.0F, track_.name, kGold, 1);
-        draw_centered_text(renderer(), cx, 168.0F, "P / ENTER: RESUME RACE", kGreen, 1);
-        draw_centered_text(renderer(), cx, 182.0F, "F: SWITCH 3D CAMERA   R: RESTART", kCyan, 1);
-        draw_centered_text(renderer(), cx, 196.0F, "C: CIRCUIT SELECT   K: MUTE", kTextWhite, 1);
-        draw_centered_text(renderer(), cx, 212.0F, "ESC: QUIT", kTextMuted, 1);
+        draw_panel(renderer(), {104.0F, 112.0F, 272.0F, 126.0F}, kPanelBg, kGold);
+        renderer().draw_rect_filled({105.0F, 113.0F, 270.0F, 18.0F}, kF1Red);
+        draw_centered_text(renderer(), cx, 119.0F, "RACE PAUSED", kTextWhite, 1);
+        draw_centered_text(renderer(), cx, 142.0F, track_.name, kGold, 1);
+        draw_centered_text(renderer(), cx, 160.0F, "P / ENTER: RESUME RACE", kGreen, 1);
+        draw_centered_text(renderer(), cx, 174.0F, "F: SWITCH 3D CAMERA   R: RESTART", kCyan, 1);
+        draw_centered_text(renderer(), cx, 188.0F, "C: CIRCUIT SELECT   K: MUTE", kTextWhite, 1);
+        char pace_buf[48]{};
+        if (displayed_fps_ > 0U) {
+            std::snprintf(pace_buf, sizeof(pace_buf), "F7: PACING [%s] (%u FPS)",
+                          frame_pacing_label(frame_pacing_mode_), displayed_fps_);
+        } else {
+            std::snprintf(pace_buf, sizeof(pace_buf), "F7: PACING [%s]",
+                          frame_pacing_label(frame_pacing_mode_));
+        }
+        draw_centered_text(renderer(), cx, 202.0F, pace_buf, kCyan, 1);
+        draw_centered_text(renderer(), cx, 218.0F, "ESC: QUIT", kTextMuted, 1);
     }
 
     void render_checkered_banner(const entt::registry& reg,
@@ -1684,6 +1755,103 @@ private:
         draw_centered_text(renderer(), cx, 312.0F, footer, kGold, 1);
     }
 
+    [[nodiscard]] bool is_sim_stepping_phase(
+        const f1_racer::RaceStateComponent& state) const noexcept {
+        if (online_.is_in_game() && state.is_multiplayer) {
+            return state.phase == f1_racer::RacePhase::GridCountdown ||
+                   state.phase == f1_racer::RacePhase::Racing ||
+                   state.phase == f1_racer::RacePhase::CheckeredFlag ||
+                   state.phase == f1_racer::RacePhase::Results;
+        }
+        return state.phase == f1_racer::RacePhase::GridCountdown ||
+               state.phase == f1_racer::RacePhase::Racing ||
+               state.phase == f1_racer::RacePhase::CheckeredFlag;
+    }
+
+    [[nodiscard]] static constexpr const char* frame_pacing_label(
+        FramePacingMode mode) noexcept {
+        switch (mode) {
+            case FramePacingMode::VSync:
+                return "VSYNC";
+            case FramePacingMode::Adaptive:
+                return "ADAPTIVE";
+            case FramePacingMode::Fps120:
+                return "120 FPS";
+            case FramePacingMode::Fps240:
+                return "240 FPS";
+            case FramePacingMode::Uncapped:
+                return "UNCAPPED";
+            case FramePacingMode::Count:
+            default:
+                return "VSYNC";
+        }
+    }
+
+    [[nodiscard]] static constexpr const char* frame_pacing_short_label(
+        FramePacingMode mode) noexcept {
+        switch (mode) {
+            case FramePacingMode::VSync:
+                return "VSYNC";
+            case FramePacingMode::Adaptive:
+                return "ADAPT";
+            case FramePacingMode::Fps120:
+                return "120";
+            case FramePacingMode::Fps240:
+                return "240";
+            case FramePacingMode::Uncapped:
+                return "UNCAP";
+            case FramePacingMode::Count:
+            default:
+                return "VSYNC";
+        }
+    }
+
+    void apply_frame_pacing_mode(FramePacingMode mode) noexcept {
+        frame_pacing_mode_ = mode;
+        switch (mode) {
+            case FramePacingMode::VSync:
+                (void)set_vsync(wope::VSyncMode::Enabled);
+                set_target_fps(0U);
+                break;
+            case FramePacingMode::Adaptive:
+                (void)set_vsync(wope::VSyncMode::Adaptive);
+                set_target_fps(0U);
+                break;
+            case FramePacingMode::Fps120:
+                (void)set_vsync(wope::VSyncMode::Disabled);
+                set_target_fps(120U);
+                break;
+            case FramePacingMode::Fps240:
+                (void)set_vsync(wope::VSyncMode::Disabled);
+                set_target_fps(240U);
+                break;
+            case FramePacingMode::Uncapped:
+                (void)set_vsync(wope::VSyncMode::Disabled);
+                set_target_fps(0U);
+                break;
+            case FramePacingMode::Count:
+            default:
+                break;
+        }
+    }
+
+    void update_fps_counter() noexcept {
+        const wope::f32 raw_dt = time().raw_delta_seconds;
+        if (!std::isfinite(raw_dt) || raw_dt <= 0.0F || raw_dt >= 1.0F) {
+            return;
+        }
+        fps_accum_sec_ += raw_dt;
+        ++fps_accum_frames_;
+        if (fps_accum_sec_ >= 0.25F) {
+            displayed_fps_ = static_cast<wope::u32>(
+                std::lround(static_cast<wope::f32>(fps_accum_frames_) / fps_accum_sec_));
+            fps_accum_sec_ = 0.0F;
+            fps_accum_frames_ = 0U;
+        } else if (displayed_fps_ == 0U) {
+            displayed_fps_ = static_cast<wope::u32>(std::lround(1.0F / raw_dt));
+        }
+    }
+
     wope::Scene scene_{"F1Racer3D"};
     wope::AudioDevice audio_{};
     f1_racer::TrackData track_{};
@@ -1711,6 +1879,10 @@ private:
     AmbientWeatherMode active_ambient_mode_{AmbientWeatherMode::Silent};
     wope::f32 thunder_timer_{0.0F};
     wope::f32 lightning_flash_timer_{0.0F};
+    FramePacingMode frame_pacing_mode_{FramePacingMode::VSync};
+    wope::f32 fps_accum_sec_{0.0F};
+    wope::u32 fps_accum_frames_{0U};
+    wope::u32 displayed_fps_{0U};
 };
 
 int main() {

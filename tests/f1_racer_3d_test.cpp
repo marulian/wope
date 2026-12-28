@@ -602,6 +602,201 @@ void test_3d_overpass_bridges_and_ramps() {
     }
 }
 
+void test_high_fps_interpolation_and_camera_phase_lock() {
+    // 1. Car position + shortest-arc heading interpolation across -pi / +pi at alpha = 0.0 / 0.5 / 1.0.
+    {
+        HeadlessRaceFixture fix{};
+        fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+                  f1_racer::RacePhase::Racing, false, 1U, 0U);
+        f1_racer_3d::F1Racer3DRenderer ren{};
+        ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+        const entt::entity car = fix.cars[0];
+        auto& tf = fix.reg.get<wope::components::TransformComponent>(car);
+        auto& phys = fix.reg.get<f1_racer::CarPhysicsComponent>(car);
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+
+        tf.position = {100.0F, 200.0F, 0.0F};
+        phys.heading = wope::kPi - 0.10F;
+        ren.capture_previous_state(fix.reg);
+
+        tf.position = {120.0F, 240.0F, 0.0F};
+        phys.heading = -wope::kPi + 0.10F;  // Shortest arc is +0.20 rad across the +/-pi seam.
+
+        const auto p0 = ren.interpolated_car_pose(car, fix.reg, fix.track, 0.0F);
+        const auto p5 = ren.interpolated_car_pose(car, fix.reg, fix.track, 0.5F);
+        const auto p1 = ren.interpolated_car_pose(car, fix.reg, fix.track, 1.0F);
+
+        CHECK(wope::distance(p0.pos, {100.0F, 200.0F}) < 1.0e-4F);
+        CHECK(wope::distance(p5.pos, {110.0F, 220.0F}) < 1.0e-4F);
+        CHECK(wope::distance(p1.pos, {120.0F, 240.0F}) < 1.0e-4F);
+
+        CHECK(wope::wrapped_distance(p0.heading, wope::kPi - 0.10F, wope::kTwoPi) < 1.0e-4F);
+        // Midpoint across +/-pi seam must be near +/-pi, NOT near 0!
+        CHECK(wope::wrapped_distance(p5.heading, wope::kPi, wope::kTwoPi) < 1.0e-3F);
+        CHECK(wope::wrapped_distance(p1.heading, -wope::kPi + 0.10F, wope::kTwoPi) < 1.0e-4F);
+
+        // Render cleanly at alpha = 0.0 / 0.5 / 1.0.
+        for (const wope::f32 a : {0.0F, 0.5F, 1.0F}) {
+            ren.render(fix.reg, fix.track, st, car, a);
+            CHECK(ren.rasterizer().stats().triangles_rasterized > 300U);
+        }
+
+        // 2. snap_all() discontinuity protection: zero streak after reset/track change.
+        ren.snap_all();
+        const auto snapped_0 = ren.interpolated_car_pose(car, fix.reg, fix.track, 0.0F);
+        const auto snapped_5 = ren.interpolated_car_pose(car, fix.reg, fix.track, 0.5F);
+        CHECK(wope::distance(snapped_0.pos, {120.0F, 240.0F}) < 1.0e-4F);
+        CHECK(wope::distance(snapped_5.pos, {120.0F, 240.0F}) < 1.0e-4F);
+
+        // 3. Large teleport (>20 world units = >160 sim units) automatically snaps with zero streak.
+        ren.capture_previous_state(fix.reg);
+        tf.position = {450.0F, 550.0F, 0.0F};
+        const auto tele_0 = ren.interpolated_car_pose(car, fix.reg, fix.track, 0.0F);
+        const auto tele_5 = ren.interpolated_car_pose(car, fix.reg, fix.track, 0.5F);
+        CHECK(wope::distance(tele_0.pos, {450.0F, 550.0F}) < 1.0e-4F);
+        CHECK(wope::distance(tele_5.pos, {450.0F, 550.0F}) < 1.0e-4F);
+    }
+
+    // 4. Phase-locked fixed-tick camera interpolation: zero beat-frequency error across 240Hz sub-frames.
+    {
+        HeadlessRaceFixture fix{};
+        fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+                  f1_racer::RacePhase::Racing, false, 1U, f1_racer::kPlayerStartSlot);
+        f1_racer_3d::F1Racer3DRenderer ren{};
+        ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+        const entt::entity player = fix.cars[f1_racer::kPlayerStartSlot];
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        ren.snap_all();
+        ren.update_visuals(0.0F, fix.reg, fix.track, st, player);
+
+        wope::PlayerInputFrame gas{};
+        gas.buttons = f1_racer::kInputBtnGas;
+        constexpr wope::f32 kFixedDt = 1.0F / 60.0F;
+        for (wope::u32 tick = 0U; tick < 45U; ++tick) {
+            ren.capture_previous_state(fix.reg);
+            fix.sim.advance_tick(tick, std::span<const wope::PlayerInputFrame>(&gas, 1U));
+            ren.fixed_update(kFixedDt, fix.reg, fix.track, st, player);
+            ren.update_visuals(kFixedDt, fix.reg, fix.track, st, player);
+        }
+
+        // Advance one more tick and inspect 240Hz sub-tick samples (alpha = 0, 0.25, 0.5, 0.75, 1.0).
+        ren.capture_previous_state(fix.reg);
+        fix.sim.advance_tick(45U, std::span<const wope::PlayerInputFrame>(&gas, 1U));
+        ren.fixed_update(kFixedDt, fix.reg, fix.track, st, player);
+
+        const auto cam0 = ren.camera_rig().build_camera(0.0F);
+        const auto cam1 = ren.camera_rig().build_camera(1.0F);
+        const auto car0 = ren.interpolated_car_pose(player, fix.reg, fix.track, 0.0F);
+        const auto car1 = ren.interpolated_car_pose(player, fix.reg, fix.track, 1.0F);
+
+        const wope::Vec3 car0_w = f1_racer_3d::sim_to_world_pos(car0.pos, car0.base_y);
+        const wope::Vec3 car1_w = f1_racer_3d::sim_to_world_pos(car1.pos, car1.base_y);
+        CHECK(wope::distance(car0.pos, car1.pos) > 0.5F);
+        CHECK(wope::length(cam1.target - cam0.target) > 0.05F);
+
+        const wope::Vec3 rel0 = car0_w - cam0.target;
+        const wope::Vec3 rel1 = car1_w - cam1.target;
+        for (const wope::f32 a : {0.25F, 0.50F, 0.75F}) {
+            const auto cam_a = ren.camera_rig().build_camera(a);
+            const auto car_a = ren.interpolated_car_pose(player, fix.reg, fix.track, a);
+            const wope::Vec3 car_a_w = f1_racer_3d::sim_to_world_pos(car_a.pos, car_a.base_y);
+            const wope::Vec3 rel_a = car_a_w - cam_a.target;
+            const wope::Vec3 expected_rel = wope::lerp(rel0, rel1, a);
+            CHECK(wope::length(rel_a - expected_rel) < 1.0e-3F);
+        }
+
+        // Showcase menu camera still orbits smoothly during render-rate update_visuals without fixed_update.
+        st.phase = f1_racer::RacePhase::CircuitSelect;
+        ren.snap_all();
+        ren.update_visuals(0.0F, fix.reg, fix.track, st, player);
+        const wope::Vec3 showcase_eye_start = ren.camera_rig().build_camera(1.0F).eye;
+        for (int f = 0; f < 30; ++f) {
+            ren.update_visuals(1.0F / 120.0F, fix.reg, fix.track, st, player);
+        }
+        const wope::Vec3 showcase_eye_after = ren.camera_rig().build_camera(1.0F).eye;
+        CHECK(wope::length(showcase_eye_after - showcase_eye_start) > 0.1F);
+    }
+}
+
+void test_fps_invariant_fx_and_smooth_bridge_elevation() {
+    // 1. FPS-invariant FX emission: 60Hz fixed ticks with 60FPS vs 240FPS visual updates emit identical counts.
+    struct FxStats {
+        wope::u64 emitted{0ULL};
+        wope::usize active{0U};
+        wope::usize skids{0U};
+    };
+    auto run_with_render_substeps = [](wope::u32 substeps_per_tick) -> FxStats {
+        HeadlessRaceFixture fix{};
+        fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Rain,
+                  f1_racer::RacePhase::Racing, false, 1U, f1_racer::kPlayerStartSlot);
+        f1_racer_3d::F1Racer3DRenderer ren{};
+        ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+        ren.load_circuit(fix.track, f1_racer::WeatherType::Rain, true);
+
+        const entt::entity player = fix.cars[f1_racer::kPlayerStartSlot];
+        auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+        wope::PlayerInputFrame gas{};
+        gas.buttons = f1_racer::kInputBtnGas | f1_racer::kInputBtnErs;
+        constexpr wope::f32 kFixedDt = 1.0F / 60.0F;
+        const wope::f32 vis_dt = kFixedDt / static_cast<wope::f32>(substeps_per_tick);
+
+        for (wope::u32 tick = 0U; tick < 75U; ++tick) {
+            ren.capture_previous_state(fix.reg);
+            fix.sim.advance_tick(tick, std::span<const wope::PlayerInputFrame>(&gas, 1U));
+            ren.fixed_update(kFixedDt, fix.reg, fix.track, st, player);
+            for (wope::u32 s = 0U; s < substeps_per_tick; ++s) {
+                ren.update_visuals(vis_dt, fix.reg, fix.track, st, player);
+            }
+        }
+        return FxStats{
+            .emitted = ren.total_particles_emitted(),
+            .active = ren.active_particle_count(),
+            .skids = ren.skid_count(),
+        };
+    };
+
+    const FxStats fx_60 = run_with_render_substeps(1U);
+    const FxStats fx_240 = run_with_render_substeps(4U);
+    CHECK(fx_60.emitted > 0ULL);
+    CHECK(fx_60.active > 0U);
+    CHECK(fx_60.emitted == fx_240.emitted);
+    CHECK(fx_60.skids == fx_240.skids);
+    const wope::usize active_diff =
+        (fx_60.active > fx_240.active) ? (fx_60.active - fx_240.active) : (fx_240.active - fx_60.active);
+    // At most 1 tick's batch (<= kCarCount) may differ by 1 ULP on exact 12/60s (0.20s) particle expiry.
+    CHECK(active_diff <= f1_racer::kCarCount);
+
+    // 2. Smooth bridge elevation transition on Islands circuit (no abrupt 0.24F vertical pop).
+    const auto islands = f1_racer::build_track(f1_racer::CircuitId::Islands);
+    wope::f32 max_bridge_step = 0.0F;
+    bool found_bridge_transition = false;
+    const wope::f32 total_len = islands.total_length;
+    wope::f32 prev_y = f1_racer_3d::world_deck_y(
+        islands, islands.sample_at_distance(0.0F).pos, f1_racer::kTrackLayerGround);
+    for (wope::f32 s = 1.0F; s < total_len; s += 1.0F) {
+        const auto smp = islands.sample_at_distance(s);
+        if (smp.layer != f1_racer::kTrackLayerGround || smp.elevation > 0.01F) {
+            prev_y = f1_racer_3d::world_deck_y(islands, smp.pos, f1_racer::kTrackLayerGround);
+            continue;
+        }
+        const wope::f32 y = f1_racer_3d::world_deck_y(islands, smp.pos, f1_racer::kTrackLayerGround);
+        if (y > 0.02F && y < f1_racer_3d::kBridgeDeckY - 0.02F) {
+            found_bridge_transition = true;
+        }
+        const wope::f32 step = std::abs(y - prev_y);
+        if (step > max_bridge_step) {
+            max_bridge_step = step;
+        }
+        prev_y = y;
+    }
+    CHECK(found_bridge_transition);
+    CHECK(max_bridge_step < 0.06F);
+}
+
 }  // namespace
 
 int main() {
@@ -610,12 +805,14 @@ int main() {
     test_3d_fx_and_rollback_determinism();
     test_pause_freeze_lightning_and_ai_takeover();
     test_3d_overpass_bridges_and_ramps();
+    test_high_fps_interpolation_and_camera_phase_lock();
+    test_fps_invariant_fx_and_smooth_bridge_elevation();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
         return EXIT_FAILURE;
     }
     std::printf(
-        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, pause, AI takeover & rollback verified)\n");
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, high-FPS interpolation, camera phase-lock, pause, AI takeover & rollback verified)\n");
     return EXIT_SUCCESS;
 }

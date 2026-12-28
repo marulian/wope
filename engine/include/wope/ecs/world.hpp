@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "wope/core/time.hpp"
 #include "wope/core/types.hpp"
 #include "wope/ecs/system.hpp"
 
@@ -20,11 +21,14 @@ using Entity = entt::entity;
 
 class World : NonCopyable {
 public:
-    World() = default;
+    World();
     ~World() = default;
 
     [[nodiscard]] entt::registry& registry() noexcept { return registry_; }
     [[nodiscard]] const entt::registry& registry() const noexcept { return registry_; }
+
+    void set_time(const TimeStep& time) noexcept;
+    [[nodiscard]] const TimeStep& time() const noexcept;
 
     Entity create_entity();
     void destroy_entity(Entity entity);

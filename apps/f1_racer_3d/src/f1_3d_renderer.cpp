@@ -140,7 +140,7 @@ void F1Racer3DRenderer::load_circuit(const f1_racer::TrackData& track,
         scene_.weather == weather) {
         clear_fx();
         prev_broken_.assign(track.destructibles.size(), 0U);
-        snap_camera_next_ = true;
+        snap_all();
         return;
     }
 
@@ -148,7 +148,7 @@ void F1Racer3DRenderer::load_circuit(const f1_racer::TrackData& track,
     has_scene_ = true;
     clear_fx();
     prev_broken_.assign(track.destructibles.size(), 0U);
-    snap_camera_next_ = true;
+    snap_all();
 
     if (!track.samples.empty()) {
         const auto s0 = track.sample_at_distance(0.0F);
@@ -159,6 +159,7 @@ void F1Racer3DRenderer::load_circuit(const f1_racer::TrackData& track,
 
 void F1Racer3DRenderer::clear_fx() noexcept {
     particles_.clear();
+    total_particles_emitted_ = 0ULL;
     skids_.clear();
     skid_write_idx_ = 0U;
     wheel_spin_.fill(0.0F);
@@ -168,6 +169,141 @@ void F1Racer3DRenderer::clear_fx() noexcept {
     smooth_look_ahead_ = {0.0F, 0.0F, 0.0F};
     smooth_focus_y_ = 0.25F;
     camera_rig_.clear_trauma();
+    snap_all();
+}
+
+void F1Racer3DRenderer::snap_all() noexcept {
+    for (auto& p : prev_cars_) {
+        p = PrevCarVisualState{};
+        p.snap = true;
+    }
+    curr_visual_y_.fill(0.0F);
+    curr_visual_y_pos_.fill({0.0F, 0.0F});
+    curr_visual_y_valid_.fill(false);
+    snap_camera_next_ = true;
+    camera_fixed_stepped_ = false;
+    camera_rig_.capture_previous();
+}
+
+void F1Racer3DRenderer::capture_previous_state(const entt::registry& registry) noexcept {
+    camera_rig_.capture_previous();
+
+    auto view = registry.view<const wope::components::TransformComponent,
+                              const f1_racer::CarIdentityComponent,
+                              const f1_racer::CarPhysicsComponent>();
+    for (auto e : view) {
+        const auto& tf = view.get<const wope::components::TransformComponent>(e);
+        const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
+        const auto& phys = view.get<const f1_racer::CarPhysicsComponent>(e);
+        const wope::usize ci = static_cast<wope::usize>(id.car_index % f1_racer::kCarCount);
+        auto& prev = prev_cars_[ci];
+        prev.prev_pos = {tf.position.x, tf.position.y};
+        prev.prev_heading = phys.heading;
+        prev.prev_layer = phys.layer;
+        if (curr_visual_y_valid_[ci] &&
+            wope::distance_sq(curr_visual_y_pos_[ci], prev.prev_pos) < 1.0e-4F) {
+            prev.prev_visual_y = curr_visual_y_[ci];
+            prev.prev_visual_y_valid = true;
+        } else {
+            prev.prev_visual_y_valid = false;
+        }
+        prev.snap = false;
+    }
+}
+
+CarVisualPose3D F1Racer3DRenderer::interpolated_car_pose(entt::entity entity,
+                                                         const entt::registry& registry,
+                                                         const f1_racer::TrackData& track,
+                                                         wope::f32 alpha) const noexcept {
+    CarVisualPose3D out{};
+    if (entity == entt::null || !registry.valid(entity) ||
+        !registry.all_of<wope::components::TransformComponent, f1_racer::CarIdentityComponent,
+                         f1_racer::CarPhysicsComponent>(entity)) {
+        return out;
+    }
+
+    const auto& tf = registry.get<const wope::components::TransformComponent>(entity);
+    const auto& id = registry.get<const f1_racer::CarIdentityComponent>(entity);
+    const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(entity);
+    const wope::usize ci = static_cast<wope::usize>(id.car_index % f1_racer::kCarCount);
+    const wope::Vec2 curr_pos{tf.position.x, tf.position.y};
+    const wope::f32 t = std::isfinite(alpha) ? std::clamp(alpha, 0.0F, 1.0F) : 1.0F;
+
+    constexpr wope::f32 kTeleportSim = kTeleportSnapWorldUnits / kWorldScale;
+    constexpr wope::f32 kTeleportSimSq = kTeleportSim * kTeleportSim;
+
+    const auto& prev = prev_cars_[ci];
+    const bool do_snap =
+        prev.snap || (wope::distance_sq(prev.prev_pos, curr_pos) > kTeleportSimSq);
+
+    if (do_snap) {
+        out.pos = curr_pos;
+        out.heading = phys.heading;
+        out.layer = phys.layer;
+        out.base_y = world_deck_y(track, out.pos, out.layer, &out.pitch, out.heading);
+        return out;
+    }
+
+    out.pos = wope::lerp(prev.prev_pos, curr_pos, t);
+    const wope::f32 delta_heading = wope::wrapped_delta(prev.prev_heading, phys.heading, kTwoPi);
+    out.heading = f1_racer::wrap_angle(prev.prev_heading + delta_heading * t);
+    out.layer = (t < 0.5F) ? prev.prev_layer : phys.layer;
+
+    const wope::f32 eval_y = world_deck_y(track, out.pos, out.layer, &out.pitch, out.heading);
+    if (prev.prev_visual_y_valid && curr_visual_y_valid_[ci] &&
+        wope::distance_sq(curr_visual_y_pos_[ci], curr_pos) < 1.0e-4F) {
+        out.base_y = prev.prev_visual_y + (curr_visual_y_[ci] - prev.prev_visual_y) * t;
+    } else {
+        out.base_y = eval_y;
+    }
+    return out;
+}
+
+void F1Racer3DRenderer::snap_camera_to_state(const entt::registry& registry,
+                                             const f1_racer::TrackData& track,
+                                             const f1_racer::RaceStateComponent& state,
+                                             entt::entity local_car) noexcept {
+    const bool menu_showcase = (state.phase == f1_racer::RacePhase::CircuitSelect ||
+                                state.phase == f1_racer::RacePhase::MultiplayerLobby);
+    if (menu_showcase) {
+        wope::Vec3 focus{kWorldWidth * 0.5F, 0.4F, kWorldDepth * 0.5F};
+        if (!track.samples.empty()) {
+            const auto s0 = track.sample_at_distance(0.0F);
+            focus = sim_to_world_pos(s0.pos, 0.4F);
+        }
+        wope::OrbitCameraPreset3D showcase{};
+        showcase.pitch_deg = 48.0F;
+        showcase.yaw_deg = std::sin(visual_clock_ * 0.38F) * 26.0F;
+        showcase.distance = 31.0F;
+        showcase.fov_deg = 43.0F;
+        showcase.follow_weight = 0.0F;
+        showcase.near_z = 2.0F;
+        showcase.far_z = 200.0F;
+        camera_rig_.set_anchor_focus(focus);
+        camera_rig_.set_target_preset(showcase);
+        camera_rig_.snap_to_target();
+        snap_camera_next_ = false;
+        return;
+    }
+
+    if (local_car != entt::null && registry.valid(local_car) &&
+        registry.all_of<wope::components::TransformComponent, f1_racer::CarPhysicsComponent>(
+            local_car)) {
+        const auto& tf = registry.get<const wope::components::TransformComponent>(local_car);
+        const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(local_car);
+        const wope::Vec2 local_sim{tf.position.x, tf.position.y};
+        smooth_focus_y_ = world_deck_y(track, local_sim, phys.layer) + 0.25F;
+        smooth_look_ahead_ = {
+            std::clamp(phys.velocity.x * 0.20F * kWorldScale, -4.6F, 4.6F),
+            0.0F,
+            std::clamp(phys.velocity.y * 0.20F * kWorldScale, -3.6F, 3.6F),
+        };
+        const wope::Vec3 focus = sim_to_world_pos(local_sim, smooth_focus_y_) + smooth_look_ahead_;
+        camera_rig_.set_anchor_focus(focus);
+        camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
+        camera_rig_.snap_to_target();
+        snap_camera_next_ = false;
+    }
 }
 
 void F1Racer3DRenderer::set_camera_preset(CameraViewPreset3D preset, bool snap) noexcept {
@@ -209,7 +345,7 @@ void F1Racer3DRenderer::update_birds(wope::f32 dt, const entt::registry& registr
         return;
     }
     if (state.birds.empty()) {
-        seed_birds_3d(state, track, fx_rng_);
+        seed_birds_3d(state, track, bird_rng_);
     }
 
     std::array<wope::Vec2, f1_racer::kCarCount> car_positions{};
@@ -225,6 +361,7 @@ void F1Racer3DRenderer::update_birds(wope::f32 dt, const entt::registry& registr
 
     constexpr wope::f32 kScareDistSq = 56.0F * 56.0F;
     constexpr wope::f32 kBirdMargin = 48.0F;
+    const wope::f32 alt_blend = wope::exp_decay_factor(3.0F, dt);
     for (auto& bird : state.birds) {
         if (bird.state == f1_racer::BirdState::Perched) {
             bird.peck_timer += dt;
@@ -234,20 +371,20 @@ void F1Racer3DRenderer::update_birds(wope::f32 dt, const entt::registry& registr
                 if (d2 <= kScareDistSq) {
                     const wope::f32 len = std::sqrt(std::max(d2, 0.01F));
                     const wope::Vec2 dir = away / len;
-                    const wope::f32 spread = (fx_rng_.next_unit_f32() - 0.5F) * 0.9F;
+                    const wope::f32 spread = (bird_rng_.next_unit_f32() - 0.5F) * 0.9F;
                     const wope::Vec2 launch_dir = wope::rotate_vec2(dir, spread);
-                    const wope::f32 spd = 62.0F + fx_rng_.next_unit_f32() * 30.0F;
+                    const wope::f32 spd = 62.0F + bird_rng_.next_unit_f32() * 30.0F;
                     bird.state = f1_racer::BirdState::Flying;
                     bird.vel = launch_dir * spd;
                     bird.altitude = 1.5F;
-                    bird.flap_phase = fx_rng_.next_unit_f32() * kTwoPi;
+                    bird.flap_phase = bird_rng_.next_unit_f32() * kTwoPi;
                     break;
                 }
             }
         } else {
             bird.pos += bird.vel * dt;
             const wope::f32 target_alt = bird.crossing ? 14.0F : 11.0F;
-            bird.altitude += (target_alt - bird.altitude) * std::min(1.0F, dt * 3.0F);
+            bird.altitude += (target_alt - bird.altitude) * alt_blend;
             bird.flap_phase =
                 std::fmod(bird.flap_phase + dt * (bird.crossing ? 9.5F : 15.5F), kTwoPi);
 
@@ -258,39 +395,39 @@ void F1Racer3DRenderer::update_birds(wope::f32 dt, const entt::registry& registr
                 bird.pos.y > static_cast<wope::f32>(f1_racer::kTrackHeight) + kBirdMargin;
             if (off_map) {
                 if (bird.crossing) {
-                    const wope::u32 edge = fx_rng_.next_u32() & 3U;
+                    const wope::u32 edge = bird_rng_.next_u32() & 3U;
                     const wope::f32 rx =
-                        fx_rng_.next_unit_f32() * static_cast<wope::f32>(f1_racer::kTrackWidth);
+                        bird_rng_.next_unit_f32() * static_cast<wope::f32>(f1_racer::kTrackWidth);
                     const wope::f32 ry =
-                        fx_rng_.next_unit_f32() * static_cast<wope::f32>(f1_racer::kTrackHeight);
-                    const wope::f32 spd = 34.0F + fx_rng_.next_unit_f32() * 22.0F;
+                        bird_rng_.next_unit_f32() * static_cast<wope::f32>(f1_racer::kTrackHeight);
+                    const wope::f32 spd = 34.0F + bird_rng_.next_unit_f32() * 22.0F;
                     if (edge == 0U) {
                         bird.pos = {-24.0F, ry};
-                        bird.vel = {spd, (fx_rng_.next_unit_f32() - 0.5F) * 20.0F};
+                        bird.vel = {spd, (bird_rng_.next_unit_f32() - 0.5F) * 20.0F};
                     } else if (edge == 1U) {
                         bird.pos = {static_cast<wope::f32>(f1_racer::kTrackWidth) + 24.0F, ry};
-                        bird.vel = {-spd, (fx_rng_.next_unit_f32() - 0.5F) * 20.0F};
+                        bird.vel = {-spd, (bird_rng_.next_unit_f32() - 0.5F) * 20.0F};
                     } else if (edge == 2U) {
                         bird.pos = {rx, -24.0F};
-                        bird.vel = {(fx_rng_.next_unit_f32() - 0.5F) * 20.0F, spd};
+                        bird.vel = {(bird_rng_.next_unit_f32() - 0.5F) * 20.0F, spd};
                     } else {
                         bird.pos = {rx, static_cast<wope::f32>(f1_racer::kTrackHeight) + 24.0F};
-                        bird.vel = {(fx_rng_.next_unit_f32() - 0.5F) * 20.0F, -spd};
+                        bird.vel = {(bird_rng_.next_unit_f32() - 0.5F) * 20.0F, -spd};
                     }
                 } else if (!track.samples.empty()) {
                     bool placed = false;
                     for (int attempt = 0; attempt < 16; ++attempt) {
                         const auto smp =
-                            track.sample_at_distance(fx_rng_.next_unit_f32() * track.total_length);
-                        const wope::f32 side = (fx_rng_.next_u32() & 1U) == 0U ? 1.0F : -1.0F;
+                            track.sample_at_distance(bird_rng_.next_unit_f32() * track.total_length);
+                        const wope::f32 side = (bird_rng_.next_u32() & 1U) == 0U ? 1.0F : -1.0F;
                         const wope::f32 dist =
-                            track.road_half_width + 6.0F + fx_rng_.next_unit_f32() * 24.0F;
+                            track.road_half_width + 6.0F + bird_rng_.next_unit_f32() * 24.0F;
                         const wope::Vec2 cand = smp.pos + smp.normal * (side * dist);
                         if (is_valid_bird_perch_3d(track, smp, cand)) {
                             bird.pos = cand;
                             bird.vel = {0.0F, 0.0F};
                             bird.altitude = 0.0F;
-                            bird.peck_timer = fx_rng_.next_unit_f32() * 2.0F;
+                            bird.peck_timer = bird_rng_.next_unit_f32() * 2.0F;
                             bird.state = f1_racer::BirdState::Perched;
                             placed = true;
                             break;
@@ -305,19 +442,14 @@ void F1Racer3DRenderer::update_birds(wope::f32 dt, const entt::registry& registr
     }
 }
 
-void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
-                               const f1_racer::TrackData& track,
-                               f1_racer::RaceStateComponent& state, entt::entity local_car) {
-    const wope::f32 clamped_dt = std::clamp(dt, 0.0F, 0.1F);
+void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& registry,
+                                     const f1_racer::TrackData& track,
+                                     const f1_racer::RaceStateComponent& state,
+                                     entt::entity local_car) {
+    const wope::f32 step_dt = std::clamp(fixed_dt, 0.0F, 0.1F);
     const bool paused = (state.phase == f1_racer::RacePhase::Paused);
-    if (!paused) {
-        visual_clock_ += clamped_dt;
-        state.visual_clock = visual_clock_;
-        particles_.update(clamped_dt, 0.05F, 0.32F, 0.72F);
-        update_birds(clamped_dt, registry, track, state);
-    }
 
-    // Detect newly broken destructible props and spawn crisp 3D splinter bursts!
+    // Detect newly broken destructible props and spawn crisp 3D splinter bursts at fixed rate.
     if (state.destructibles_broken.size() == track.destructibles.size()) {
         if (prev_broken_.size() != state.destructibles_broken.size()) {
             prev_broken_ = state.destructibles_broken;
@@ -351,42 +483,36 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                         .spread_y = 0.25F,
                         .unlit = (track.palette.theme == f1_racer::TrackTheme::Galaxy),
                     });
+                    total_particles_emitted_ += 10ULL;
                 }
                 prev_broken_[i] = state.destructibles_broken[i];
             }
         }
     }
 
-    // Update per-car wheel spin, steering angle, skidmarks, and 3D exhaust/dust/explosion particles.
+    // Per-car fixed-tick elevation cache & FPS-invariant skidmark / exhaust / dust / explosion emission.
     const bool is_rain = (state.weather == f1_racer::WeatherType::Rain);
     auto car_view = registry.view<const wope::components::TransformComponent,
                                   const f1_racer::CarIdentityComponent,
-                                  const f1_racer::CarInputComponent,
                                   const f1_racer::CarPhysicsComponent>();
     for (auto e : car_view) {
         const auto& tf = car_view.get<const wope::components::TransformComponent>(e);
         const auto& id = car_view.get<const f1_racer::CarIdentityComponent>(e);
-        const auto& in = car_view.get<const f1_racer::CarInputComponent>(e);
         const auto& phys = car_view.get<const f1_racer::CarPhysicsComponent>(e);
         const wope::usize ci = static_cast<wope::usize>(id.car_index % f1_racer::kCarCount);
-
-        if (paused) {
-            continue;
-        }
-
-        if (!phys.destroyed) {
-            wheel_spin_[ci] =
-                std::fmod(wheel_spin_[ci] + phys.forward_speed * clamped_dt * 0.22F, kTwoPi);
-            const wope::f32 target_steer = std::clamp(in.steer, -1.0F, 1.0F) * 0.38F;
-            steer_visual_[ci] +=
-                (target_steer - steer_visual_[ci]) * std::min(1.0F, clamped_dt * 14.0F);
-            prev_destroyed_[ci] = false;
-        }
 
         const wope::Vec2 pos_sim{tf.position.x, tf.position.y};
         wope::f32 car_pitch = 0.0F;
         const wope::f32 base_y =
             world_deck_y(track, pos_sim, phys.layer, &car_pitch, phys.heading);
+        curr_visual_y_[ci] = base_y;
+        curr_visual_y_pos_[ci] = pos_sim;
+        curr_visual_y_valid_[ci] = true;
+
+        if (paused) {
+            continue;
+        }
+
         const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
         const wope::Vec2 right{-fwd.y, fwd.x};
         const wope::Vec2 rear_l = pos_sim - fwd * 6.4F - right * 4.2F;
@@ -394,6 +520,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
         const wope::f32 rear_y = std::max(0.0F, base_y - std::sin(car_pitch) * 0.80F);
 
         if (!phys.destroyed) {
+            prev_destroyed_[ci] = false;
             const wope::f32 speed_abs = std::abs(phys.forward_speed);
             if (phys.drifting && (phys.surface == f1_racer::SurfaceType::Asphalt ||
                                   phys.surface == f1_racer::SurfaceType::Ice)) {
@@ -444,6 +571,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .gravity = 6.5F,
                     .unlit = false,
                 });
+                ++total_particles_emitted_;
             }
 
             if (is_rain && speed_abs > 46.0F && (fx_rng_.next_u32() & 1U) == 0U) {
@@ -460,6 +588,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .gravity = 9.0F,
                     .unlit = true,
                 });
+                ++total_particles_emitted_;
             }
 
             if (phys.ers_active && (fx_rng_.next_u32() & 1U) == 0U) {
@@ -477,6 +606,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .gravity = 2.0F,
                     .unlit = true,
                 });
+                ++total_particles_emitted_;
             }
 
             const wope::f32 hp_ratio =
@@ -496,6 +626,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .gravity = -1.2F,
                     .unlit = false,
                 });
+                ++total_particles_emitted_;
             }
         } else {
             // Destroyed car: massive 3D debris burst on transition + smoldering smoke.
@@ -515,6 +646,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .spread_y = 0.45F,
                     .unlit = true,
                 });
+                total_particles_emitted_ += 24ULL;
                 particles_.emit_burst(wope::fx::ParticleBurstParams3D{
                     .origin = sim_to_world_pos(pos_sim, base_y + 0.35F),
                     .color_a = {42U, 42U, 48U, 255U},
@@ -529,6 +661,7 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .spread_y = 0.35F,
                     .unlit = false,
                 });
+                total_particles_emitted_ += 14ULL;
                 if (e == local_car) {
                     camera_rig_.add_trauma(0.85F);
                 }
@@ -546,13 +679,81 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
                     .gravity = -1.4F,
                     .unlit = false,
                 });
+                ++total_particles_emitted_;
             }
         }
     }
 
-    // Update 3D perspective camera rig!
+    // Phase-locked fixed-tick camera tracking during active gameplay (zero car-vs-camera beat jitter).
     const bool menu_showcase = (state.phase == f1_racer::RacePhase::CircuitSelect ||
                                 state.phase == f1_racer::RacePhase::MultiplayerLobby);
+    if (!menu_showcase && !paused && local_car != entt::null && registry.valid(local_car) &&
+        registry.all_of<wope::components::TransformComponent, f1_racer::CarPhysicsComponent>(
+            local_car)) {
+        if (snap_camera_next_) {
+            snap_camera_to_state(registry, track, state, local_car);
+        } else {
+            const auto& tf = registry.get<const wope::components::TransformComponent>(local_car);
+            const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(local_car);
+            const wope::Vec2 local_sim{tf.position.x, tf.position.y};
+            const wope::f32 target_focus_y = world_deck_y(track, local_sim, phys.layer) + 0.25F;
+            const wope::Vec3 target_ahead{
+                std::clamp(phys.velocity.x * 0.20F * kWorldScale, -4.6F, 4.6F),
+                0.0F,
+                std::clamp(phys.velocity.y * 0.20F * kWorldScale, -3.6F, 3.6F),
+            };
+            const wope::f32 k_ahead = wope::exp_decay_factor(5.2F, step_dt);
+            const wope::f32 k_y = wope::exp_decay_factor(7.5F, step_dt);
+            smooth_look_ahead_ = smooth_look_ahead_ + (target_ahead - smooth_look_ahead_) * k_ahead;
+            smooth_focus_y_ += (target_focus_y - smooth_focus_y_) * k_y;
+
+            const wope::Vec3 car_w = sim_to_world_pos(local_sim, smooth_focus_y_);
+            const wope::Vec3 focus = car_w + smooth_look_ahead_;
+            camera_rig_.set_anchor_focus(focus);
+            camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
+            camera_rig_.update(step_dt, &focus);
+        }
+        camera_fixed_stepped_ = true;
+    }
+}
+
+void F1Racer3DRenderer::update_visuals(wope::f32 dt, const entt::registry& registry,
+                                       const f1_racer::TrackData& track,
+                                       f1_racer::RaceStateComponent& state,
+                                       entt::entity local_car) {
+    const wope::f32 clamped_dt = std::clamp(dt, 0.0F, 0.1F);
+    const bool paused = (state.phase == f1_racer::RacePhase::Paused);
+    if (!paused) {
+        visual_clock_ += clamped_dt;
+        state.visual_clock = visual_clock_;
+        particles_.update(clamped_dt, 0.05F, 0.32F, 0.72F);
+        update_birds(clamped_dt, registry, track, state);
+
+        // Smooth render-rate wheel spin & exponential visual steering.
+        const wope::f32 steer_blend = wope::exp_decay_factor(14.0F, clamped_dt);
+        auto car_view = registry.view<const f1_racer::CarIdentityComponent,
+                                      const f1_racer::CarInputComponent,
+                                      const f1_racer::CarPhysicsComponent>();
+        for (auto e : car_view) {
+            const auto& id = car_view.get<const f1_racer::CarIdentityComponent>(e);
+            const auto& in = car_view.get<const f1_racer::CarInputComponent>(e);
+            const auto& phys = car_view.get<const f1_racer::CarPhysicsComponent>(e);
+            const wope::usize ci = static_cast<wope::usize>(id.car_index % f1_racer::kCarCount);
+            if (!phys.destroyed) {
+                wheel_spin_[ci] =
+                    std::fmod(wheel_spin_[ci] + phys.forward_speed * clamped_dt * 0.22F, kTwoPi);
+                const wope::f32 target_steer = std::clamp(in.steer, -1.0F, 1.0F) * 0.38F;
+                steer_visual_[ci] += (target_steer - steer_visual_[ci]) * steer_blend;
+            }
+        }
+    }
+
+    // Smooth render-rate camera for menu showcase, paused overlay, and non-stepping results screen.
+    const bool menu_showcase = (state.phase == f1_racer::RacePhase::CircuitSelect ||
+                                state.phase == f1_racer::RacePhase::MultiplayerLobby);
+    const bool non_stepping_results =
+        (!state.is_multiplayer && state.phase == f1_racer::RacePhase::Results);
+
     if (menu_showcase) {
         wope::Vec3 focus{kWorldWidth * 0.5F, 0.4F, kWorldDepth * 0.5F};
         if (!track.samples.empty()) {
@@ -574,38 +775,38 @@ void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
             snap_camera_next_ = false;
         } else {
             camera_rig_.update(clamped_dt, nullptr);
+            camera_rig_.capture_previous();
         }
-    } else if (local_car != entt::null && registry.valid(local_car) &&
-               registry.all_of<wope::components::TransformComponent,
-                               f1_racer::CarPhysicsComponent>(local_car)) {
-        const auto& tf = registry.get<const wope::components::TransformComponent>(local_car);
-        const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(local_car);
-        const wope::Vec2 local_sim{tf.position.x, tf.position.y};
-        const wope::f32 target_focus_y = world_deck_y(track, local_sim, phys.layer) + 0.25F;
-        const wope::Vec3 target_ahead{
-            std::clamp(phys.velocity.x * 0.20F * kWorldScale, -4.6F, 4.6F),
-            0.0F,
-            std::clamp(phys.velocity.y * 0.20F * kWorldScale, -3.6F, 3.6F),
-        };
-        if (snap_camera_next_) {
-            smooth_look_ahead_ = target_ahead;
-            smooth_focus_y_ = target_focus_y;
-        } else {
-            const wope::f32 k = std::min(1.0F, clamped_dt * 5.2F);
-            smooth_look_ahead_ = smooth_look_ahead_ + (target_ahead - smooth_look_ahead_) * k;
-            smooth_focus_y_ += (target_focus_y - smooth_focus_y_) * std::min(1.0F, clamped_dt * 7.5F);
+        camera_fixed_stepped_ = false;
+    } else if (paused || non_stepping_results) {
+        if (local_car != entt::null && registry.valid(local_car) &&
+            registry.all_of<wope::components::TransformComponent, f1_racer::CarPhysicsComponent>(
+                local_car)) {
+            if (snap_camera_next_) {
+                snap_camera_to_state(registry, track, state, local_car);
+            } else {
+                const auto& tf =
+                    registry.get<const wope::components::TransformComponent>(local_car);
+                const wope::Vec2 local_sim{tf.position.x, tf.position.y};
+                const wope::Vec3 focus =
+                    sim_to_world_pos(local_sim, smooth_focus_y_) + smooth_look_ahead_;
+                camera_rig_.set_anchor_focus(focus);
+                camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
+                camera_rig_.update(clamped_dt, &focus);
+                camera_rig_.capture_previous();
+            }
         }
-        const wope::Vec3 car_w = sim_to_world_pos(local_sim, smooth_focus_y_);
-        const wope::Vec3 focus = car_w + smooth_look_ahead_;
-        camera_rig_.set_anchor_focus(focus);
-        camera_rig_.set_target_preset(camera_preset_params(preset_, zoom_));
-        if (snap_camera_next_) {
-            camera_rig_.snap_to_target();
-            snap_camera_next_ = false;
-        } else {
-            camera_rig_.update(clamped_dt, &focus);
-        }
+        camera_fixed_stepped_ = false;
+    } else if (snap_camera_next_) {
+        snap_camera_to_state(registry, track, state, local_car);
     }
+}
+
+void F1Racer3DRenderer::update(wope::f32 dt, entt::registry& registry,
+                               const f1_racer::TrackData& track,
+                               f1_racer::RaceStateComponent& state, entt::entity local_car) {
+    fixed_update(dt, registry, track, state, local_car);
+    update_visuals(dt, registry, track, state, local_car);
 }
 
 void F1Racer3DRenderer::render_props(wope::Vec3 cam_focus, wope::f32 cull_radius) {
@@ -854,7 +1055,7 @@ void F1Racer3DRenderer::render_spectators(const f1_racer::TrackData& track, wope
 
 void F1Racer3DRenderer::render_cars(const entt::registry& registry,
                                     const f1_racer::TrackData& track,
-                                    const f1_racer::RaceStateComponent& state) {
+                                    const f1_racer::RaceStateComponent& state, wope::f32 alpha) {
     auto view = registry.view<const wope::components::TransformComponent,
                               const f1_racer::CarIdentityComponent,
                               const f1_racer::CarPhysicsComponent>();
@@ -867,22 +1068,23 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
     }};
 
     for (auto e : view) {
-        const auto& tf = view.get<const wope::components::TransformComponent>(e);
         const auto& id = view.get<const f1_racer::CarIdentityComponent>(e);
         const auto& phys = view.get<const f1_racer::CarPhysicsComponent>(e);
         const wope::usize ci = static_cast<wope::usize>(id.car_index % f1_racer::kCarCount);
         const wope::usize livery = static_cast<wope::usize>(id.livery_index % f1_racer::kCarCount);
 
-        const wope::Vec2 pos_sim{tf.position.x, tf.position.y};
-        wope::f32 pitch = 0.0F;
-        const wope::f32 base_y = world_deck_y(track, pos_sim, phys.layer, &pitch, phys.heading);
+        const CarVisualPose3D pose = interpolated_car_pose(e, registry, track, alpha);
+        const wope::Vec2 pos_sim = pose.pos;
+        const wope::f32 pitch = pose.pitch;
+        const wope::f32 base_y = pose.base_y;
         const wope::Vec3 world_pos = sim_to_world_pos(pos_sim, base_y);
-        const wope::f32 yaw = sim_heading_to_yaw(phys.heading);
+        const wope::f32 yaw = sim_heading_to_yaw(pose.heading);
         const wope::Mat4 car_tr = wope::mat4_translation(world_pos) * wope::mat4_rotation_y(yaw) *
                                   wope::mat4_rotation_z(pitch);
 
-        // Grounded contact shadow (tighter footprint on sloped ramps so edges never poke through).
-        const wope::f32 shadow_rx = (std::abs(pitch) > 0.04F) ? 1.45F : 2.35F;
+        // Grounded contact shadow (continuously tightened on sloped ramps so edges never poke through).
+        const wope::f32 pitch_t = std::clamp((std::abs(pitch) - 0.015F) / 0.12F, 0.0F, 1.0F);
+        const wope::f32 shadow_rx = 2.35F + (1.45F - 2.35F) * pitch_t;
         rasterizer_.draw_contact_shadow(world_pos, shadow_rx, 1.55F, {8U, 10U, 16U, 255U}, 9U,
                                         0.035F);
 
@@ -952,7 +1154,7 @@ void F1Racer3DRenderer::render_cars(const entt::registry& registry,
 
         // Subtle slipstream aerodynamic wind streaks alongside car (tilted along ramp pitch).
         if (phys.slipstream_factor > 0.05F) {
-            const wope::Vec2 fwd = wope::angle_to_vec2(phys.heading);
+            const wope::Vec2 fwd = wope::angle_to_vec2(pose.heading);
             const wope::Vec2 right{-fwd.y, fwd.x};
             const wope::f32 sp = std::sin(pitch);
             for (wope::f32 side : {-1.0F, 1.0F}) {
@@ -1045,11 +1247,21 @@ void F1Racer3DRenderer::render_gantry_lights(const f1_racer::RaceStateComponent&
 }
 
 void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::TrackData& track,
-                               const f1_racer::RaceStateComponent& state, entt::entity local_car) {
+                               const f1_racer::RaceStateComponent& state, entt::entity local_car,
+                               wope::f32 alpha) {
     (void)local_car;
     if (!has_scene_) {
         load_circuit(track, state.weather, true);
     }
+
+    const wope::f32 clamped_alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0F, 1.0F) : 1.0F;
+    const bool sim_stepping =
+        (state.phase == f1_racer::RacePhase::GridCountdown ||
+         state.phase == f1_racer::RacePhase::Racing ||
+         state.phase == f1_racer::RacePhase::CheckeredFlag ||
+         (state.is_multiplayer && state.phase == f1_racer::RacePhase::Results));
+    const wope::f32 effective_alpha = sim_stepping ? clamped_alpha : 1.0F;
+    const wope::f32 cam_alpha = (sim_stepping && camera_fixed_stepped_) ? effective_alpha : 1.0F;
 
     ThemeAtmosphere3D atm = build_theme_atmosphere(scene_.theme, state.weather);
     if (lightning_flash_ > 0.01F) {
@@ -1060,10 +1272,11 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     }
 
     rasterizer_.clear_vertical_gradient(atm.sky_top, atm.sky_bottom);
-    rasterizer_.set_camera(camera_rig_.build_camera());
+    const wope::Camera3D cam = camera_rig_.build_camera(cam_alpha);
+    rasterizer_.set_camera(cam);
     rasterizer_.set_light(atm.light);
 
-    const wope::Vec3 cam_focus = camera_rig_.current_focus();
+    const wope::Vec3 cam_focus = cam.target;
     const wope::f32 base_cull =
         (preset_ == CameraViewPreset3D::DynamicChase) ? 58.0F : 48.0F;
     const wope::f32 cull_radius = base_cull / std::max(0.65F, zoom_);
@@ -1141,7 +1354,7 @@ void F1Racer3DRenderer::render(const entt::registry& registry, const f1_racer::T
     render_spectators(track, cam_focus, cull_dist_sq);
 
     // 5. All 6 multi-part 3D F1 cars + 3D ambient birds + 3D particle FX.
-    render_cars(registry, track, state);
+    render_cars(registry, track, state, effective_alpha);
     render_birds(state, cam_focus, cull_dist_sq);
     particles_.render(rasterizer_, assets_.unit_cube, 0.70F, 8U);
 }

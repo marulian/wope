@@ -53,6 +53,7 @@ enum class KeyCode : u16 {
     Num2,
     Num3,
     Num4,
+    F7,
     Count
 };
 
@@ -100,6 +101,7 @@ public:
     ~Input() = default;
 
     void begin_frame();
+    void consume_fixed_tick() noexcept;
 
     // Keyboard & scroll state
     void set_key_state(KeyCode key, bool down) noexcept;
@@ -108,7 +110,10 @@ public:
     [[nodiscard]] bool is_key_down(KeyCode key) const noexcept;
     [[nodiscard]] bool is_key_pressed(KeyCode key) const noexcept;
     [[nodiscard]] bool is_key_released(KeyCode key) const noexcept;
+    [[nodiscard]] bool is_key_pressed_fixed(KeyCode key) const noexcept;
+    [[nodiscard]] bool is_key_released_fixed(KeyCode key) const noexcept;
     [[nodiscard]] f32 scroll_delta() const noexcept { return scroll_delta_; }
+    [[nodiscard]] f32 scroll_delta_fixed() const noexcept { return fixed_scroll_delta_; }
 
     // 4-slot gamepad state
     void set_gamepad_connected(u32 slot, bool connected) noexcept;
@@ -120,6 +125,8 @@ public:
     [[nodiscard]] bool is_gamepad_down(u32 slot, GamepadButton button) const noexcept;
     [[nodiscard]] bool is_gamepad_pressed(u32 slot, GamepadButton button) const noexcept;
     [[nodiscard]] bool is_gamepad_released(u32 slot, GamepadButton button) const noexcept;
+    [[nodiscard]] bool is_gamepad_pressed_fixed(u32 slot, GamepadButton button) const noexcept;
+    [[nodiscard]] bool is_gamepad_released_fixed(u32 slot, GamepadButton button) const noexcept;
     [[nodiscard]] f32 gamepad_axis_raw(u32 slot, GamepadAxis axis) const noexcept;
     [[nodiscard]] Vec2 gamepad_left_stick(u32 slot, f32 deadzone = 0.20F) const noexcept;
     [[nodiscard]] Vec2 gamepad_right_stick(u32 slot, f32 deadzone = 0.20F) const noexcept;
@@ -134,12 +141,17 @@ private:
         bool connected{false};
         std::array<bool, kGamepadButtonCount> current_buttons{};
         std::array<bool, kGamepadButtonCount> previous_buttons{};
+        std::array<bool, kGamepadButtonCount> fixed_pressed{};
+        std::array<bool, kGamepadButtonCount> fixed_released{};
         std::array<f32, kGamepadAxisCount> axes{};
     };
 
     std::array<bool, kKeyCount> current_{};
     std::array<bool, kKeyCount> previous_{};
+    std::array<bool, kKeyCount> fixed_pressed_{};
+    std::array<bool, kKeyCount> fixed_released_{};
     f32 scroll_delta_{0.0F};
+    f32 fixed_scroll_delta_{0.0F};
     std::array<GamepadState, kMaxGamepads> gamepads_{};
 };
 
