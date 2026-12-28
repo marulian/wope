@@ -3488,6 +3488,24 @@ int main() {
             ground_cross.distance_sq > 4.0F || over_cross.distance_sq > 4.0F) {
             return 110;
         }
+
+        // Extreme finite coordinates & degenerate zero-length spline segments remain safe and finite.
+        const auto far_proj = ring.project_point({1.0e16F, 0.0F});
+        if (!std::isfinite(far_proj.signed_offset) || std::abs(far_proj.signed_offset) < 1.0e15F) {
+            return 110;
+        }
+        const std::array<wope::Vec2, 4U> degen_ctrl = {
+            wope::Vec2{5.0F, 5.0F},
+            wope::Vec2{5.0F, 5.0F},
+            wope::Vec2{5.0F, 5.0F},
+            wope::Vec2{5.0F, 5.0F},
+        };
+        const auto degen_spline = wope::ClosedSpline2D::from_catmull_rom(degen_ctrl, 8U);
+        const auto degen_proj = degen_spline.project_point({5.0F, 9.0F});
+        if (!std::isfinite(degen_proj.signed_offset) ||
+            std::abs(degen_proj.signed_offset - 4.0F) > 1e-3F) {
+            return 110;
+        }
     }
 
     return 0;

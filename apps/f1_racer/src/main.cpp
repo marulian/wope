@@ -1375,7 +1375,7 @@ private:
                                      GroundColorFn&& ground_color_fn, wope::Color casing_col,
                                      wope::Color overpass_col, wope::Color start_col) {
         const wope::usize n = track_.samples.size();
-        if (n < 4U) {
+        if (n < 4U || stride == 0U) {
             return;
         }
         const wope::f32 sx = (w - pad * 2.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);

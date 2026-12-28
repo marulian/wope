@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace wope {
 
@@ -227,24 +228,61 @@ SplineSample2D ClosedSpline2D::sample_at_distance(f32 arc_s) const noexcept {
 
 namespace {
 
-[[nodiscard]] SplineProjection2D finalize_spline_projection(
-    const std::vector<SplineSample2D>& samples, f32 total_length, usize best_i, f32 best_t,
-    f32 best_d_sq, Vec2 best_ab, f32 best_ab_len_sq, Vec2 best_diff) noexcept {
+[[nodiscard]] SplineProjection2D project_segment_range(const std::vector<SplineSample2D>& samples,
+                                                       f32 total_length, Vec2 point, usize start,
+                                                       usize count) noexcept {
     const usize n = samples.size();
+    bool found = false;
+    f32 best_d_sq = std::numeric_limits<f32>::infinity();
+    usize best_i = start % n;
+    f32 best_t = 0.0F;
+    Vec2 best_ab{1.0F, 0.0F};
+    f32 best_raw_len_sq = 0.0F;
+    Vec2 best_diff{0.0F, 0.0F};
+
+    for (usize step = 0U; step < count; ++step) {
+        const usize i = (start + step) % n;
+        const auto& a = samples[i];
+        const auto& b = samples[(i + 1U) % n];
+        const Vec2 ab = b.pos - a.pos;
+        const f32 raw_len_sq = length_sq(ab);
+        const f32 t = (raw_len_sq > 1.0e-8F)
+                          ? std::clamp(dot(point - a.pos, ab) / raw_len_sq, 0.0F, 1.0F)
+                          : 0.0F;
+        const Vec2 proj = a.pos + ab * t;
+        const Vec2 diff = point - proj;
+        const f32 d_sq = length_sq(diff);
+        if (!found || d_sq < best_d_sq) {
+            found = true;
+            best_d_sq = d_sq;
+            best_i = i;
+            best_t = t;
+            best_ab = ab;
+            best_raw_len_sq = raw_len_sq;
+            best_diff = diff;
+        }
+    }
+
     const usize next_i = (best_i + 1U) % n;
     const SplineSample2D& a = samples[best_i];
     const SplineSample2D& b = samples[next_i];
 
-    const f32 seg_len = std::sqrt(best_ab_len_sq);
-    const Vec2 seg_tan = (seg_len > 1.0e-4F) ? (best_ab * (1.0F / seg_len)) : a.tangent;
+    const Vec2 seg_tan = (best_raw_len_sq > 1.0e-8F)
+                             ? (best_ab * (1.0F / std::sqrt(best_raw_len_sq)))
+                             : a.tangent;
     const Vec2 seg_norm{-seg_tan.y, seg_tan.x};
     const f32 sign = (dot(best_diff, seg_norm) >= 0.0F) ? 1.0F : -1.0F;
-    const f32 signed_off = sign * std::sqrt(best_d_sq);
+    const f32 dist = std::isfinite(best_d_sq) ? std::sqrt(best_d_sq) : std::hypot(best_diff.x, best_diff.y);
+    const f32 signed_off = sign * dist;
 
-    f32 arc_s = a.arc_s + best_t * seg_len;
-    if (total_length > 0.0F && arc_s >= total_length) {
+    const f32 seg_end = (next_i == 0U) ? total_length : b.arc_s;
+    f32 arc_s = a.arc_s + best_t * (seg_end - a.arc_s);
+    if (total_length > 0.0F && (arc_s >= total_length || arc_s < 0.0F)) {
         arc_s = std::fmod(arc_s, total_length);
-        if (arc_s < 0.0F || arc_s >= total_length) {
+        if (arc_s < 0.0F) {
+            arc_s += total_length;
+        }
+        if (arc_s >= total_length || arc_s == 0.0F) {
             arc_s = 0.0F;
         }
     }
@@ -281,35 +319,7 @@ SplineProjection2D ClosedSpline2D::project_point(Vec2 point) const noexcept {
     if (!std::isfinite(point.x) || !std::isfinite(point.y)) {
         return SplineProjection2D{.sample = samples_.front()};
     }
-
-    f32 best_d_sq = 1.0e30F;
-    usize best_i = 0U;
-    f32 best_t = 0.0F;
-    Vec2 best_ab{1.0F, 0.0F};
-    f32 best_ab_len_sq = 1.0F;
-    Vec2 best_diff{0.0F, 0.0F};
-
-    for (usize i = 0U; i < n; ++i) {
-        const auto& a = samples_[i];
-        const auto& b = samples_[(i + 1U) % n];
-        const Vec2 ab = b.pos - a.pos;
-        const f32 ab_len_sq = std::max(0.0001F, length_sq(ab));
-        const f32 t = std::clamp(dot(point - a.pos, ab) / ab_len_sq, 0.0F, 1.0F);
-        const Vec2 proj = a.pos + ab * t;
-        const Vec2 diff = point - proj;
-        const f32 d_sq = length_sq(diff);
-        if (d_sq < best_d_sq) {
-            best_d_sq = d_sq;
-            best_i = i;
-            best_t = t;
-            best_ab = ab;
-            best_ab_len_sq = ab_len_sq;
-            best_diff = diff;
-        }
-    }
-
-    return finalize_spline_projection(samples_, total_length_, best_i, best_t, best_d_sq, best_ab,
-                                      best_ab_len_sq, best_diff);
+    return project_segment_range(samples_, total_length_, point, 0U, n);
 }
 
 SplineProjection2D ClosedSpline2D::project_point_near(Vec2 point, usize center_sample,
@@ -322,42 +332,13 @@ SplineProjection2D ClosedSpline2D::project_point_near(Vec2 point, usize center_s
         return SplineProjection2D{.sample = samples_.front()};
     }
     if (window_radius >= (n - 1U) / 2U) {
-        return project_point(point);
+        return project_segment_range(samples_, total_length_, point, 0U, n);
     }
 
     const usize center = center_sample % n;
     const usize start = (center + n - window_radius) % n;
     const usize count = window_radius * 2U + 1U;
-
-    f32 best_d_sq = 1.0e30F;
-    usize best_i = center;
-    f32 best_t = 0.0F;
-    Vec2 best_ab{1.0F, 0.0F};
-    f32 best_ab_len_sq = 1.0F;
-    Vec2 best_diff{0.0F, 0.0F};
-
-    for (usize step = 0U; step < count; ++step) {
-        const usize i = (start + step) % n;
-        const auto& a = samples_[i];
-        const auto& b = samples_[(i + 1U) % n];
-        const Vec2 ab = b.pos - a.pos;
-        const f32 ab_len_sq = std::max(0.0001F, length_sq(ab));
-        const f32 t = std::clamp(dot(point - a.pos, ab) / ab_len_sq, 0.0F, 1.0F);
-        const Vec2 proj = a.pos + ab * t;
-        const Vec2 diff = point - proj;
-        const f32 d_sq = length_sq(diff);
-        if (d_sq < best_d_sq) {
-            best_d_sq = d_sq;
-            best_i = i;
-            best_t = t;
-            best_ab = ab;
-            best_ab_len_sq = ab_len_sq;
-            best_diff = diff;
-        }
-    }
-
-    return finalize_spline_projection(samples_, total_length_, best_i, best_t, best_d_sq, best_ab,
-                                      best_ab_len_sq, best_diff);
+    return project_segment_range(samples_, total_length_, point, start, count);
 }
 
 std::vector<bool> ClosedSpline2D::build_layer_segment_mask(u8 target_layer,
