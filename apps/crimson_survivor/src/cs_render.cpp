@@ -55,46 +55,6 @@ void draw_icon(wope::Renderer& renderer, wope::TextureHandle icons_tex, wope::u3
     return std::string(buf);
 }
 
-void draw_cutout_smoke_puff(wope::Renderer& renderer, wope::TextureHandle props_tex, Vec2 center,
-                            const SmokePuffFx& puff) {
-    const wope::f32 t = std::clamp(puff.age / std::max(0.05F, puff.max_life), 0.0F, 1.0F);
-    wope::u32 stage = 0U;
-    if (t >= 0.80F) {
-        stage = 3U;
-    } else if (t >= 0.56F) {
-        stage = 2U;
-    } else if (t >= 0.28F) {
-        stage = 1U;
-    }
-
-    const wope::f32 sx = std::round(center.x);
-    const wope::f32 sy = std::round(center.y);
-    if (props_tex.valid()) {
-        const bool warm_crimson =
-            (static_cast<wope::i32>(puff.mid_color.r) - static_cast<wope::i32>(puff.mid_color.b)) >
-            24;
-        const wope::u32 base_idx =
-            warm_crimson ? prop_index::kSmokeCrimsonBase : prop_index::kSmokeBase;
-        const RectF src = wope::components::sprite_grid_rect(base_idx + stage, kPropSheetCols,
-                                                             kPropSpriteSize, kPropSpriteSize);
-        const wope::FlipMode flip =
-            puff.flip_x ? wope::FlipMode::Horizontal : wope::FlipMode::None;
-        renderer.draw_texture(props_tex, src, RectF{sx - 8.0F, sy - 8.0F, 16.0F, 16.0F}, flip);
-        return;
-    }
-
-    // Lightweight headless/no-atlas fallback (single primitive, zero per-pixel draw_point loops).
-    const Color fallback_col =
-        (stage == 0U) ? puff.dark_color : ((stage == 1U) ? puff.mid_color : puff.light_color);
-    const wope::i32 r = std::max<wope::i32>(
-        2, static_cast<wope::i32>(std::round(puff.radius * (0.78F + 0.40F * t))));
-    if (stage < 2U) {
-        renderer.draw_circle_filled({sx, sy}, r, fallback_col);
-    } else {
-        renderer.draw_circle_outline({sx, sy}, r, fallback_col);
-    }
-}
-
 }  // namespace
 
 WorldFxRenderSystem::WorldFxRenderSystem(wope::Renderer& renderer, const CrimsonSimulation& sim,
@@ -125,7 +85,7 @@ void WorldFxRenderSystem::render_ground(entt::registry& registry,
     }
 
     // 2. Boss dash telegraphs on ground (animated lane + pulsing shockwave target ring).
-    for (const auto& tele : sim_.dash_telegraphs()) {
+    for (const auto& tele : sim_.dash_telegraphs().items()) {
         const Vec2 s = wope::components::snap_to_canvas_grid(tele.start, origin);
         const Vec2 e = wope::components::snap_to_canvas_grid(tele.end, origin);
         const wope::f32 progress =
@@ -151,14 +111,15 @@ void WorldFxRenderSystem::render_ground(entt::registry& registry,
         if (!wope::components::is_visible_on_canvas(sp, {16.0F, 16.0F}, canvas_sz, 16.0F)) {
             continue;
         }
-        if (dp.state == DestructibleState::Intact || dp.state == DestructibleState::Damaged) {
+        if (dp.lifecycle.stage == DestructibleState::Intact ||
+            dp.lifecycle.stage == DestructibleState::Damaged) {
             renderer_.draw_rect_filled(RectF{sp.x + 3.0F, sp.y + 13.0F, 10.0F, 3.0F}, shadow_col);
             if (dp.kind == DestructiblePropKind::TorchBrazier) {
                 const wope::f32 glow_r = 9.0F + std::sin(clock_sec_ * 7.0F + dp.flicker_phase);
                 wope::fx::draw_dashed_circle(renderer_, {sp.x + 8.0F, sp.y + 12.0F}, glow_r,
                                              Color{136U, 78U, 30U, 255U}, clock_sec_ * 1.1F, 12U);
             } else if (dp.kind == DestructiblePropKind::CursedBarrel &&
-                       dp.state == DestructibleState::Damaged) {
+                       dp.lifecycle.stage == DestructibleState::Damaged) {
                 const bool pulse = (static_cast<wope::i32>(clock_sec_ * 14.0F) & 1) == 0;
                 wope::fx::draw_dashed_circle(renderer_, {sp.x + 8.0F, sp.y + 10.0F}, 11.0F,
                                              pulse ? kCrimson : kGold, clock_sec_ * 5.0F, 12U);
@@ -252,9 +213,9 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         registry.view<const DestructiblePropComponent, const wope::components::TransformComponent>();
     for (auto d : dview) {
         const auto& dp = dview.get<const DestructiblePropComponent>(d);
-        const bool primed_barrel =
-            (dp.kind == DestructiblePropKind::CursedBarrel && dp.state == DestructibleState::Damaged);
-        if (dp.hit_flash_timer <= 0.0F && !primed_barrel) {
+        const bool primed_barrel = (dp.kind == DestructiblePropKind::CursedBarrel &&
+                                    dp.lifecycle.stage == DestructibleState::Damaged);
+        if (dp.lifecycle.hit_flash_timer <= 0.0F && !primed_barrel) {
             continue;
         }
         const auto& tf = dview.get<const wope::components::TransformComponent>(d);
@@ -263,7 +224,7 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         if (!wope::components::is_visible_on_canvas(sp, {16.0F, 16.0F}, canvas_sz, 8.0F)) {
             continue;
         }
-        if (dp.hit_flash_timer > 0.0F) {
+        if (dp.lifecycle.hit_flash_timer > 0.0F) {
             renderer_.draw_rect_outline(RectF{sp.x + 2.0F, sp.y + 2.0F, 12.0F, 12.0F}, kWhite);
         } else if (primed_barrel && ((static_cast<wope::i32>(clock_sec_ * 12.0F) & 1) == 0)) {
             renderer_.draw_rect_outline(RectF{sp.x + 3.0F, sp.y + 3.0F, 10.0F, 11.0F}, kGold);
@@ -305,7 +266,7 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     }
 
     // 4. Whip Slash Crescents.
-    for (const auto& sl : sim_.slash_fx()) {
+    for (const auto& sl : sim_.slash_fx().items()) {
         const wope::f32 t = std::clamp(sl.life / std::max(0.001F, sl.max_life), 0.0F, 1.0F);
         const Vec2 c = wope::components::snap_to_canvas_grid(sl.origin, origin);
         const wope::f32 hw = sl.half_width * (0.75F + 0.25F * t);
@@ -324,15 +285,10 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     }
 
     // 5. Pulse Rings (Garlic, Thunder Loop, Rosary, Boss Nova).
-    for (const auto& pr : sim_.pulse_rings()) {
-        const wope::f32 progress =
-            1.0F - std::clamp(pr.life / std::max(0.001F, pr.max_life), 0.0F, 1.0F);
-        const Vec2 c = wope::components::snap_to_canvas_grid(pr.center, origin);
-        wope::fx::draw_pulse_ring(renderer_, c, pr.radius, progress, pr.color, kWhite);
-    }
+    wope::fx::render_pulse_rings(renderer_, sim_.pulse_rings(), origin, canvas_sz, 1.0F);
 
     // 6. Sky Lightning Bolts.
-    for (const auto& bolt : sim_.lightning_fx()) {
+    for (const auto& bolt : sim_.lightning_fx().items()) {
         const Vec2 dst = wope::components::snap_to_canvas_grid(bolt.target, origin);
         const Color main_col = bolt.evolved ? kGold : kCyan;
         const wope::u32 bolt_seed = wope::hash_2d(
@@ -346,30 +302,13 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     }
 
     // 7. Multi-lobe explosions (Boss, Mini-Boss & Explosive Cursed Barrels).
-    for (const auto& ex : sim_.explosions()) {
-        const wope::f32 prog =
-            1.0F - std::clamp(ex.life / std::max(0.001F, ex.max_life), 0.0F, 1.0F);
-        const Vec2 c = wope::components::snap_to_canvas_grid(ex.center, origin);
-        wope::fx::draw_multi_lobe_fireball(renderer_, c, static_cast<wope::i32>(ex.max_radius),
-                                           ex.max_radius * 0.45F, ex.spin, prog);
-    }
+    wope::fx::render_fireballs(renderer_, sim_.explosions(), origin, canvas_sz, 1.0F);
 
     // 7b. Radial pixel bursts (prop shatter, crit strikes, dash launch, boss waves).
-    for (const auto& rb : sim_.radial_bursts()) {
-        const wope::f32 progress =
-            1.0F - std::clamp(rb.life / std::max(0.001F, rb.max_life), 0.0F, 1.0F);
-        const Vec2 c = wope::components::snap_to_canvas_grid(rb.center, origin);
-        if (!wope::components::is_visible_on_canvas(c, {rb.outer_r * 2.0F, rb.outer_r * 2.0F},
-                                                    canvas_sz, rb.outer_r + 8.0F)) {
-            continue;
-        }
-        const wope::f32 inner = rb.inner_r + (rb.outer_r - rb.inner_r) * (progress * 0.55F);
-        const wope::f32 outer = rb.inner_r + (rb.outer_r - rb.inner_r) * (0.45F + 0.55F * progress);
-        wope::fx::draw_radial_burst(renderer_, c, inner, outer, rb.ray_count, rb.phase, rb.color);
-    }
+    wope::fx::render_radial_bursts(renderer_, sim_.radial_bursts(), origin, canvas_sz, 1.0F);
 
     // 7c. Crisp weapon impact flashes.
-    for (const auto& imp : sim_.impact_flashes()) {
+    for (const auto& imp : sim_.impact_flashes().items()) {
         const wope::f32 remain = std::clamp(imp.life / std::max(0.001F, imp.max_life), 0.0F, 1.0F);
         const Vec2 c = wope::components::snap_to_canvas_grid(imp.pos, origin);
         if (!wope::components::is_visible_on_canvas(c, {20.0F, 20.0F}, canvas_sz, 16.0F)) {
@@ -385,13 +324,18 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
     sim_.particles().render(renderer_, origin, canvas_sz, 1.0F);
 
     // 8b. Lingering dark-to-light rising smoke plumes from destroyed props & fallen foes.
-    for (const auto& puff : sim_.smoke_puffs()) {
-        const Vec2 c = wope::components::snap_to_canvas_grid(puff.pos, origin);
-        if (!wope::components::is_visible_on_canvas(c, {20.0F, 20.0F}, canvas_sz, 16.0F)) {
-            continue;
-        }
-        draw_cutout_smoke_puff(renderer_, textures_.props, c, puff);
-    }
+    constexpr Vec2 kAshSmokeStripOrigin{
+        static_cast<wope::f32>((prop_index::kSmokeBase % kPropSheetCols) * kPropSpriteSize),
+        static_cast<wope::f32>((prop_index::kSmokeBase / kPropSheetCols) * kPropSpriteSize),
+    };
+    constexpr Vec2 kCrimsonSmokeStripOrigin{
+        static_cast<wope::f32>((prop_index::kSmokeCrimsonBase % kPropSheetCols) * kPropSpriteSize),
+        static_cast<wope::f32>((prop_index::kSmokeCrimsonBase / kPropSheetCols) * kPropSpriteSize),
+    };
+    sim_.smoke_puffs().render(renderer_, origin, canvas_sz, textures_.props, kAshSmokeStripOrigin,
+                              kPropSpriteSize, 4U, 1.0F);
+    sim_.crimson_smoke_puffs().render(renderer_, origin, canvas_sz, textures_.props,
+                                      kCrimsonSmokeStripOrigin, kPropSpriteSize, 4U, 1.0F);
 
     // 9. Floating damage & heal numbers.
     sim_.floating_text().render(renderer_, origin, canvas_sz, 1.0F);
@@ -447,7 +391,8 @@ void WorldFxRenderSystem::update(entt::registry& registry, wope::f32 /*dt*/) {
         }
         for (auto d : dview) {
             const auto& dp = dview.get<const DestructiblePropComponent>(d);
-            if (dp.state != DestructibleState::Intact && dp.state != DestructibleState::Damaged) {
+            if (dp.lifecycle.stage != DestructibleState::Intact &&
+                dp.lifecycle.stage != DestructibleState::Damaged) {
                 continue;
             }
             const auto& tf = dview.get<const wope::components::TransformComponent>(d);

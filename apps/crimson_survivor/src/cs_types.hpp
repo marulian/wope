@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "wope/core/types.hpp"
+#include "wope/ecs/components/destructible.hpp"
 #include "wope/math/math.hpp"
 #include "wope/renderer/render_types.hpp"
 
@@ -131,12 +132,7 @@ enum class DestructiblePropKind : wope::u8 {
     Count = 5,
 };
 
-enum class DestructibleState : wope::u8 {
-    Intact = 0,
-    Damaged = 1,
-    Breaking = 2,
-    Rubble = 3,
-};
+using DestructibleState = wope::components::DestructibleStage;
 
 enum class TileId : wope::u16 {
     Cobble = 0,
@@ -248,52 +244,11 @@ struct LightningBoltFx {
     bool evolved{false};
 };
 
-struct PulseRingFx {
-    wope::Vec2 center{0.0F, 0.0F};
-    wope::f32 radius{32.0F};
-    wope::Color color{180U, 232U, 154U, 255U};
-    wope::f32 life{0.22F};
-    wope::f32 max_life{0.22F};
-};
-
 struct BossDashTelegraphFx {
     wope::Vec2 start{0.0F, 0.0F};
     wope::Vec2 end{0.0F, 0.0F};
     wope::f32 life{0.5F};
     wope::f32 max_life{0.5F};
-};
-
-struct FireballExplosionFx {
-    wope::Vec2 center{0.0F, 0.0F};
-    wope::f32 max_radius{28.0F};
-    wope::f32 life{0.75F};
-    wope::f32 max_life{0.75F};
-    wope::f32 spin{0.0F};
-};
-
-struct RadialBurstFx {
-    wope::Vec2 center{0.0F, 0.0F};
-    wope::f32 inner_r{4.0F};
-    wope::f32 outer_r{22.0F};
-    wope::u32 ray_count{10U};
-    wope::f32 phase{0.0F};
-    wope::Color color{255U, 232U, 152U, 255U};
-    wope::f32 life{0.18F};
-    wope::f32 max_life{0.18F};
-};
-
-struct SmokePuffFx {
-    wope::Vec2 pos{0.0F, 0.0F};
-    wope::Vec2 vel{0.0F, -11.0F};
-    wope::f32 age{0.0F};
-    wope::f32 max_life{2.0F};
-    wope::f32 sway_phase{0.0F};
-    wope::f32 sway_amp{3.5F};
-    wope::f32 radius{4.0F};
-    wope::Color dark_color{34U, 30U, 42U, 255U};
-    wope::Color mid_color{82U, 78U, 94U, 255U};
-    wope::Color light_color{154U, 152U, 168U, 255U};
-    bool flip_x{false};
 };
 
 struct ImpactFlashFx {

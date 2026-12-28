@@ -1009,8 +1009,9 @@ int test_destructible_props_smoke_and_vfx() {
         sim.damage_destructible(crate, 9.0F);
         {
             const auto& dp = world.registry().get<DestructiblePropComponent>(crate);
-            if (dp.state != DestructibleState::Damaged || dp.hit_flash_timer <= 0.0F ||
-                dp.shake_timer <= 0.0F || sim.impact_flashes().empty()) {
+            if (dp.lifecycle.stage != DestructibleState::Damaged ||
+                dp.lifecycle.hit_flash_timer <= 0.0F || dp.lifecycle.shake_timer <= 0.0F ||
+                sim.impact_flashes().empty()) {
                 std::fprintf(stderr, "WoodenCrate did not enter Damaged state cleanly\n");
                 return 119;
             }
@@ -1024,7 +1025,7 @@ int test_destructible_props_smoke_and_vfx() {
         }
         {
             const auto& dp = world.registry().get<DestructiblePropComponent>(crate);
-            if (dp.state != DestructibleState::Breaking || !dp.loot_spawned) {
+            if (dp.lifecycle.stage != DestructibleState::Breaking || !dp.loot_spawned) {
                 std::fprintf(stderr, "WoodenCrate did not enter Breaking state or spawn loot\n");
                 return 121;
             }
@@ -1038,12 +1039,12 @@ int test_destructible_props_smoke_and_vfx() {
         // Verify smoke plumes rise upward over time and have lingering ~1.5-2.5s max_life.
         bool found_lingering_puff = false;
         wope::f32 avg_y_before = 0.0F;
-        for (const auto& sp : sim.smoke_puffs()) {
+        sim.smoke_puffs().for_each([&](const wope::fx::SmokePuff2D& sp) {
             avg_y_before += sp.pos.y;
             if (sp.max_life >= 1.50F && sp.max_life <= 2.55F) {
                 found_lingering_puff = true;
             }
-        }
+        });
         avg_y_before /= static_cast<wope::f32>(sim.smoke_puffs().size());
         if (!found_lingering_puff) {
             std::fprintf(stderr, "Destructible smoke puffs missing 1.5-2.5s lingering duration\n");
@@ -1055,15 +1056,13 @@ int test_destructible_props_smoke_and_vfx() {
             sim.step(PlayerInputState{}, 1.0F / 60.0F);
         }
         if (!world.registry().valid(crate) ||
-            world.registry().get<DestructiblePropComponent>(crate).state !=
+            world.registry().get<DestructiblePropComponent>(crate).lifecycle.stage !=
                 DestructibleState::Rubble) {
             std::fprintf(stderr, "WoodenCrate did not transition from Breaking to Rubble\n");
             return 124;
         }
         wope::f32 avg_y_after = 0.0F;
-        for (const auto& sp : sim.smoke_puffs()) {
-            avg_y_after += sp.pos.y;
-        }
+        sim.smoke_puffs().for_each([&](const wope::fx::SmokePuff2D& sp) { avg_y_after += sp.pos.y; });
         if (sim.smoke_puffs().empty() ||
             (avg_y_after / static_cast<wope::f32>(sim.smoke_puffs().size())) >= avg_y_before) {
             std::fprintf(stderr, "Smoke plume did not rise upward over time\n");
@@ -1109,7 +1108,7 @@ int test_destructible_props_smoke_and_vfx() {
             return 128;
         }
         if (!world.registry().valid(urn) ||
-            world.registry().get<DestructiblePropComponent>(urn).state !=
+            world.registry().get<DestructiblePropComponent>(urn).lifecycle.stage !=
                 DestructibleState::Breaking) {
             std::fprintf(stderr, "Explosive CursedBarrel failed to chain-break adjacent BoneUrn\n");
             return 129;
@@ -1137,7 +1136,7 @@ int test_destructible_props_smoke_and_vfx() {
             ++pickups_after;
         }
         if (!world.registry().valid(torch) ||
-            world.registry().get<DestructiblePropComponent>(torch).state !=
+            world.registry().get<DestructiblePropComponent>(torch).lifecycle.stage !=
                 DestructibleState::Breaking ||
             (pickups_after <= pickups_before && sim.active_gem_count() <= gems_before)) {
             std::fprintf(stderr, "TorchBrazier failed to break with animation and loot drop\n");
@@ -1303,12 +1302,12 @@ int test_crimson_review_fix_regressions() {
         const auto& gdp = world.registry().get<DestructiblePropComponent>(grave);
         const auto& cdp = world.registry().get<DestructiblePropComponent>(crate);
         if (proj.pierce_left != 1 || proj.last_hit != crate ||
-            std::abs(gdp.hp - (gdp.max_hp - 8.0F)) > 0.01F ||
-            std::abs(cdp.hp - (cdp.max_hp - 8.0F)) > 0.01F) {
+            std::abs(gdp.lifecycle.hp - (gdp.lifecycle.max_hp - 8.0F)) > 0.01F ||
+            std::abs(cdp.lifecycle.hp - (cdp.lifecycle.max_hp - 8.0F)) > 0.01F) {
             std::fprintf(stderr,
                          "Piercing projectile multi-hit prop (pierce=%d, grave_hp=%.1f, crate_hp=%.1f)\n",
-                         proj.pierce_left, static_cast<double>(gdp.hp),
-                         static_cast<double>(cdp.hp));
+                         proj.pierce_left, static_cast<double>(gdp.lifecycle.hp),
+                         static_cast<double>(cdp.lifecycle.hp));
             return 141;
         }
     }
@@ -1340,13 +1339,15 @@ int test_crimson_review_fix_regressions() {
         }
         const wope::f32 expected_dmg = 14.0F * sim.compute_player_stats().might_mult;
         const auto& dp = world.registry().get<DestructiblePropComponent>(grave);
-        if (dp.state != DestructibleState::Damaged || dp.orbital_hit_cd <= 0.15F ||
-            std::abs(dp.hp - (dp.max_hp - expected_dmg)) > 0.05F) {
+        if (dp.lifecycle.stage != DestructibleState::Damaged ||
+            dp.lifecycle.orbital_hit_cd <= 0.15F ||
+            std::abs(dp.lifecycle.hp - (dp.lifecycle.max_hp - expected_dmg)) > 0.05F) {
             std::fprintf(stderr,
                          "OrbitalBible failed to enforce orbital_hit_cd on prop "
                          "(state=%u, hp=%.1f, cd=%.3f)\n",
-                         static_cast<unsigned>(dp.state), static_cast<double>(dp.hp),
-                         static_cast<double>(dp.orbital_hit_cd));
+                         static_cast<unsigned>(dp.lifecycle.stage),
+                         static_cast<double>(dp.lifecycle.hp),
+                         static_cast<double>(dp.lifecycle.orbital_hit_cd));
             return 143;
         }
     }
@@ -1373,9 +1374,9 @@ int test_crimson_review_fix_regressions() {
 
         sim.damage_destructible(barrel1, 30.0F);
         if (!world.registry().valid(barrel1) || !world.registry().valid(barrel2) ||
-            world.registry().get<DestructiblePropComponent>(barrel1).state !=
+            world.registry().get<DestructiblePropComponent>(barrel1).lifecycle.stage !=
                 DestructibleState::Breaking ||
-            world.registry().get<DestructiblePropComponent>(barrel2).state !=
+            world.registry().get<DestructiblePropComponent>(barrel2).lifecycle.stage !=
                 DestructibleState::Breaking) {
             std::fprintf(stderr, "Barrel-to-barrel chain did not break both barrels cleanly\n");
             return 144;
@@ -1451,8 +1452,8 @@ int test_crimson_review_fix_regressions() {
             for (auto e : world.registry().view<DestructiblePropComponent>()) {
                 const auto& dp = world.registry().get<DestructiblePropComponent>(e);
                 if (dp.is_torch_slot == torch_only &&
-                    (dp.state == DestructibleState::Intact ||
-                     dp.state == DestructibleState::Damaged)) {
+                    (dp.lifecycle.stage == DestructibleState::Intact ||
+                     dp.lifecycle.stage == DestructibleState::Damaged)) {
                     ++n;
                 }
             }
@@ -1494,11 +1495,12 @@ int test_crimson_review_fix_regressions() {
         }
 
         sim.start_new_run(HeroId::Arcanist, 8105ULL);
-        if (!sim.smoke_puffs().empty() || !sim.impact_flashes().empty() ||
-            !sim.radial_bursts().empty() || !sim.pulse_rings().empty() ||
-            !sim.explosions().empty() || !sim.slash_fx().empty() || !sim.lightning_fx().empty() ||
-            !sim.dash_telegraphs().empty() || !sim.particles().empty() ||
-            !sim.floating_text().empty() || sim.state().speedlines_timer > 0.0F ||
+        if (!sim.smoke_puffs().empty() || !sim.crimson_smoke_puffs().empty() ||
+            !sim.impact_flashes().empty() || !sim.radial_bursts().empty() ||
+            !sim.pulse_rings().empty() || !sim.explosions().empty() || !sim.slash_fx().empty() ||
+            !sim.lightning_fx().empty() || !sim.dash_telegraphs().empty() ||
+            !sim.particles().empty() || !sim.floating_text().empty() ||
+            sim.state().speedlines.active() || sim.state().boss_danger.active() ||
             sim.state().lightning_flash_timer > 0.0F || sim.state().impact_flash_timer > 0.0F) {
             std::fprintf(stderr, "start_new_run failed to clear all transient VFX buffers\n");
             return 151;

@@ -121,26 +121,35 @@ public:
     [[nodiscard]] const wope::fx::FloatingTextBuffer& floating_text() const noexcept {
         return floating_text_;
     }
-    [[nodiscard]] const std::vector<SlashArcFx>& slash_fx() const noexcept { return slash_fx_; }
-    [[nodiscard]] const std::vector<LightningBoltFx>& lightning_fx() const noexcept {
+    [[nodiscard]] const wope::fx::TimedFxBuffer<SlashArcFx>& slash_fx() const noexcept {
+        return slash_fx_;
+    }
+    [[nodiscard]] const wope::fx::TimedFxBuffer<LightningBoltFx>& lightning_fx() const noexcept {
         return lightning_fx_;
     }
-    [[nodiscard]] const std::vector<PulseRingFx>& pulse_rings() const noexcept {
+    [[nodiscard]] const wope::fx::TimedFxBuffer<wope::fx::PulseRing2D>& pulse_rings()
+        const noexcept {
         return pulse_rings_;
     }
-    [[nodiscard]] const std::vector<BossDashTelegraphFx>& dash_telegraphs() const noexcept {
+    [[nodiscard]] const wope::fx::TimedFxBuffer<BossDashTelegraphFx>& dash_telegraphs()
+        const noexcept {
         return dash_telegraphs_;
     }
-    [[nodiscard]] const std::vector<FireballExplosionFx>& explosions() const noexcept {
+    [[nodiscard]] const wope::fx::TimedFxBuffer<wope::fx::Fireball2D>& explosions()
+        const noexcept {
         return explosions_;
     }
-    [[nodiscard]] const std::vector<RadialBurstFx>& radial_bursts() const noexcept {
+    [[nodiscard]] const wope::fx::TimedFxBuffer<wope::fx::RadialBurst2D>& radial_bursts()
+        const noexcept {
         return radial_bursts_;
     }
-    [[nodiscard]] const std::vector<SmokePuffFx>& smoke_puffs() const noexcept {
+    [[nodiscard]] const wope::fx::SmokePuffBuffer2D& smoke_puffs() const noexcept {
         return smoke_puffs_;
     }
-    [[nodiscard]] const std::vector<ImpactFlashFx>& impact_flashes() const noexcept {
+    [[nodiscard]] const wope::fx::SmokePuffBuffer2D& crimson_smoke_puffs() const noexcept {
+        return crimson_smoke_puffs_;
+    }
+    [[nodiscard]] const wope::fx::TimedFxBuffer<ImpactFlashFx>& impact_flashes() const noexcept {
         return impact_flashes_;
     }
 
@@ -201,14 +210,15 @@ private:
 
     wope::fx::ParticleBuffer particles_{340U};
     wope::fx::FloatingTextBuffer floating_text_{64U};
-    std::vector<SlashArcFx> slash_fx_{};
-    std::vector<LightningBoltFx> lightning_fx_{};
-    std::vector<PulseRingFx> pulse_rings_{};
-    std::vector<BossDashTelegraphFx> dash_telegraphs_{};
-    std::vector<FireballExplosionFx> explosions_{};
-    std::vector<RadialBurstFx> radial_bursts_{};
-    std::vector<SmokePuffFx> smoke_puffs_{};
-    std::vector<ImpactFlashFx> impact_flashes_{};
+    wope::fx::TimedFxBuffer<SlashArcFx> slash_fx_{32U};
+    wope::fx::TimedFxBuffer<LightningBoltFx> lightning_fx_{32U};
+    wope::fx::TimedFxBuffer<wope::fx::PulseRing2D> pulse_rings_{48U};
+    wope::fx::TimedFxBuffer<BossDashTelegraphFx> dash_telegraphs_{16U};
+    wope::fx::TimedFxBuffer<wope::fx::Fireball2D> explosions_{32U};
+    wope::fx::TimedFxBuffer<wope::fx::RadialBurst2D> radial_bursts_{48U};
+    wope::fx::SmokePuffBuffer2D smoke_puffs_{140U};
+    wope::fx::SmokePuffBuffer2D crimson_smoke_puffs_{60U};
+    wope::fx::TimedFxBuffer<ImpactFlashFx> impact_flashes_{48U};
 
     // Reusable per-tick entity scratch buffers (zero steady-state heap allocations).
     std::vector<entt::entity> scratch_enemies_{};

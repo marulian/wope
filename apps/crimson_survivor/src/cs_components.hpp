@@ -11,8 +11,10 @@
 
 #include "cs_types.hpp"
 #include "wope/core/types.hpp"
+#include "wope/ecs/components/destructible.hpp"
 #include "wope/math/math.hpp"
 #include "wope/renderer/ui.hpp"
+#include "wope/renderer/weather_fx.hpp"
 
 namespace crimson_survivor {
 
@@ -42,11 +44,8 @@ struct GameStateComponent {
     // Screen-level feedback & banners.
     wope::f32 lightning_flash_timer{0.0F};
     wope::f32 impact_flash_timer{0.0F};
-    wope::f32 speedlines_timer{0.0F};
-    wope::f32 speedlines_max_timer{0.40F};
-    wope::f32 speedlines_intensity{0.0F};
-    wope::Color speedlines_color{235U, 246U, 255U, 255U};
-    wope::f32 boss_danger_level{0.0F};
+    wope::fx::SpeedlinesState speedlines{};
+    wope::fx::DangerPulseState boss_danger{};
     wope::ui::BannerState banner{};
 
     // Run telemetry: total damage dealt per weapon type.
@@ -163,17 +162,8 @@ struct PickupComponent {
 
 struct DestructiblePropComponent {
     DestructiblePropKind kind{DestructiblePropKind::TorchBrazier};
-    DestructibleState state{DestructibleState::Intact};
-    wope::f32 hp{12.0F};
-    wope::f32 max_hp{12.0F};
+    wope::components::DestructibleLifecycle2D lifecycle{};
     wope::f32 radius{6.5F};
-    wope::f32 hit_flash_timer{0.0F};
-    wope::f32 orbital_hit_cd{0.0F};
-    wope::f32 shake_timer{0.0F};
-    wope::f32 anim_timer{0.0F};
-    wope::f32 anim_duration{0.38F};
-    wope::f32 rubble_duration{1.85F};
-    wope::f32 smoke_emit_timer{0.0F};
     wope::f32 flicker_phase{0.0F};
     wope::u32 spawn_slot{0U};
     bool is_torch_slot{false};
