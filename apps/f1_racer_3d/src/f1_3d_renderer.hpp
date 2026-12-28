@@ -57,6 +57,8 @@ public:
     void cycle_camera_preset() noexcept;
     [[nodiscard]] CameraViewPreset3D camera_preset() const noexcept { return preset_; }
 
+    /// Sets camera zoom immediately (clamped to [kMinCameraZoom, kMaxCameraZoom]).
+    /// During active racing ticks, zoom is dynamically driven from local car speed.
     void set_zoom(wope::f32 zoom) noexcept;
     [[nodiscard]] wope::f32 zoom() const noexcept { return zoom_; }
 
