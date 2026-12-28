@@ -50,6 +50,8 @@ namespace {
             return KeyCode::B;
         case SDL_SCANCODE_F1:
             return KeyCode::F1;
+        case SDL_SCANCODE_F7:
+            return KeyCode::F7;
         case SDL_SCANCODE_R:
             return KeyCode::R;
         case SDL_SCANCODE_EQUALS:

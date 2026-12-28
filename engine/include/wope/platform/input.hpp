@@ -53,6 +53,7 @@ enum class KeyCode : u16 {
     Num2,
     Num3,
     Num4,
+    F7,
     Count
 };
 
