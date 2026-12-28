@@ -165,8 +165,7 @@ void test_asset_library_and_all_12_circuits() {
     CHECK(!lib.prop_tire_stack.empty());
     CHECK(!lib.prop_sponsor_board.empty());
     CHECK(!lib.prop_fuel_drum.empty());
-    CHECK(!lib.fireball_outer.empty());
-    CHECK(!lib.fireball_core.empty());
+    CHECK(!lib.unit_cube.empty());
 
     // Build all 12 3D circuits across all 3 Cups and verify rich 7-kind destructible placement.
     for (wope::u32 id = 0U; id < static_cast<wope::u32>(f1_racer::CircuitId::Count); ++id) {
@@ -947,7 +946,7 @@ void test_articulated_car_animations_and_visual_diff() {
     for (int tick = 0; tick < 30; ++tick) {
         ren.update(1.0F / 60.0F, fix.reg, fix.track, st, car);
     }
-    const wope::f32 steer_only_roll = ren.car_anim_state(0U).roll_spring.value;
+    const wope::f32 steer_only_roll = ren.car_anim_state(0U).chassis.roll.value;
     CHECK(steer_only_roll < -0.05F);
 
     // Adding realistic negative lateral slip during a right turn reinforces outward roll (more negative, never cancels).
@@ -960,9 +959,9 @@ void test_articulated_car_animations_and_visual_diff() {
     const std::vector<wope::u8> ers_frame = ren.rasterizer().color_buffer().bytes();
     const auto ers_anim = ren.car_anim_state(0U);
     CHECK(ers_anim.drs_spring.value > 0.70F);
-    CHECK(ers_anim.pitch_spring.value > 0.03F);
-    CHECK(ers_anim.roll_spring.value < -0.08F);
-    CHECK(ers_anim.roll_spring.value < steer_only_roll - 0.015F);
+    CHECK(ers_anim.chassis.pitch.value > 0.03F);
+    CHECK(ers_anim.chassis.roll.value < -0.08F);
+    CHECK(ers_anim.chassis.roll.value < steer_only_roll - 0.015F);
     CHECK(ers_anim.helmet_yaw < -0.15F);
     CHECK(ers_anim.helmet_roll < -0.08F);
     CHECK(ren.rasterizer().point_light_count() > 0U);
@@ -1023,8 +1022,8 @@ void test_articulated_car_animations_and_visual_diff() {
     const std::vector<wope::u8> brake_frame = ren.rasterizer().color_buffer().bytes();
     const auto brake_anim = ren.car_anim_state(0U);
     CHECK(brake_anim.drs_spring.value < 0.20F);
-    CHECK(brake_anim.pitch_spring.value < -0.04F);
-    CHECK(brake_anim.roll_spring.value > 0.08F);
+    CHECK(brake_anim.chassis.pitch.value < -0.04F);
+    CHECK(brake_anim.chassis.roll.value > 0.08F);
     CHECK(brake_anim.helmet_yaw > 0.15F);
     CHECK(brake_anim.helmet_roll > 0.08F);
     CHECK(brake_anim.brake_heat > 0.65F);
@@ -1242,7 +1241,7 @@ void test_destructible_animations_smoke_and_vfx() {
     CHECK(ren.active_shockwave_count() >= 3U);
     CHECK(ren.active_decal_count() >= 3U);
     CHECK(ren.active_spark_streak_count() >= 10U);
-    CHECK(ren.destructible_anims()[idx_drum].flash_timer > 0.0F);
+    CHECK(ren.active_light_count() > 0U);
 
     ren.render(fix.reg, fix.track, st, car);
     CHECK(ren.rasterizer().point_light_count() > 0U);
@@ -1265,7 +1264,7 @@ void test_destructible_animations_smoke_and_vfx() {
     }
     CHECK(ren.total_particles_emitted() > emitted_after_hit + 10ULL);
     CHECK(ren.destructible_anims()[idx_drum].anim.collapse_t >= 0.99F);
-    CHECK(wope::length(ren.destructible_anims()[idx_drum].tumble_rot) > 0.5F);
+    CHECK(wope::length(ren.destructible_anims()[idx_drum].ballistic.rot) > 0.5F);
 
     // Verify Volcano and Islands animated landmarks render cleanly with dynamic lights & rising volcano smoke!
     for (const auto cid : {f1_racer::CircuitId::Volcano, f1_racer::CircuitId::Islands}) {

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <entt/entity/registry.hpp>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "wope/ecs/components/camera.hpp"
 #include "wope/ecs/components/sprite.hpp"
 #include "wope/ecs/components/transform.hpp"
+#include "wope/ecs/registry_utils.hpp"
 #include "wope/platform/input.hpp"
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/effects.hpp"
@@ -63,20 +65,9 @@ struct SurfaceParams {
     return SurfaceParams{};
 }
 
-[[nodiscard]] entt::entity find_race_state_entity(entt::registry& registry) {
-    auto view = registry.view<RaceStateComponent>();
-    for (auto entity : view) {
-        return entity;
-    }
-    return entt::null;
-}
-
-[[nodiscard]] WeatherType resolve_race_weather(entt::registry& registry) {
-    const entt::entity state_e = find_race_state_entity(registry);
-    if (state_e == entt::null) {
-        return WeatherType::Sunshine;
-    }
-    return registry.get<RaceStateComponent>(state_e).weather;
+[[nodiscard]] WeatherType resolve_race_weather(const entt::registry& registry) {
+    const auto* state = wope::ecs::find_singleton<RaceStateComponent>(registry);
+    return (state != nullptr) ? state->weather : WeatherType::Sunshine;
 }
 
 [[nodiscard]] entt::entity find_car_entity(const entt::registry& registry, wope::u32 car_index) {
@@ -106,7 +97,7 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
                        wope::Vec2 car_vel, TrackTheme theme) {
     wope::Color c0{255U, 128U, 24U, 255U};
     wope::Color c1{244U, 246U, 248U, 255U};
-    int debris_count = 9;
+    wope::u32 debris_count = 9U;
     int smoke_count = 0;
     wope::Color smoke_a{132U, 136U, 144U, 255U};
     wope::Color smoke_b{196U, 200U, 208U, 255U};
@@ -117,7 +108,7 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
     } else if (prop.kind == kDestructibleCrate) {
         c0 = {168U, 118U, 64U, 255U};
         c1 = {122U, 82U, 42U, 255U};
-        debris_count = 11;
+        debris_count = 11U;
         smoke_count = 5;
         smoke_a = {162U, 144U, 122U, 255U};
         smoke_b = {206U, 196U, 182U, 255U};
@@ -169,37 +160,38 @@ void spawn_prop_debris(RaceStateComponent& state, const DestructiblePropDef& pro
     } else if (prop.kind == kDestructibleTireStack) {
         c0 = {32U, 34U, 40U, 255U};
         c1 = {82U, 86U, 96U, 255U};
-        debris_count = 11;
+        debris_count = 11U;
         smoke_count = 6;
         smoke_a = {104U, 108U, 118U, 255U};
         smoke_b = {198U, 204U, 214U, 255U};
     } else if (prop.kind == kDestructibleSponsorBoard) {
         c0 = {248U, 206U, 42U, 255U};
         c1 = {226U, 42U, 36U, 255U};
-        debris_count = 10;
+        debris_count = 10U;
         smoke_count = 3;
         smoke_a = {216U, 220U, 228U, 255U};
         smoke_b = {244U, 246U, 250U, 255U};
     } else if (prop.kind == kDestructibleFuelDrum) {
         c0 = {255U, 168U, 36U, 255U};
         c1 = {224U, 42U, 34U, 255U};
-        debris_count = 14;
+        debris_count = 14U;
         smoke_count = 8;
         smoke_a = {252U, 126U, 32U, 255U};
         smoke_b = {74U, 76U, 84U, 255U};
     }
 
-    for (int k = 0; k < debris_count; ++k) {
-        const wope::f32 ang =
-            static_cast<wope::f32>(k) * (kTwoPi / static_cast<wope::f32>(debris_count)) + 0.31F;
-        const wope::f32 spd =
-            ((prop.kind == kDestructibleFuelDrum) ? 38.0F : 24.0F) +
-            static_cast<wope::f32>((k * 17) % 38);
-        const wope::Vec2 v =
-            car_vel * 0.25F + wope::Vec2{std::cos(ang) * spd, std::sin(ang) * spd};
-        add_fx(state, prop.pos, (k & 1) == 0 ? c0 : c1,
-               0.52F + 0.04F * static_cast<wope::f32>(k), (k % 3 == 0) ? 3U : 2U, v, prop.layer);
-    }
+    // Use a local deterministic RNG seeded from prop geometry so visual-only debris never perturbs rollback state.rng.
+    const wope::u64 debris_seed = wope::mix_seed_u64(
+        static_cast<wope::u64>(static_cast<wope::u32>(static_cast<wope::i32>(prop.pos.x * 16.0F))) ^
+        (static_cast<wope::u64>(static_cast<wope::u32>(static_cast<wope::i32>(prop.pos.y * 16.0F)))
+         << 20U) ^
+        (static_cast<wope::u64>(prop.kind) << 44U) ^ 0xD3B415F12026ULL);
+    wope::DeterministicRng debris_rng{debris_seed};
+    const wope::f32 speed_min = (prop.kind == kDestructibleFuelDrum) ? 38.0F : 24.0F;
+    const wope::f32 speed_max = speed_min + 37.0F;
+    state.fx_particles.emit_radial_burst(
+        prop.layer, prop.pos, c0, c1, debris_count, speed_min, speed_max, 0.52F,
+        0.52F + 0.04F * static_cast<wope::f32>(debris_count), debris_rng, 3U, car_vel * 0.25F);
 
     // Rising 2D smoke puffs for crates, tire stacks, sponsor boards, and fuel drums.
     for (int s = 0; s < smoke_count; ++s) {
@@ -339,37 +331,9 @@ void apply_car_damage(entt::registry& registry, entt::entity entity, CarPhysicsC
     }
 }
 
-[[nodiscard]] bool is_side_effects_suppressed(entt::registry& registry) {
-    const entt::entity state_e = find_race_state_entity(registry);
-    if (state_e == entt::null) {
-        return false;
-    }
-    return registry.get<RaceStateComponent>(state_e).suppress_side_effects;
-}
-
-struct SortedCarList {
-    std::array<entt::entity, kCarCount> data{};
-    wope::usize count{0U};
-
-    [[nodiscard]] const entt::entity* begin() const noexcept { return data.data(); }
-    [[nodiscard]] const entt::entity* end() const noexcept { return data.data() + count; }
-    [[nodiscard]] wope::usize size() const noexcept { return count; }
-};
-
-[[nodiscard]] SortedCarList collect_sorted_car_entities(entt::registry& registry) noexcept {
-    SortedCarList out{};
-    auto view = registry.view<CarIdentityComponent>();
-    for (auto e : view) {
-        if (out.count < kCarCount) {
-            out.data[out.count++] = e;
-        }
-    }
-    std::sort(out.data.begin(), out.data.begin() + static_cast<std::ptrdiff_t>(out.count),
-              [&](entt::entity a, entt::entity b) {
-                  return registry.get<CarIdentityComponent>(a).car_index <
-                         registry.get<CarIdentityComponent>(b).car_index;
-              });
-    return out;
+[[nodiscard]] bool is_side_effects_suppressed(const entt::registry& registry) {
+    const auto* state = wope::ecs::find_singleton<RaceStateComponent>(registry);
+    return (state != nullptr) ? state->suppress_side_effects : false;
 }
 
 }  // namespace
@@ -572,7 +536,7 @@ void log_final_leaderboard(const entt::registry& registry, const RaceStateCompon
 
 void finish_remaining_ai_racers(entt::registry& registry, const TrackData& track,
                                 wope::EventBus& events, wope::u32 max_steps) {
-    const entt::entity state_e = find_race_state_entity(registry);
+    const entt::entity state_e = wope::ecs::find_singleton_entity<RaceStateComponent>(registry);
     if (state_e == entt::null) {
         return;
     }
@@ -647,7 +611,12 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
         return;
     }
 
-    const auto ordered = collect_sorted_car_entities(registry);
+    std::array<wope::ecs::SortedEntity<wope::u32>, kCarCount> ordered_buf{};
+    const wope::usize ordered_count = wope::ecs::collect_sorted_entities<CarIdentityComponent>(
+        registry, ordered_buf,
+        [](entt::entity, const CarIdentityComponent& id) noexcept { return id.car_index; });
+    const std::span<const wope::ecs::SortedEntity<wope::u32>> ordered{ordered_buf.data(),
+                                                                      ordered_count};
 
     struct OtherCar {
         entt::entity entity{entt::null};
@@ -660,7 +629,8 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
 
     std::array<OtherCar, kCarCount> cars{};
     wope::usize car_count = 0U;
-    for (auto e : ordered) {
+    for (const auto& entry : ordered) {
+        const entt::entity e = entry.entity;
         if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent>(e) ||
             car_count >= kCarCount) {
             continue;
@@ -703,7 +673,8 @@ void AIRacerSystem::update(entt::registry& registry, wope::f32 dt) {
                           (on_ice || is_wet) ? 42.0F : 60.0F, cap);
     };
 
-    for (auto entity : ordered) {
+    for (const auto& entry : ordered) {
+        const entt::entity entity = entry.entity;
         if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
                              CarInputComponent, CarPhysicsComponent, AIControllerComponent>(
                 entity)) {
@@ -982,7 +953,12 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
     const bool suppress_sfx = is_side_effects_suppressed(registry);
     const WeatherType weather = resolve_race_weather(registry);
     const WeatherParams wp = get_weather_params(weather);
-    const auto ordered = collect_sorted_car_entities(registry);
+    std::array<wope::ecs::SortedEntity<wope::u32>, kCarCount> ordered_buf{};
+    const wope::usize ordered_count = wope::ecs::collect_sorted_entities<CarIdentityComponent>(
+        registry, ordered_buf,
+        [](entt::entity, const CarIdentityComponent& id) noexcept { return id.car_index; });
+    const std::span<const wope::ecs::SortedEntity<wope::u32>> ordered{ordered_buf.data(),
+                                                                      ordered_count};
 
     struct CarState {
         entt::entity entity{entt::null};
@@ -995,7 +971,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
 
     std::array<CarState, kCarCount> snapshot{};
     wope::usize snapshot_count = 0U;
-    for (auto e : ordered) {
+    for (const auto& entry : ordered) {
+        const entt::entity e = entry.entity;
         if (!registry.all_of<wope::components::TransformComponent, CarPhysicsComponent,
                              CarIdentityComponent>(e) ||
             snapshot_count >= kCarCount) {
@@ -1015,7 +992,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         };
     }
 
-    SortedCarList entities{};
+    std::array<entt::entity, kCarCount> entity_buf{};
+    wope::usize entity_count = 0U;
 
     auto maybe_transition_layer = [&](wope::Vec2 p, wope::u8& layer) noexcept {
         if (!track_->has_overpass) {
@@ -1028,13 +1006,14 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
         }
     };
 
-    for (auto entity : ordered) {
+    for (const auto& entry : ordered) {
+        const entt::entity entity = entry.entity;
         if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
                              CarInputComponent, CarPhysicsComponent>(entity)) {
             continue;
         }
-        if (entities.count < kCarCount) {
-            entities.data[entities.count++] = entity;
+        if (entity_count < kCarCount) {
+            entity_buf[entity_count++] = entity;
         }
         auto& tf = registry.get<wope::components::TransformComponent>(entity);
         const auto& id = registry.get<CarIdentityComponent>(entity);
@@ -1243,12 +1222,13 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
 
     // Pairwise circle-circle car-to-car collision separation and elastic bounce
     // (same road span only: isolated at crossings, continuous across bridge ramp seams).
+    const std::span<const entt::entity> entities{entity_buf.data(), entity_count};
     for (wope::usize i = 0U; i < entities.size(); ++i) {
         for (wope::usize j = i + 1U; j < entities.size(); ++j) {
-            auto& tfa = registry.get<wope::components::TransformComponent>(entities.data[i]);
-            auto& tfb = registry.get<wope::components::TransformComponent>(entities.data[j]);
-            auto& pa = registry.get<CarPhysicsComponent>(entities.data[i]);
-            auto& pb = registry.get<CarPhysicsComponent>(entities.data[j]);
+            auto& tfa = registry.get<wope::components::TransformComponent>(entities[i]);
+            auto& tfb = registry.get<wope::components::TransformComponent>(entities[j]);
+            auto& pa = registry.get<CarPhysicsComponent>(entities[i]);
+            auto& pb = registry.get<CarPhysicsComponent>(entities[j]);
             if (pa.layer != pb.layer) {
                 const wope::f32 sa =
                     track_->sample_at({tfa.position.x, tfa.position.y}, pa.layer).spline_s;
@@ -1259,8 +1239,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                     continue;
                 }
             }
-            const auto& ida = registry.get<CarIdentityComponent>(entities.data[i]);
-            const auto& idb = registry.get<CarIdentityComponent>(entities.data[j]);
+            const auto& ida = registry.get<CarIdentityComponent>(entities[i]);
+            const auto& idb = registry.get<CarIdentityComponent>(entities[j]);
 
             const wope::Vec2 pa_pos{tfa.position.x, tfa.position.y};
             const wope::Vec2 pb_pos{tfb.position.x, tfb.position.y};
@@ -1282,7 +1262,7 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
             tfb.position.y += n.y * overlap;
 
             // Keep both separated cars cleanly inside their active layer's visible barrier SDF.
-            for (const auto pair_e : {entities.data[i], entities.data[j]}) {
+            for (const auto pair_e : {entities[i], entities[j]}) {
                 auto& ptf = registry.get<wope::components::TransformComponent>(pair_e);
                 auto& pph = registry.get<CarPhysicsComponent>(pair_e);
                 maybe_transition_layer({ptf.position.x, ptf.position.y}, pph.layer);
@@ -1321,8 +1301,8 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
                     if (std::abs(sep_v) > 32.0F) {
                         const wope::f32 dmg =
                             std::clamp((std::abs(sep_v) - 26.0F) * 0.32F, 4.0F, 28.0F);
-                        apply_car_damage(registry, entities.data[i], pa, dmg, suppress_sfx, events_);
-                        apply_car_damage(registry, entities.data[j], pb, dmg, suppress_sfx, events_);
+                        apply_car_damage(registry, entities[i], pa, dmg, suppress_sfx, events_);
+                        apply_car_damage(registry, entities[j], pb, dmg, suppress_sfx, events_);
                     }
                 }
             }
@@ -1330,16 +1310,16 @@ void CarPhysicsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // Destructible trackside props (canonical order, deterministic, same layer only).
-    const entt::entity state_e = find_race_state_entity(registry);
-    if (state_e != entt::null) {
-        auto& state = registry.get<RaceStateComponent>(state_e);
+    if (auto* state_ptr = wope::ecs::find_singleton<RaceStateComponent>(registry);
+        state_ptr != nullptr) {
+        auto& state = *state_ptr;
 
         const wope::usize prop_count = track_->destructibles.size();
         if (prop_count > 0U) {
             if (state.destructibles_broken.size() != prop_count) {
                 state.destructibles_broken.assign(prop_count, 0U);
             }
-            for (auto e : entities) {
+            for (const entt::entity e : entities) {
                 auto& phys = registry.get<CarPhysicsComponent>(e);
                 if (phys.destroyed) {
                     continue;
@@ -1404,9 +1384,15 @@ void RaceTimingSystem::update(entt::registry& registry, wope::f32 dt) {
 
     const wope::f32 L = track_->total_length;
     const auto& roster = get_driver_roster();
-    const auto ordered = collect_sorted_car_entities(registry);
+    std::array<wope::ecs::SortedEntity<wope::u32>, kCarCount> ordered_buf{};
+    const wope::usize ordered_count = wope::ecs::collect_sorted_entities<CarIdentityComponent>(
+        registry, ordered_buf,
+        [](entt::entity, const CarIdentityComponent& id) noexcept { return id.car_index; });
+    const std::span<const wope::ecs::SortedEntity<wope::u32>> ordered{ordered_buf.data(),
+                                                                      ordered_count};
 
-    for (auto entity : ordered) {
+    for (const auto& sorted_car : ordered) {
+        const entt::entity entity = sorted_car.entity;
         if (!registry.all_of<wope::components::TransformComponent, CarIdentityComponent,
                              RacerTimingComponent>(entity)) {
             continue;
@@ -2720,8 +2706,9 @@ void TrackOverlayRenderSystem::draw_car_explosions_for_layer(
             if (st < 0.55F) {
                 renderer_.draw_circle_filled(sc, std::max(1, sr - 8), {255U, 246U, 152U, 255U});
             }
-            renderer_.draw_circle_outline(sc, static_cast<wope::i32>(sr + (3.0F + st * 8.0F) * kS),
-                                          {255U, 206U, 72U, 255U});
+            renderer_.draw_circle_outline(
+                sc, static_cast<wope::i32>(static_cast<wope::f32>(sr) + (3.0F + st * 8.0F) * kS),
+                {255U, 206U, 72U, 255U});
         }
     }
 }

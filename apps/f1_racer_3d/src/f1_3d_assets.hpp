@@ -99,10 +99,7 @@ struct F1AssetLibrary3D {
     wope::Mesh3D spectator_flag{};
     wope::Mesh3D bird_body{};
     wope::Mesh3D bird_wing{};
-    wope::Mesh3D fireball_outer{};
-    wope::Mesh3D fireball_core{};
     wope::Mesh3D unit_cube{};
-    wope::Mesh3D skid_quad{};
 };
 
 /// Precomputed 3D placement entry for a single static TrackProp (fast distance culling per frame).

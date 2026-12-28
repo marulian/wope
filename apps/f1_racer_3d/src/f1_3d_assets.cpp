@@ -15,206 +15,6 @@ namespace {
 constexpr wope::f32 kPi = 3.14159265F;
 constexpr wope::f32 kTwoPi = 6.28318530F;
 
-[[nodiscard]] wope::Color shade_color(wope::Color c, wope::f32 mul) noexcept {
-    return scale_color_rgb(c, mul, mul, mul);
-}
-
-/// Appends a horizontal cylinder aligned along the Z axis (ideal for F1 wheels & barrels).
-void append_cylinder_z(wope::Mesh3D& mesh, wope::Vec3 center, wope::f32 radius, wope::f32 width_z,
-                       wope::u32 segments, wope::Color tread_col, wope::Color rim_col) {
-    const wope::u32 segs = std::max<wope::u32>(6U, segments);
-    const wope::f32 hz = width_z * 0.5F;
-    const wope::f32 z0 = center.z - hz;
-    const wope::f32 z1 = center.z + hz;
-
-    for (wope::u32 i = 0U; i < segs; ++i) {
-        const wope::f32 a0 = (static_cast<wope::f32>(i) / static_cast<wope::f32>(segs)) * kTwoPi;
-        const wope::f32 a1 =
-            (static_cast<wope::f32>(i + 1U) / static_cast<wope::f32>(segs)) * kTwoPi;
-        const wope::f32 c0 = std::cos(a0);
-        const wope::f32 s0 = std::sin(a0);
-        const wope::f32 c1 = std::cos(a1);
-        const wope::f32 s1 = std::sin(a1);
-
-        const wope::Vec3 n0{c0, s0, 0.0F};
-        const wope::Vec3 n1{c1, s1, 0.0F};
-        const wope::Color tc = (i & 1U) == 0U ? tread_col : shade_color(tread_col, 0.86F);
-
-        // Outer tire tread quad (CCW facing outward).
-        mesh.append_quad(
-            wope::Vertex3D{.position = {center.x + c0 * radius, center.y + s0 * radius, z0},
-                           .normal = n0,
-                           .uv = {0.0F, 0.0F},
-                           .color = tc},
-            wope::Vertex3D{.position = {center.x + c1 * radius, center.y + s1 * radius, z0},
-                           .normal = n1,
-                           .uv = {1.0F, 0.0F},
-                           .color = tc},
-            wope::Vertex3D{.position = {center.x + c1 * radius, center.y + s1 * radius, z1},
-                           .normal = n1,
-                           .uv = {1.0F, 1.0F},
-                           .color = tc},
-            wope::Vertex3D{.position = {center.x + c0 * radius, center.y + s0 * radius, z1},
-                           .normal = n0,
-                           .uv = {0.0F, 1.0F},
-                           .color = tc});
-
-        // Sidewall caps (+Z and -Z) with inner alloy hub color.
-        const wope::f32 hub_r = radius * 0.56F;
-        // +Z cap
-        mesh.append_quad(
-            wope::Vertex3D{.position = {center.x + c0 * hub_r, center.y + s0 * hub_r, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = tread_col},
-            wope::Vertex3D{.position = {center.x + c0 * radius, center.y + s0 * radius, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = tread_col},
-            wope::Vertex3D{.position = {center.x + c1 * radius, center.y + s1 * radius, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = tread_col},
-            wope::Vertex3D{.position = {center.x + c1 * hub_r, center.y + s1 * hub_r, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = tread_col});
-        mesh.append_triangle(
-            wope::Vertex3D{.position = {center.x, center.y, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = rim_col},
-            wope::Vertex3D{.position = {center.x + c0 * hub_r, center.y + s0 * hub_r, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = (i & 1U) == 0U ? rim_col : shade_color(rim_col, 0.72F)},
-            wope::Vertex3D{.position = {center.x + c1 * hub_r, center.y + s1 * hub_r, z1},
-                           .normal = {0.0F, 0.0F, 1.0F},
-                           .color = (i & 1U) == 0U ? rim_col : shade_color(rim_col, 0.72F)});
-
-        // -Z cap
-        mesh.append_quad(
-            wope::Vertex3D{.position = {center.x + c1 * hub_r, center.y + s1 * hub_r, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = tread_col},
-            wope::Vertex3D{.position = {center.x + c1 * radius, center.y + s1 * radius, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = tread_col},
-            wope::Vertex3D{.position = {center.x + c0 * radius, center.y + s0 * radius, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = tread_col},
-            wope::Vertex3D{.position = {center.x + c0 * hub_r, center.y + s0 * hub_r, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = tread_col});
-        mesh.append_triangle(
-            wope::Vertex3D{.position = {center.x, center.y, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = rim_col},
-            wope::Vertex3D{.position = {center.x + c1 * hub_r, center.y + s1 * hub_r, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = (i & 1U) == 0U ? rim_col : shade_color(rim_col, 0.72F)},
-            wope::Vertex3D{.position = {center.x + c0 * hub_r, center.y + s0 * hub_r, z0},
-                           .normal = {0.0F, 0.0F, -1.0F},
-                           .color = (i & 1U) == 0U ? rim_col : shade_color(rim_col, 0.72F)});
-    }
-}
-
-/// Appends an extruded oriented wall/curb prism along 2D XZ endpoints [a, b] with thickness and Y span.
-void append_oriented_wall_xz(wope::Mesh3D& mesh, wope::Vec2 a, wope::Vec2 b, wope::f32 half_thick,
-                             wope::f32 y_bot, wope::f32 y_top, wope::Color side_col,
-                             wope::Color top_col, bool include_caps = false,
-                             wope::f32 uv_u_scale = 0.5F) {
-    const wope::Vec2 d = b - a;
-    const wope::f32 len = wope::length(d);
-    if (len < 0.001F) {
-        return;
-    }
-    const wope::Vec2 t = d / len;
-    const wope::Vec2 n{-t.y, t.x};
-
-    const wope::Vec2 aL = a - n * half_thick;
-    const wope::Vec2 aR = a + n * half_thick;
-    const wope::Vec2 bL = b - n * half_thick;
-    const wope::Vec2 bR = b + n * half_thick;
-
-    const wope::f32 u1 = std::max(0.25F, len * uv_u_scale);
-
-    // Top face (+Y)
-    mesh.append_quad(
-        wope::Vertex3D{.position = {aL.x, y_top, aL.y}, .normal = {0.0F, 1.0F, 0.0F},
-                       .uv = {0.0F, 0.0F}, .color = top_col},
-        wope::Vertex3D{.position = {aR.x, y_top, aR.y}, .normal = {0.0F, 1.0F, 0.0F},
-                       .uv = {0.0F, 1.0F}, .color = top_col},
-        wope::Vertex3D{.position = {bR.x, y_top, bR.y}, .normal = {0.0F, 1.0F, 0.0F},
-                       .uv = {u1, 1.0F}, .color = top_col},
-        wope::Vertex3D{.position = {bL.x, y_top, bL.y}, .normal = {0.0F, 1.0F, 0.0F},
-                       .uv = {u1, 0.0F}, .color = top_col});
-
-    // Right face (+n)
-    const wope::Vec3 nR{n.x, 0.0F, n.y};
-    mesh.append_quad(
-        wope::Vertex3D{.position = {aR.x, y_bot, aR.y}, .normal = nR,
-                       .uv = {0.0F, 1.0F}, .color = side_col},
-        wope::Vertex3D{.position = {bR.x, y_bot, bR.y}, .normal = nR,
-                       .uv = {u1, 1.0F}, .color = side_col},
-        wope::Vertex3D{.position = {bR.x, y_top, bR.y}, .normal = nR,
-                       .uv = {u1, 0.0F}, .color = side_col},
-        wope::Vertex3D{.position = {aR.x, y_top, aR.y}, .normal = nR,
-                       .uv = {0.0F, 0.0F}, .color = side_col});
-
-    // Left face (-n)
-    const wope::Vec3 nL{-n.x, 0.0F, -n.y};
-    mesh.append_quad(
-        wope::Vertex3D{.position = {bL.x, y_bot, bL.y}, .normal = nL,
-                       .uv = {0.0F, 1.0F}, .color = side_col},
-        wope::Vertex3D{.position = {aL.x, y_bot, aL.y}, .normal = nL,
-                       .uv = {u1, 1.0F}, .color = side_col},
-        wope::Vertex3D{.position = {aL.x, y_top, aL.y}, .normal = nL,
-                       .uv = {u1, 0.0F}, .color = side_col},
-        wope::Vertex3D{.position = {bL.x, y_top, bL.y}, .normal = nL,
-                       .uv = {0.0F, 0.0F}, .color = side_col});
-
-    if (include_caps) {
-        const wope::Vec3 nA{-t.x, 0.0F, -t.y};
-        mesh.append_quad(
-            wope::Vertex3D{.position = {aL.x, y_bot, aL.y}, .normal = nA, .color = side_col},
-            wope::Vertex3D{.position = {aR.x, y_bot, aR.y}, .normal = nA, .color = side_col},
-            wope::Vertex3D{.position = {aR.x, y_top, aR.y}, .normal = nA, .color = side_col},
-            wope::Vertex3D{.position = {aL.x, y_top, aL.y}, .normal = nA, .color = side_col});
-
-        const wope::Vec3 nB{t.x, 0.0F, t.y};
-        mesh.append_quad(
-            wope::Vertex3D{.position = {bR.x, y_bot, bR.y}, .normal = nB, .color = side_col},
-            wope::Vertex3D{.position = {bL.x, y_bot, bL.y}, .normal = nB, .color = side_col},
-            wope::Vertex3D{.position = {bL.x, y_top, bL.y}, .normal = nB, .color = side_col},
-            wope::Vertex3D{.position = {bR.x, y_top, bR.y}, .normal = nB, .color = side_col});
-    }
-}
-
-/// Appends a sloped 3D deck/soffit ribbon quad between cross-sections [aL, aR] at y0 and [bL, bR] at y1.
-void append_sloped_ribbon_quad(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 aR, wope::Vec2 bL,
-                               wope::Vec2 bR, wope::f32 y0, wope::f32 y1, wope::Color col,
-                               bool face_down = false) {
-    const wope::Vec3 p_aL{aL.x, y0, aL.y};
-    const wope::Vec3 p_aR{aR.x, y0, aR.y};
-    const wope::Vec3 p_bR{bR.x, y1, bR.y};
-    const wope::Vec3 p_bL{bL.x, y1, bL.y};
-    const wope::Vec3 e1 = p_aR - p_aL;
-    const wope::Vec3 e2 = p_bR - p_aR;
-    wope::Vec3 normal = wope::normalized(wope::cross(e1, e2));
-    if (wope::length_sq(normal) < 0.0001F) {
-        normal = {0.0F, 1.0F, 0.0F};
-    }
-    if (face_down) {
-        normal = -normal;
-        mesh.append_quad(
-            wope::Vertex3D{.position = p_bL, .normal = normal, .color = col},
-            wope::Vertex3D{.position = p_bR, .normal = normal, .color = col},
-            wope::Vertex3D{.position = p_aR, .normal = normal, .color = col},
-            wope::Vertex3D{.position = p_aL, .normal = normal, .color = col});
-    } else {
-        mesh.append_quad(
-            wope::Vertex3D{.position = p_aL, .normal = normal, .color = col},
-            wope::Vertex3D{.position = p_aR, .normal = normal, .color = col},
-            wope::Vertex3D{.position = p_bR, .normal = normal, .color = col},
-            wope::Vertex3D{.position = p_bL, .normal = normal, .color = col});
-    }
-}
-
 /// Appends a seamlessly mitred sloped viaduct parapet/girder prism with independent Y heights at a and b.
 void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 aR, wope::Vec2 bL,
                                  wope::Vec2 bR, wope::f32 y0_bot, wope::f32 y0_top,
@@ -264,8 +64,8 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
         wope::Vertex3D{.position = {bL.x, y1_top, bL.y}, .normal = nL, .uv = {0.0F, 0.0F}, .color = side_col});
 
     if (include_bottom && (y0_bot > 0.02F || y1_bot > 0.02F)) {
-        append_sloped_ribbon_quad(mesh, aL, aR, bL, bR, y0_bot, y1_bot, shade_color(side_col, 0.55F),
-                                  true);
+        mesh.append_sloped_ribbon_quad(aL, aR, bL, bR, y0_bot, y1_bot,
+                                       wope::shade_color(side_col, 0.55F), true);
     }
 
     if (cap_start) {
@@ -403,7 +203,7 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
 [[nodiscard]] F1CarMeshParts build_f1_car_mesh(const f1_racer::DriverProfile& driver) {
     F1CarMeshParts car{};
     const wope::Color pri = driver.primary_color;
-    const wope::Color pri_dk = shade_color(pri, 0.72F);
+    const wope::Color pri_dk = wope::shade_color(pri, 0.72F);
     const wope::Color sec = driver.secondary_color;
     const wope::Color carbon{28U, 31U, 38U, 255U};
     const wope::Color carbon_hi{52U, 58U, 68U, 255U};
@@ -518,11 +318,21 @@ void append_sloped_wall_strip_xz(wope::Mesh3D& mesh, wope::Vec2 aL, wope::Vec2 a
         car.brake_glow.append_mesh(ring_xz, wope::mat4_rotation_x(kPi * 0.5F));
     }
 
-    // 3D wheels (front slightly narrower, rear wider).
+    // 3D wheels (front slightly narrower, rear wider) built via engine Axis3D::Z cylinders.
     const wope::Color tire_col{26U, 28U, 34U, 255U};
     const wope::Color rim_col{214U, 222U, 232U, 255U};
-    append_cylinder_z(car.wheel_front, {0.0F, 0.0F, 0.0F}, 0.25F, 0.26F, 10U, tire_col, rim_col);
-    append_cylinder_z(car.wheel_rear, {0.0F, 0.0F, 0.0F}, 0.28F, 0.33F, 10U, tire_col, rim_col);
+    const wope::Color spoke_col = wope::shade_color(rim_col, 0.65F);
+    const auto build_wheel = [&](wope::Mesh3D& wheel_mesh, wope::f32 radius, wope::f32 width_z) {
+        wheel_mesh.append_cylinder_axis({0.0F, 0.0F, 0.0F}, radius, width_z, 10U, wope::Axis3D::Z,
+                                        tire_col, true, true);
+        wheel_mesh.append_cylinder_axis({0.0F, 0.0F, 0.0F}, radius * 0.56F, width_z + 0.008F, 10U,
+                                        wope::Axis3D::Z, rim_col, true, true);
+        wheel_mesh.append_box({0.0F, 0.0F, 0.0F},
+                              {radius * 0.50F, 0.028F, width_z * 0.5F + 0.007F}, spoke_col,
+                              wope::box_face::kAll);
+    };
+    build_wheel(car.wheel_front, 0.25F, 0.26F);
+    build_wheel(car.wheel_rear, 0.28F, 0.33F);
 
     // Nozzle-pivoted ERS / backfire exhaust plume extending backward along -X from local origin.
     car.ers_flame.append_octahedron({-0.36F, 0.0F, 0.0F}, {0.42F, 0.135F, 0.155F},
@@ -648,10 +458,10 @@ void build_pit_garage_meshes(wope::Mesh3D& walls, wope::Mesh3D& roof) {
         const wope::Vec2 a{crown.x, crown.z};
         const wope::Vec2 mid = a + dir * 0.72F;
         const wope::Vec2 tip = a + dir * 1.38F;
-        append_oriented_wall_xz(m, a, mid, 0.18F, crown.y - 0.06F, crown.y + 0.08F,
-                                {48U, 146U, 52U, 255U}, {86U, 184U, 64U, 255U}, false);
-        append_oriented_wall_xz(m, mid, tip, 0.12F, crown.y - 0.34F, crown.y - 0.12F,
-                                {62U, 164U, 58U, 255U}, {108U, 198U, 72U, 255U}, true);
+        m.append_oriented_wall_xz(a, mid, 0.18F, crown.y - 0.06F, crown.y + 0.08F,
+                                  {48U, 146U, 52U, 255U}, {86U, 184U, 64U, 255U}, false);
+        m.append_oriented_wall_xz(mid, tip, 0.12F, crown.y - 0.34F, crown.y - 0.12F,
+                                  {62U, 164U, 58U, 255U}, {108U, 198U, 72U, 255U}, true);
     }
     return m;
 }
@@ -1063,20 +873,9 @@ void build_living_and_fx_meshes(F1AssetLibrary3D& lib) {
     lib.bird_wing.append_box({0.0F, 0.0F, 0.18F}, {0.10F, 0.025F, 0.20F},
                              {255U, 255U, 255U, 255U}, wope::box_face::kTopAndSides);
 
-    // Multi-lobe explosion fireball.
-    lib.fireball_outer.append_octahedron({0.0F, 0.0F, 0.0F}, {1.0F, 0.92F, 1.0F},
-                                         {255U, 118U, 24U, 255U});
-    lib.fireball_outer.append_octahedron({0.42F, 0.28F, 0.22F}, {0.65F, 0.60F, 0.65F},
-                                         {234U, 52U, 20U, 255U});
-    lib.fireball_outer.append_octahedron({-0.38F, 0.22F, -0.32F}, {0.60F, 0.56F, 0.60F},
-                                         {255U, 156U, 32U, 255U});
-    lib.fireball_core.append_octahedron({0.0F, 0.08F, 0.0F}, {0.62F, 0.58F, 0.62F},
-                                        {255U, 246U, 168U, 255U});
-
-    // Reusable unit cube (particles / lights / bars) & sleek elongated tire skid quad.
+    // Reusable unit cube (particles / lights / bars).
     lib.unit_cube.append_box({0.0F, 0.0F, 0.0F}, {0.5F, 0.5F, 0.5F}, {255U, 255U, 255U, 255U},
                              wope::box_face::kAll);
-    lib.skid_quad.append_plane_xz({0.0F, 0.0F, 0.0F}, {0.18F, 0.08F}, {255U, 255U, 255U, 255U});
 }
 
 [[nodiscard]] wope::Color tint_ground_for_weather(wope::Color c, f1_racer::WeatherType weather,
@@ -1220,47 +1019,44 @@ void build_track_kerbs_and_barriers_3d(const f1_racer::TrackData& track,
             const wope::Vec2 mid_sim = (s0.pos + s1.pos) * 0.5F;
             const wope::f32 ov_shadow = overpass_shadow_factor_at(track, mid_sim);
 
-            const wope::Color deck_col = shade_color(
+            const wope::Color deck_col = wope::shade_color(
                 tint_deck(stripe_even ? track.palette.asphalt_a
-                                      : shade_color(track.palette.asphalt_a, 0.95F),
+                                      : wope::shade_color(track.palette.asphalt_a, 0.95F),
                           f1_racer::SurfaceType::Asphalt),
                 ov_shadow);
-            const wope::Color groove_col = shade_color(
+            const wope::Color groove_col = wope::shade_color(
                 tint_deck(track.palette.groove, f1_racer::SurfaceType::Asphalt), ov_shadow);
-            const wope::Color line_col = shade_color(
+            const wope::Color line_col = wope::shade_color(
                 tint_deck(track.palette.line_white, f1_racer::SurfaceType::Asphalt), ov_shadow);
-            const wope::Color bridge_sh = shade_color(
+            const wope::Color bridge_sh = wope::shade_color(
                 tint_deck(stripe_even ? wope::Color{146U, 148U, 144U, 255U}
                                       : wope::Color{136U, 138U, 134U, 255U},
                           f1_racer::SurfaceType::Gravel),
                 ov_shadow);
 
             // Non-overlapping asphalt lanes, white edge lines, and shoulders across [-corr_hw, +corr_hw].
-            append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w - n0 * groove_hw0,
-                                      p0_w + n0 * groove_hw0, p1_w - n1 * groove_hw1,
-                                      p1_w + n1 * groove_hw1, kBridgeDeckY, kBridgeDeckY,
-                                      groove_col);
-            append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w - n0 * line_in0,
-                                      p0_w - n0 * groove_hw0, p1_w - n1 * line_in1,
-                                      p1_w - n1 * groove_hw1, kBridgeDeckY, kBridgeDeckY, deck_col);
-            append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w + n0 * groove_hw0,
-                                      p0_w + n0 * line_in0, p1_w + n1 * groove_hw1,
-                                      p1_w + n1 * line_in1, kBridgeDeckY, kBridgeDeckY, deck_col);
-            append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w - n0 * road_hw0,
-                                      p0_w - n0 * line_in0, p1_w - n1 * road_hw1,
-                                      p1_w - n1 * line_in1, kBridgeDeckY, kBridgeDeckY, line_col);
-            append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w + n0 * line_in0,
-                                      p0_w + n0 * road_hw0, p1_w + n1 * line_in1,
-                                      p1_w + n1 * road_hw1, kBridgeDeckY, kBridgeDeckY, line_col);
+            out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                p0_w - n0 * groove_hw0, p0_w + n0 * groove_hw0, p1_w - n1 * groove_hw1,
+                p1_w + n1 * groove_hw1, kBridgeDeckY, kBridgeDeckY, groove_col);
+            out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                p0_w - n0 * line_in0, p0_w - n0 * groove_hw0, p1_w - n1 * line_in1,
+                p1_w - n1 * groove_hw1, kBridgeDeckY, kBridgeDeckY, deck_col);
+            out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                p0_w + n0 * groove_hw0, p0_w + n0 * line_in0, p1_w + n1 * groove_hw1,
+                p1_w + n1 * line_in1, kBridgeDeckY, kBridgeDeckY, deck_col);
+            out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                p0_w - n0 * road_hw0, p0_w - n0 * line_in0, p1_w - n1 * road_hw1,
+                p1_w - n1 * line_in1, kBridgeDeckY, kBridgeDeckY, line_col);
+            out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                p0_w + n0 * line_in0, p0_w + n0 * road_hw0, p1_w + n1 * line_in1,
+                p1_w + n1 * road_hw1, kBridgeDeckY, kBridgeDeckY, line_col);
             if (corr_hw > road_hw0 + 0.05F) {
-                append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w - n0 * corr_hw,
-                                          p0_w - n0 * road_hw0, p1_w - n1 * corr_hw,
-                                          p1_w - n1 * road_hw1, kBridgeDeckY, kBridgeDeckY,
-                                          bridge_sh);
-                append_sloped_ribbon_quad(out.bridge_deck_mesh, p0_w + n0 * road_hw0,
-                                          p0_w + n0 * corr_hw, p1_w + n1 * road_hw1,
-                                          p1_w + n1 * corr_hw, kBridgeDeckY, kBridgeDeckY,
-                                          bridge_sh);
+                out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                    p0_w - n0 * corr_hw, p0_w - n0 * road_hw0, p1_w - n1 * corr_hw,
+                    p1_w - n1 * road_hw1, kBridgeDeckY, kBridgeDeckY, bridge_sh);
+                out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                    p0_w + n0 * road_hw0, p0_w + n0 * corr_hw, p1_w + n1 * road_hw1,
+                    p1_w + n1 * corr_hw, kBridgeDeckY, kBridgeDeckY, bridge_sh);
             }
 
             // Dashed center lane stripe on bridge deck.
@@ -1269,16 +1065,16 @@ void build_track_kerbs_and_barriers_3d(const f1_racer::TrackData& track,
                 const wope::Vec2 m0R = p0_w + n0 * 0.14F;
                 const wope::Vec2 m1L = p1_w - n1 * 0.14F;
                 const wope::Vec2 m1R = p1_w + n1 * 0.14F;
-                append_sloped_ribbon_quad(out.bridge_deck_mesh, m0L, m0R, m1L, m1R,
-                                          kBridgeDeckY + 0.015F, kBridgeDeckY + 0.015F, line_col);
+                out.bridge_deck_mesh.append_sloped_ribbon_quad(
+                    m0L, m0R, m1L, m1R, kBridgeDeckY + 0.015F, kBridgeDeckY + 0.015F, line_col);
             }
 
             // Seamlessly mitred side bridge parapets & steel girder skirts reaching into water.
-            const wope::Color rail_top = shade_color(
+            const wope::Color rail_top = wope::shade_color(
                 stripe_even ? wope::Color{236U, 240U, 246U, 255U}
                             : wope::Color{206U, 52U, 46U, 255U},
                 ov_shadow);
-            const wope::Color rail_side = shade_color({255U, 255U, 255U, 255U}, ov_shadow);
+            const wope::Color rail_side = wope::shade_color({255U, 255U, 255U, 255U}, ov_shadow);
             append_sloped_wall_strip_xz(
                 out.bridges_mesh, p0_w - n0 * (corr_hw + 0.53F), p0_w - n0 * (corr_hw - 0.03F),
                 p1_w - n1 * (corr_hw + 0.53F), p1_w - n1 * (corr_hw - 0.03F), -0.05F,
@@ -1296,12 +1092,12 @@ void build_track_kerbs_and_barriers_3d(const f1_racer::TrackData& track,
         const wope::f32 curv = std::max(std::abs(s0.curvature), std::abs(s1.curvature));
         if (curv > 0.0032F) {
             const wope::Color kcol = stripe_even ? track.palette.kerb_a : track.palette.kerb_b;
-            const wope::Color kside = shade_color(kcol, 0.78F);
+            const wope::Color kside = wope::shade_color(kcol, 0.78F);
             for (wope::f32 side : {-1.0F, 1.0F}) {
                 const wope::Vec2 ka = p0_w + n0 * (side * (road_hw0 + kerb_w * 0.42F));
                 const wope::Vec2 kb = p1_w + n1 * (side * (road_hw1 + kerb_w * 0.42F));
-                append_oriented_wall_xz(out.kerbs_mesh, ka, kb, kerb_w * 0.48F, 0.0F, 0.13F,
-                                        kside, kcol, false);
+                out.kerbs_mesh.append_oriented_wall_xz(ka, kb, kerb_w * 0.48F, 0.0F, 0.13F, kside,
+                                                       kcol, false);
             }
         }
 
@@ -1320,11 +1116,11 @@ void build_track_kerbs_and_barriers_3d(const f1_racer::TrackData& track,
 
             wope::Color b_top = stripe_even ? track.palette.barrier_a : track.palette.barrier_b;
             wope::Color b_side = is_galaxy ? b_top
-                                           : (is_volcano ? shade_color(b_top, 0.85F)
+                                           : (is_volcano ? wope::shade_color(b_top, 0.85F)
                                                          : wope::Color{255U, 255U, 255U, 255U});
             const wope::f32 b_height = is_galaxy ? 0.52F : 0.66F;
-            append_oriented_wall_xz(out.barriers_mesh, ba, bb, 0.28F, 0.0F, b_height, b_side,
-                                    b_top, false, 0.40F);
+            out.barriers_mesh.append_oriented_wall_xz(ba, bb, 0.28F, 0.0F, b_height, b_side, b_top,
+                                                      false, 0.40F);
         }
     }
 }
@@ -1354,22 +1150,22 @@ void build_overpass_decks_and_ramps_3d(const f1_racer::TrackData& track,
                                 : (is_galaxy ? wope::Color{56U, 46U, 96U, 255U}
                                              : wope::Color{116U, 120U, 126U, 255U})),
         f1_racer::SurfaceType::Gravel);
-    const wope::Color shoulder_b = shade_color(shoulder_a, 0.94F);
+    const wope::Color shoulder_b = wope::shade_color(shoulder_a, 0.94F);
     const wope::Color soffit_col =
         is_clouds ? wope::Color{142U, 162U, 198U, 255U}
                   : (is_islands ? wope::Color{52U, 68U, 84U, 255U}
                                 : (is_galaxy ? wope::Color{28U, 24U, 54U, 255U}
                                              : wope::Color{54U, 60U, 68U, 255U}));
-    const wope::Color girder_col = shade_color(soffit_col, 0.80F);
+    const wope::Color girder_col = wope::shade_color(soffit_col, 0.80F);
     const wope::Color pier_col =
         is_clouds ? wope::Color{236U, 242U, 252U, 255U}
                   : (is_islands ? wope::Color{172U, 176U, 180U, 255U}
                                 : (is_galaxy ? wope::Color{62U, 56U, 108U, 255U}
                                              : wope::Color{156U, 160U, 168U, 255U}));
     const wope::Color plinth_col =
-        is_clouds ? wope::Color{248U, 206U, 72U, 255U} : shade_color(pier_col, 0.68F);
+        is_clouds ? wope::Color{248U, 206U, 72U, 255U} : wope::shade_color(pier_col, 0.68F);
     const wope::Color capital_col =
-        is_clouds ? wope::Color{250U, 208U, 68U, 255U} : shade_color(pier_col, 0.84F);
+        is_clouds ? wope::Color{250U, 208U, 68U, 255U} : wope::shade_color(pier_col, 0.84F);
 
     const wope::f32 corr_hw = track.corridor_half_width * kWorldScale;
     const wope::f32 kerb_w = std::max(0.32F, track.kerb_width * kWorldScale);
@@ -1410,11 +1206,12 @@ void build_overpass_decks_and_ramps_3d(const f1_racer::TrackData& track,
         const wope::f32 kerb_out1 = std::min(corr_hw, road_hw1 + kerb_w);
 
         const wope::Color asphalt_col = tint_deck(
-            is_joint ? shade_color(pal.asphalt_a, 0.88F)
-                     : (stripe_even ? pal.asphalt_a : shade_color(pal.asphalt_a, 0.96F)),
+            is_joint ? wope::shade_color(pal.asphalt_a, 0.88F)
+                     : (stripe_even ? pal.asphalt_a : wope::shade_color(pal.asphalt_a, 0.96F)),
             f1_racer::SurfaceType::Asphalt);
-        const wope::Color groove_col = tint_deck(
-            is_joint ? shade_color(pal.groove, 0.88F) : pal.groove, f1_racer::SurfaceType::Asphalt);
+        const wope::Color groove_col =
+            tint_deck(is_joint ? wope::shade_color(pal.groove, 0.88F) : pal.groove,
+                      f1_racer::SurfaceType::Asphalt);
         const wope::Color line_col = tint_deck(pal.line_white, f1_racer::SurfaceType::Asphalt);
         const wope::Color kerb_col =
             tint_deck(stripe_even ? pal.kerb_a : pal.kerb_b, f1_racer::SurfaceType::Kerb);
@@ -1422,50 +1219,55 @@ void build_overpass_decks_and_ramps_3d(const f1_racer::TrackData& track,
 
         // 1. Non-overlapping sloped/elevated road deck strips across [-corr_hw, +corr_hw].
         // Center racing groove.
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w - n0 * groove_hw0, p0_w + n0 * groove_hw0,
-                                  p1_w - n1 * groove_hw1, p1_w + n1 * groove_hw1, y0, y1,
-                                  groove_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w - n0 * groove_hw0, p0_w + n0 * groove_hw0,
+                                                    p1_w - n1 * groove_hw1, p1_w + n1 * groove_hw1,
+                                                    y0, y1, groove_col);
 
         // Left & right asphalt lanes.
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w - n0 * line_in0, p0_w - n0 * groove_hw0,
-                                  p1_w - n1 * line_in1, p1_w - n1 * groove_hw1, y0, y1,
-                                  asphalt_col);
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w + n0 * groove_hw0, p0_w + n0 * line_in0,
-                                  p1_w + n1 * groove_hw1, p1_w + n1 * line_in1, y0, y1,
-                                  asphalt_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w - n0 * line_in0, p0_w - n0 * groove_hw0,
+                                                    p1_w - n1 * line_in1, p1_w - n1 * groove_hw1,
+                                                    y0, y1, asphalt_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w + n0 * groove_hw0, p0_w + n0 * line_in0,
+                                                    p1_w + n1 * groove_hw1, p1_w + n1 * line_in1,
+                                                    y0, y1, asphalt_col);
 
         // Crisp white/gold road edge lines.
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w - n0 * road_hw0, p0_w - n0 * line_in0,
-                                  p1_w - n1 * road_hw1, p1_w - n1 * line_in1, y0, y1, line_col);
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w + n0 * line_in0, p0_w + n0 * road_hw0,
-                                  p1_w + n1 * line_in1, p1_w + n1 * road_hw1, y0, y1, line_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w - n0 * road_hw0, p0_w - n0 * line_in0,
+                                                    p1_w - n1 * road_hw1, p1_w - n1 * line_in1, y0,
+                                                    y1, line_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w + n0 * line_in0, p0_w + n0 * road_hw0,
+                                                    p1_w + n1 * line_in1, p1_w + n1 * road_hw1, y0,
+                                                    y1, line_col);
 
         // Kerb & viaduct shoulder strips out to the physics corridor edge.
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w - n0 * kerb_out0, p0_w - n0 * road_hw0,
-                                  p1_w - n1 * kerb_out1, p1_w - n1 * road_hw1, y0, y1, kerb_col);
-        append_sloped_ribbon_quad(out.overpass_mesh, p0_w + n0 * road_hw0, p0_w + n0 * kerb_out0,
-                                  p1_w + n1 * road_hw1, p1_w + n1 * kerb_out1, y0, y1, kerb_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w - n0 * kerb_out0, p0_w - n0 * road_hw0,
+                                                    p1_w - n1 * kerb_out1, p1_w - n1 * road_hw1, y0,
+                                                    y1, kerb_col);
+        out.overpass_mesh.append_sloped_ribbon_quad(p0_w + n0 * road_hw0, p0_w + n0 * kerb_out0,
+                                                    p1_w + n1 * road_hw1, p1_w + n1 * kerb_out1, y0,
+                                                    y1, kerb_col);
 
         if (corr_hw > kerb_out0 + 0.05F) {
-            append_sloped_ribbon_quad(out.overpass_mesh, p0_w - n0 * corr_hw,
-                                      p0_w - n0 * kerb_out0, p1_w - n1 * corr_hw,
-                                      p1_w - n1 * kerb_out1, y0, y1, sh_col);
-            append_sloped_ribbon_quad(out.overpass_mesh, p0_w + n0 * kerb_out0,
-                                      p0_w + n0 * corr_hw, p1_w + n1 * kerb_out1,
-                                      p1_w + n1 * corr_hw, y0, y1, sh_col);
+            out.overpass_mesh.append_sloped_ribbon_quad(p0_w - n0 * corr_hw, p0_w - n0 * kerb_out0,
+                                                        p1_w - n1 * corr_hw, p1_w - n1 * kerb_out1,
+                                                        y0, y1, sh_col);
+            out.overpass_mesh.append_sloped_ribbon_quad(p0_w + n0 * kerb_out0, p0_w + n0 * corr_hw,
+                                                        p1_w + n1 * kerb_out1, p1_w + n1 * corr_hw,
+                                                        y0, y1, sh_col);
         }
 
         // 2. Solid bridge deck underside soffit & structural cross-girders.
         if (y0_under > 0.04F || y1_under > 0.04F) {
-            append_sloped_ribbon_quad(out.overpass_mesh, p0_w - n0 * corr_hw, p0_w + n0 * corr_hw,
-                                      p1_w - n1 * corr_hw, p1_w + n1 * corr_hw, y0_under, y1_under,
-                                      soffit_col, true);
+            out.overpass_mesh.append_sloped_ribbon_quad(p0_w - n0 * corr_hw, p0_w + n0 * corr_hw,
+                                                        p1_w - n1 * corr_hw, p1_w + n1 * corr_hw,
+                                                        y0_under, y1_under, soffit_col, true);
             if ((span_idx % 4U) == 0U && y0_under > 0.35F) {
                 const wope::Vec2 ga = p0_w - n0 * (corr_hw + 0.12F);
                 const wope::Vec2 gb = p0_w + n0 * (corr_hw + 0.12F);
-                append_oriented_wall_xz(out.overpass_mesh, ga, gb, 0.16F,
-                                        std::max(0.0F, y0_under - 0.22F), y0_under + 0.02F,
-                                        girder_col, girder_col, true);
+                out.overpass_mesh.append_oriented_wall_xz(ga, gb, 0.16F,
+                                                          std::max(0.0F, y0_under - 0.22F),
+                                                          y0_under + 0.02F, girder_col, girder_col,
+                                                          true);
             }
         }
 
@@ -1569,14 +1371,14 @@ void build_start_gantry_3d(const f1_racer::TrackData& track, CircuitScene3D& out
     }
 
     // Overhead bridge gantry beam spanning across the track at y = 3.80..4.58.
-    append_oriented_wall_xz(out.gantry_mesh, pillar_l, pillar_r, 0.42F, 3.80F, 4.58F, steel,
-                            accent, true);
+    out.gantry_mesh.append_oriented_wall_xz(pillar_l, pillar_r, 0.42F, 3.80F, 4.58F, steel, accent,
+                                            true);
 
     // Dark F1 starting-light housing mounted proudly along the top/front edge so all 5 LEDs read clearly from top-down!
     const wope::Vec2 pod_l = center_w - n * (span_half * 0.62F) - t * 0.14F;
     const wope::Vec2 pod_r = center_w + n * (span_half * 0.62F) - t * 0.14F;
-    append_oriented_wall_xz(out.gantry_mesh, pod_l, pod_r, 0.36F, 4.56F, 4.86F, housing, housing,
-                            true);
+    out.gantry_mesh.append_oriented_wall_xz(pod_l, pod_r, 0.36F, 4.56F, 4.86F, housing, housing,
+                                            true);
 
     // Store world positions of the 5 countdown LED light pods atop the gantry housing.
     out.gantry_yaw = sim_heading_to_yaw(std::atan2(t.y, t.x));
@@ -1593,10 +1395,10 @@ void build_goal_fences_3d(const f1_racer::TrackData& track, CircuitScene3D& out)
     for (const auto& seg : track.goal_fences) {
         const wope::Vec2 a{seg.start.x * kWorldScale, seg.start.y * kWorldScale};
         const wope::Vec2 b{seg.end.x * kWorldScale, seg.end.y * kWorldScale};
-        append_oriented_wall_xz(out.fences_mesh, a, b, 0.05F, 0.45F, 0.56F, rail_col, rail_col,
-                                true);
-        append_oriented_wall_xz(out.fences_mesh, a, b, 0.04F, 0.20F, 0.28F, post_col, post_col,
-                                false);
+        out.fences_mesh.append_oriented_wall_xz(a, b, 0.05F, 0.45F, 0.56F, rail_col, rail_col,
+                                                true);
+        out.fences_mesh.append_oriented_wall_xz(a, b, 0.04F, 0.20F, 0.28F, post_col, post_col,
+                                                false);
         const wope::f32 len = wope::length(b - a);
         const wope::u32 posts = std::max<wope::u32>(2U, static_cast<wope::u32>(len / 1.4F) + 1U);
         for (wope::u32 pi = 0U; pi < posts; ++pi) {
@@ -1842,7 +1644,7 @@ wope::Texture3D build_circuit_ground_texture_3d(const f1_racer::TrackData& track
             if (track.has_overpass) {
                 const wope::f32 ov_shadow = overpass_shadow_factor_at(track, {wx, wy});
                 if (ov_shadow < 0.999F) {
-                    col = shade_color(col, ov_shadow);
+                    col = wope::shade_color(col, ov_shadow);
                 }
             }
 
@@ -1937,36 +1739,8 @@ CircuitScene3D build_circuit_scene_3d(const f1_racer::TrackData& track,
     scene.ground_texture = build_circuit_ground_texture_3d(track, weather);
 
     // Subdivided 16x12 ground mesh so perspective UV & near-plane clipping stay razor-sharp.
-    constexpr wope::u32 kTilesX = 16U;
-    constexpr wope::u32 kTilesZ = 12U;
-    const wope::f32 dx = kWorldWidth / static_cast<wope::f32>(kTilesX);
-    const wope::f32 dz = kWorldDepth / static_cast<wope::f32>(kTilesZ);
-    const wope::f32 du = 1.0F / static_cast<wope::f32>(kTilesX);
-    const wope::f32 dv = 1.0F / static_cast<wope::f32>(kTilesZ);
-    const wope::Color white{255U, 255U, 255U, 255U};
-
-    for (wope::u32 tz = 0U; tz < kTilesZ; ++tz) {
-        const wope::f32 z0 = static_cast<wope::f32>(tz) * dz;
-        const wope::f32 z1 = z0 + dz;
-        const wope::f32 v0 = static_cast<wope::f32>(tz) * dv;
-        const wope::f32 v1 = v0 + dv;
-        for (wope::u32 tx = 0U; tx < kTilesX; ++tx) {
-            const wope::f32 x0 = static_cast<wope::f32>(tx) * dx;
-            const wope::f32 x1 = x0 + dx;
-            const wope::f32 u0 = static_cast<wope::f32>(tx) * du;
-            const wope::f32 u1 = u0 + du;
-            // CCW upward-facing quad (+Y normal).
-            scene.ground_mesh.append_quad(
-                wope::Vertex3D{.position = {x0, 0.0F, z0}, .normal = {0.0F, 1.0F, 0.0F},
-                               .uv = {u0, v0}, .color = white},
-                wope::Vertex3D{.position = {x0, 0.0F, z1}, .normal = {0.0F, 1.0F, 0.0F},
-                               .uv = {u0, v1}, .color = white},
-                wope::Vertex3D{.position = {x1, 0.0F, z1}, .normal = {0.0F, 1.0F, 0.0F},
-                               .uv = {u1, v1}, .color = white},
-                wope::Vertex3D{.position = {x1, 0.0F, z0}, .normal = {0.0F, 1.0F, 0.0F},
-                               .uv = {u1, v0}, .color = white});
-        }
-    }
+    scene.ground_mesh.append_subdivided_plane_xz({0.0F, 0.0F, 0.0F}, {kWorldWidth, kWorldDepth},
+                                                 16U, 12U, {255U, 255U, 255U, 255U}, {1.0F, 1.0F});
 
     build_track_kerbs_and_barriers_3d(track, weather, scene);
     build_overpass_decks_and_ramps_3d(track, weather, scene);
