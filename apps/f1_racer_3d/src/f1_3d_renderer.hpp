@@ -134,7 +134,7 @@ private:
     bool has_scene_{false};
 
     CameraViewPreset3D preset_{CameraViewPreset3D::BroadcastTilt};
-    wope::f32 zoom_{1.0F};
+    wope::f32 zoom_{f1_racer::kSpeedZoomStartZoom};
     wope::f32 visual_clock_{0.0F};
     wope::f32 lightning_flash_{0.0F};
     wope::Vec3 smooth_look_ahead_{0.0F, 0.0F, 0.0F};

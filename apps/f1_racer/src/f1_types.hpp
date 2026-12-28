@@ -28,7 +28,41 @@ inline constexpr wope::u32 kDisplayPlayfieldHeight = kPlayfieldHeight * kWorldAr
 
 inline constexpr wope::f32 kMinCameraZoom = 0.75F;
 inline constexpr wope::f32 kMaxCameraZoom = 1.25F;
-inline constexpr wope::f32 kDefaultCameraZoom = 1.0F;
+inline constexpr wope::f32 kSpeedZoomStartZoom = 1.15F;
+inline constexpr wope::f32 kSpeedZoomMinZoom = kMinCameraZoom;
+inline constexpr wope::f32 kDefaultCameraZoom = kSpeedZoomStartZoom;
+inline constexpr wope::f32 kSpeedZoomMinSpeed = 12.0F;
+inline constexpr wope::f32 kSpeedZoomMaxSpeed = 215.0F;
+inline constexpr wope::f32 kSpeedZoomOutRate = 4.0F;
+inline constexpr wope::f32 kSpeedZoomInRate = 2.4F;
+
+/// Maps car speed (sim units/sec) to a dynamic camera zoom factor.
+/// Starts slightly zoomed in at standstill (`kSpeedZoomStartZoom`) and smoothly
+/// zooms out toward `kSpeedZoomMinZoom` as speed climbs so upcoming corners stay visible.
+[[nodiscard]] inline wope::f32 compute_speed_camera_zoom(wope::f32 speed) noexcept {
+    if (!std::isfinite(speed)) {
+        return kSpeedZoomStartZoom;
+    }
+    const wope::f32 abs_speed = std::abs(speed);
+    const wope::f32 t = wope::smoothstep(kSpeedZoomMinSpeed, kSpeedZoomMaxSpeed, abs_speed);
+    const wope::f32 zoom = kSpeedZoomStartZoom + (kSpeedZoomMinZoom - kSpeedZoomStartZoom) * t;
+    return std::clamp(zoom, kMinCameraZoom, kMaxCameraZoom);
+}
+
+/// Exponentially steps `current_zoom` toward `compute_speed_camera_zoom(speed)`,
+/// zooming out faster on acceleration than zooming back in under braking.
+[[nodiscard]] inline wope::f32 step_speed_camera_zoom(wope::f32 current_zoom, wope::f32 speed,
+                                                      wope::f32 dt) noexcept {
+    const wope::f32 target = compute_speed_camera_zoom(speed);
+    if (!std::isfinite(current_zoom) || !std::isfinite(dt) || dt <= 0.0F) {
+        return target;
+    }
+    const wope::f32 clamped_curr = std::clamp(current_zoom, kMinCameraZoom, kMaxCameraZoom);
+    const wope::f32 rate = (target < clamped_curr) ? kSpeedZoomOutRate : kSpeedZoomInRate;
+    const wope::f32 blend = wope::exp_decay_factor(rate, dt);
+    return std::clamp(clamped_curr + (target - clamped_curr) * blend, kMinCameraZoom,
+                      kMaxCameraZoom);
+}
 
 // Sized for min_zoom = 0.75x in art pixels ((320 / 0.75 + 2) * kWorldArtScale, etc.).
 inline constexpr wope::u32 kWorldCanvasWidth = 430U * kWorldArtScale;

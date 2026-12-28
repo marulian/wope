@@ -223,7 +223,7 @@ protected:
         auto& state = reg.get<f1_racer::RaceStateComponent>(state_entity_);
         sync_weather_ambience(state);
 
-        // Global controls: minimap (M), mute (K), debug wireframes (B/F1), framepacing (F7), 3D camera preset (F) & zoom.
+        // Global controls: minimap (M), mute (K), debug wireframes (B/F1), framepacing (F7), and 3D camera preset (F).
         if (input().is_key_pressed(wope::KeyCode::F7)) {
             cycle_frame_pacing_mode();
         }
@@ -249,7 +249,6 @@ protected:
             events().enqueue<f1_racer::SfxEvent>(
                 f1_racer::SfxEvent{.id = f1_racer::SfxId::MenuTick});
         }
-        handle_zoom_input();
 
         const bool confirm_pressed = input().is_key_pressed(wope::KeyCode::Enter) ||
                                      input().is_gamepad_pressed(0U, wope::GamepadButton::Start);
@@ -741,33 +740,6 @@ private:
             case AmbientWeatherMode::Silent:
                 audio_.set_ambient_noise(wope::AmbientNoiseParams::silent());
                 break;
-        }
-    }
-
-    void handle_zoom_input() {
-        wope::f32 z = renderer3d_.zoom();
-        bool changed = false;
-        const wope::f32 wheel = input().scroll_delta();
-        if (std::abs(wheel) > 0.01F) {
-            z += wheel * 0.10F;
-            changed = true;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Equals) ||
-            input().is_key_pressed(wope::KeyCode::KpPlus)) {
-            z += 0.12F;
-            changed = true;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Minus) ||
-            input().is_key_pressed(wope::KeyCode::KpMinus)) {
-            z -= 0.12F;
-            changed = true;
-        }
-        if (input().is_key_pressed(wope::KeyCode::Num0)) {
-            z = f1_racer::kDefaultCameraZoom;
-            changed = true;
-        }
-        if (changed) {
-            renderer3d_.set_zoom(z);
         }
     }
 
@@ -1403,7 +1375,8 @@ private:
                            "ARROWS/WASD: SELECT   C: CUP MODE   F: 3D CAM   ENTER/SPACE: RACE",
                            kTextWhite, 1);
         draw_centered_text(renderer(), cx, 334.0F,
-                           "DRIVE: WASD/ARROWS   ERS: SHIFT/SPACE   ZOOM: WHEEL/+/-", kTextMuted, 1);
+                           "DRIVE: WASD/ARROWS   ERS: SHIFT/SPACE   M: MAP   TAB: LAP LOG",
+                           kTextMuted, 1);
     }
 
     void render_multiplayer_lobby() {
