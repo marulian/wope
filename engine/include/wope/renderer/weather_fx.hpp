@@ -114,4 +114,12 @@ void draw_screen_lightning_flash(Renderer& renderer, const RectF& area, f32 rema
 void draw_screen_impact_flash(Renderer& renderer, const RectF& area, f32 remaining_sec,
                               f32 scale = 1.0F);
 
+/// Draws radial pixel-art action speedlines around the screen perimeter for boost/chase urgency.
+void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 intensity_01,
+                            f32 time_sec, Color color = Color{235U, 246U, 255U, 255U});
+
+/// Draws a pulsing 4x4 Bayer-dithered danger border vignette when an enemy closes in or on damage.
+void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 danger_01,
+                                 f32 time_sec, Color color = Color{220U, 32U, 36U, 255U});
+
 }  // namespace wope::fx

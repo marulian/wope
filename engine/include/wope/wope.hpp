@@ -49,6 +49,7 @@
 #include "wope/platform/input.hpp"
 #include "wope/platform/input_frame.hpp"
 #include "wope/platform/window.hpp"
+#include "wope/renderer/anim3d.hpp"
 #include "wope/renderer/bitmap_font.hpp"
 #include "wope/renderer/effects.hpp"
 #include "wope/renderer/effects3d.hpp"

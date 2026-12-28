@@ -294,6 +294,185 @@ void Mesh3D::append_octahedron(Vec3 center, Vec3 radii, Color color) {
     emit_tri(bot, nx, nz);
 }
 
+void Mesh3D::append_cone(Vec3 base_center, f32 radius, f32 height, i32 segments, Color color,
+                         bool cap_base) {
+    if (!std::isfinite(radius) || !std::isfinite(height) || radius <= 0.0F || height <= 0.0F) {
+        return;
+    }
+    const u32 segs = static_cast<u32>(std::max(3, segments));
+    const Vec3 apex{base_center.x, base_center.y + height, base_center.z};
+    const f32 step = kTwoPi / static_cast<f32>(segs);
+
+    for (u32 i = 0U; i < segs; ++i) {
+        const f32 a0 = static_cast<f32>(i) * step;
+        const f32 a1 = static_cast<f32>(i + 1U) * step;
+        const f32 am = (a0 + a1) * 0.5F;
+        const f32 c0 = std::cos(a0);
+        const f32 s0 = std::sin(a0);
+        const f32 c1 = std::cos(a1);
+        const f32 s1 = std::sin(a1);
+
+        const Vec3 p0{base_center.x + c0 * radius, base_center.y, base_center.z + s0 * radius};
+        const Vec3 p1{base_center.x + c1 * radius, base_center.y, base_center.z + s1 * radius};
+        const Vec3 n0 = normalized(Vec3{c0 * height, radius, s0 * height});
+        const Vec3 n1 = normalized(Vec3{c1 * height, radius, s1 * height});
+        const Vec3 na = normalized(Vec3{std::cos(am) * height, radius, std::sin(am) * height});
+
+        const f32 u0 = static_cast<f32>(i) / static_cast<f32>(segs);
+        const f32 u1 = static_cast<f32>(i + 1U) / static_cast<f32>(segs);
+        const f32 um = (u0 + u1) * 0.5F;
+
+        // CCW viewed from outside: p1 -> p0 -> apex.
+        append_triangle({p1, n1, {u1, 1.0F}, color},
+                        {p0, n0, {u0, 1.0F}, color},
+                        {apex, na, {um, 0.0F}, color});
+
+        if (cap_base) {
+            const Vec3 bn{0.0F, -1.0F, 0.0F};
+            append_triangle({base_center, bn, {0.5F, 0.5F}, color},
+                            {p0, bn, {0.5F + c0 * 0.5F, 0.5F + s0 * 0.5F}, color},
+                            {p1, bn, {0.5F + c1 * 0.5F, 0.5F + s1 * 0.5F}, color});
+        }
+    }
+}
+
+void Mesh3D::append_ring_xz(Vec3 center, f32 inner_radius, f32 outer_radius, i32 segments,
+                            Color color) {
+    if (!std::isfinite(inner_radius) || !std::isfinite(outer_radius) || inner_radius < 0.0F ||
+        outer_radius <= inner_radius) {
+        return;
+    }
+    const u32 segs = static_cast<u32>(std::max(3, segments));
+    const f32 step = kTwoPi / static_cast<f32>(segs);
+    const Vec3 up{0.0F, 1.0F, 0.0F};
+
+    for (u32 i = 0U; i < segs; ++i) {
+        const f32 a0 = static_cast<f32>(i) * step;
+        const f32 a1 = static_cast<f32>(i + 1U) * step;
+        const f32 c0 = std::cos(a0);
+        const f32 s0 = std::sin(a0);
+        const f32 c1 = std::cos(a1);
+        const f32 s1 = std::sin(a1);
+
+        const Vec3 in0{center.x + c0 * inner_radius, center.y, center.z + s0 * inner_radius};
+        const Vec3 in1{center.x + c1 * inner_radius, center.y, center.z + s1 * inner_radius};
+        const Vec3 out1{center.x + c1 * outer_radius, center.y, center.z + s1 * outer_radius};
+        const Vec3 out0{center.x + c0 * outer_radius, center.y, center.z + s0 * outer_radius};
+
+        const f32 u0 = static_cast<f32>(i) / static_cast<f32>(segs);
+        const f32 u1 = static_cast<f32>(i + 1U) / static_cast<f32>(segs);
+
+        // CCW viewed from +Y: in0 -> in1 -> out1 -> out0.
+        append_quad({in0, up, {u0, 0.0F}, color},
+                    {in1, up, {u1, 0.0F}, color},
+                    {out1, up, {u1, 1.0F}, color},
+                    {out0, up, {u0, 1.0F}, color});
+    }
+}
+
+void Mesh3D::append_sphere(Vec3 center, f32 radius, i32 stacks, i32 slices, Color color) {
+    if (!std::isfinite(radius) || radius <= 0.0F) {
+        return;
+    }
+    const u32 st_count = static_cast<u32>(std::max(2, stacks));
+    const u32 sl_count = static_cast<u32>(std::max(3, slices));
+
+    const auto make_vert = [&](f32 phi, f32 theta, f32 u, f32 v) -> Vertex3D {
+        const f32 sin_p = std::sin(phi);
+        const f32 cos_p = std::cos(phi);
+        const f32 nx = sin_p * std::cos(theta);
+        const f32 ny = cos_p;
+        const f32 nz = sin_p * std::sin(theta);
+        return Vertex3D{
+            .position = {center.x + nx * radius, center.y + ny * radius, center.z + nz * radius},
+            .normal = {nx, ny, nz},
+            .uv = {u, v},
+            .color = color,
+        };
+    };
+
+    for (u32 st = 0U; st < st_count; ++st) {
+        const f32 v0 = static_cast<f32>(st) / static_cast<f32>(st_count);
+        const f32 v1 = static_cast<f32>(st + 1U) / static_cast<f32>(st_count);
+        const f32 phi0 = v0 * kPi;
+        const f32 phi1 = v1 * kPi;
+
+        for (u32 sl = 0U; sl < sl_count; ++sl) {
+            const f32 u0 = static_cast<f32>(sl) / static_cast<f32>(sl_count);
+            const f32 u1 = static_cast<f32>(sl + 1U) / static_cast<f32>(sl_count);
+            const f32 theta0 = u0 * kTwoPi;
+            const f32 theta1 = u1 * kTwoPi;
+
+            const Vertex3D p00 = make_vert(phi0, theta0, u0, v0);
+            const Vertex3D p01 = make_vert(phi0, theta1, u1, v0);
+            const Vertex3D p10 = make_vert(phi1, theta0, u0, v1);
+            const Vertex3D p11 = make_vert(phi1, theta1, u1, v1);
+
+            if (st == 0U) {
+                append_triangle(p11, p10, p00);
+            } else if (st + 1U == st_count) {
+                append_triangle(p10, p00, p01);
+            } else {
+                append_quad(p11, p10, p00, p01);
+            }
+        }
+    }
+}
+
+void Mesh3D::append_mesh(const Mesh3D& other, const Mat4& transform) {
+    if (other.vertices.empty() || other.indices.empty()) {
+        return;
+    }
+
+    const usize src_vert_count = other.vertices.size();
+    const usize src_idx_count = other.indices.size();
+    const u32 base_vert = static_cast<u32>(vertices.size());
+
+    // Reserve ahead of iteration so self-append (`mesh.append_mesh(mesh, tf)`) remains safe.
+    vertices.reserve(vertices.size() + src_vert_count);
+    indices.reserve(indices.size() + src_idx_count);
+
+    const Mat3 normal_mat = compute_normal_matrix(transform);
+    const f32 det =
+        transform.elements[0] * (transform.elements[5] * transform.elements[10] -
+                                 transform.elements[6] * transform.elements[9]) -
+        transform.elements[4] * (transform.elements[1] * transform.elements[10] -
+                                 transform.elements[2] * transform.elements[9]) +
+        transform.elements[8] * (transform.elements[1] * transform.elements[6] -
+                                 transform.elements[2] * transform.elements[5]);
+    const bool flip_winding = det < 0.0F;
+
+    for (usize i = 0U; i < src_vert_count; ++i) {
+        const Vertex3D v = other.vertices[i];
+        Vec3 tn = normalized(mul_mat3(normal_mat, v.normal));
+        if (!(length_sq(tn) > 1.0e-8F)) {
+            tn = Vec3{0.0F, 1.0F, 0.0F};
+        }
+        vertices.push_back(Vertex3D{
+            .position = transform_point(transform, v.position),
+            .normal = tn,
+            .uv = v.uv,
+            .color = v.color,
+        });
+    }
+
+    if (flip_winding) {
+        const usize tri_count = src_idx_count / 3U;
+        for (usize t = 0U; t < tri_count; ++t) {
+            const u32 i0 = other.indices[t * 3U + 0U];
+            const u32 i1 = other.indices[t * 3U + 1U];
+            const u32 i2 = other.indices[t * 3U + 2U];
+            indices.push_back(base_vert + i0);
+            indices.push_back(base_vert + i2);
+            indices.push_back(base_vert + i1);
+        }
+    } else {
+        for (usize i = 0U; i < src_idx_count; ++i) {
+            indices.push_back(base_vert + other.indices[i]);
+        }
+    }
+}
+
 bool Camera3D::project_to_screen(Vec3 world_pos, u32 viewport_w, u32 viewport_h, Vec2& out_screen,
                                  f32* out_depth) const noexcept {
     if (viewport_w == 0U || viewport_h == 0U) {
@@ -378,6 +557,23 @@ void Rasterizer3D::set_light(const DirectionalLight3D& light) noexcept {
     }
 }
 
+void Rasterizer3D::clear_point_lights() noexcept {
+    point_light_count_ = 0U;
+}
+
+bool Rasterizer3D::add_point_light(const PointLight3D& light) noexcept {
+    if (point_light_count_ >= kMaxPointLights) {
+        return false;
+    }
+    if (!std::isfinite(light.position.x) || !std::isfinite(light.position.y) ||
+        !std::isfinite(light.position.z) || !std::isfinite(light.radius) ||
+        !std::isfinite(light.intensity) || light.radius <= 1.0e-4F || light.intensity <= 0.0F) {
+        return false;
+    }
+    point_lights_[point_light_count_++] = light;
+    return true;
+}
+
 void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
     if (width_ == 0U || height_ == 0U || mesh.vertices.empty() || mesh.indices.size() < 3U) {
         return;
@@ -404,6 +600,39 @@ void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
         static_cast<f32>(light_.ground_ambient.g) * (1.0F / 255.0F),
         static_cast<f32>(light_.ground_ambient.b) * (1.0F / 255.0F),
     };
+
+    const f32 safe_emissive =
+        (std::isfinite(params.emissive) && params.emissive > 0.0F) ? params.emissive : 0.0F;
+    const f32 safe_rim =
+        (std::isfinite(params.rim_strength) && params.rim_strength > 0.0F) ? params.rim_strength
+                                                                          : 0.0F;
+    const Vec3 rim_rgb{
+        static_cast<f32>(params.rim_color.r),
+        static_cast<f32>(params.rim_color.g),
+        static_cast<f32>(params.rim_color.b),
+    };
+
+    struct ActivePointLight {
+        Vec3 position{};
+        Vec3 rgb{};
+        f32 radius_sq{0.0F};
+        f32 inv_radius{0.0F};
+        f32 intensity{0.0F};
+    };
+    std::array<ActivePointLight, kMaxPointLights> active_lights{};
+    const usize active_light_count = params.unlit ? 0U : point_light_count_;
+    for (usize li = 0U; li < active_light_count; ++li) {
+        const PointLight3D& pl = point_lights_[li];
+        active_lights[li] = ActivePointLight{
+            .position = pl.position,
+            .rgb = {static_cast<f32>(pl.color.r) * (1.0F / 255.0F),
+                    static_cast<f32>(pl.color.g) * (1.0F / 255.0F),
+                    static_cast<f32>(pl.color.b) * (1.0F / 255.0F)},
+            .radius_sq = pl.radius * pl.radius,
+            .inv_radius = 1.0F / pl.radius,
+            .intensity = pl.intensity,
+        };
+    }
 
     const f32 fog_span = std::max(1.0e-3F, light_.fog_end - light_.fog_start);
 
@@ -432,18 +661,50 @@ void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
             const f32 ndotl = std::max(0.0F, dot(world_n, light_dir_norm_));
             Vec3 lit = amb_rgb + sun_rgb * (ndotl * light_.diffuse_strength);
 
+            const bool need_view =
+                (params.specular_strength > 0.0F && ndotl > 0.0F) || safe_rim > 0.0F;
+            const Vec3 view_dir = need_view ? normalized(camera_.eye - world_pos) : Vec3{};
+
             if (params.specular_strength > 0.0F && ndotl > 0.0F) {
-                const Vec3 view_dir = normalized(camera_.eye - world_pos);
                 const Vec3 half_v = normalized(light_dir_norm_ + view_dir);
                 const f32 ndoth = std::max(0.0F, dot(world_n, half_v));
                 const f32 spec = std::pow(ndoth, params.shininess) * params.specular_strength;
                 lit += sun_rgb * spec;
             }
 
+            for (usize li = 0U; li < active_light_count; ++li) {
+                const ActivePointLight& pl = active_lights[li];
+                const Vec3 to_light = pl.position - world_pos;
+                const f32 dist_sq = length_sq(to_light);
+                if (dist_sq < pl.radius_sq) {
+                    const f32 dist = std::sqrt(dist_sq);
+                    const f32 norm_d = dist * pl.inv_radius;
+                    const f32 atten = (1.0F - norm_d) * (1.0F - norm_d);
+                    const f32 p_ndotl =
+                        (dist > 1.0e-5F)
+                            ? std::max(0.0F, dot(world_n, to_light * (1.0F / dist)))
+                            : 1.0F;
+                    lit += pl.rgb * (p_ndotl * atten * pl.intensity);
+                }
+            }
+
+            Vec3 final_rgb{
+                base_rgb.x * (lit.x + safe_emissive),
+                base_rgb.y * (lit.y + safe_emissive),
+                base_rgb.z * (lit.z + safe_emissive),
+            };
+
+            if (safe_rim > 0.0F && length_sq(world_n) > 1.0e-6F &&
+                length_sq(view_dir) > 1.0e-6F) {
+                const f32 ndotv = std::max(0.0F, dot(world_n, view_dir));
+                const f32 rim = std::pow(std::max(0.0F, 1.0F - ndotv), 2.5F) * safe_rim;
+                final_rgb += rim_rgb * rim;
+            }
+
             out.light_rgb = Vec3{
-                std::min(255.0F, base_rgb.x * lit.x),
-                std::min(255.0F, base_rgb.y * lit.y),
-                std::min(255.0F, base_rgb.z * lit.z),
+                std::clamp(final_rgb.x, 0.0F, 255.0F),
+                std::clamp(final_rgb.y, 0.0F, 255.0F),
+                std::clamp(final_rgb.z, 0.0F, 255.0F),
             };
 
             if (light_.enable_fog) {
@@ -733,7 +994,7 @@ void Rasterizer3D::rasterize_clipped_triangle(const ClipVertex& v0, const ClipVe
     }
 }
 
-void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias) {
+void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias, bool write_depth) {
     if (width_ == 0U || height_ == 0U) {
         return;
     }
@@ -781,7 +1042,9 @@ void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias) {
         const f32 depth = az + (bz - az) * t;
         const usize idx = static_cast<usize>(py) * static_cast<usize>(width_) + static_cast<usize>(px);
         if (depth >= 0.0F && depth <= 1.0F && depth <= z_dst[idx]) {
-            z_dst[idx] = depth;
+            if (write_depth) {
+                z_dst[idx] = depth;
+            }
             const usize cidx = idx * 4U;
             color_dst[cidx + 0U] = color.r;
             color_dst[cidx + 1U] = color.g;
@@ -844,6 +1107,121 @@ void Rasterizer3D::draw_contact_shadow(Vec3 world_pos, f32 size_x, f32 size_z, C
                                         .dither_level = dither_level,
                                         .write_depth = false,
                                     });
+}
+
+void Rasterizer3D::apply_depth_outline(f32 depth_threshold, Color outline_color,
+                                       f32 max_depth) noexcept {
+    if (width_ < 2U || height_ < 2U || !std::isfinite(depth_threshold) || depth_threshold <= 0.0F ||
+        !std::isfinite(max_depth)) {
+        return;
+    }
+
+    const f32* z_buf = depth_buffer_.data();
+    u8* color_dst = color_buffer_.data();
+    const f32 or_f = static_cast<f32>(outline_color.r);
+    const f32 og_f = static_cast<f32>(outline_color.g);
+    const f32 ob_f = static_cast<f32>(outline_color.b);
+    constexpr f32 kBlend = 0.78F;
+    constexpr f32 kInvBlend = 1.0F - kBlend;
+
+    for (u32 y = 0U; y < height_; ++y) {
+        const usize row = static_cast<usize>(y) * static_cast<usize>(width_);
+        for (u32 x = 0U; x < width_; ++x) {
+            const usize idx = row + static_cast<usize>(x);
+            const f32 d = z_buf[idx];
+            if (d >= max_depth) {
+                continue;
+            }
+            f32 max_jump = 0.0F;
+            if (x > 0U) {
+                max_jump = std::max(max_jump, z_buf[idx - 1U] - d);
+            }
+            if (x + 1U < width_) {
+                max_jump = std::max(max_jump, z_buf[idx + 1U] - d);
+            }
+            if (y > 0U) {
+                max_jump = std::max(max_jump, z_buf[idx - static_cast<usize>(width_)] - d);
+            }
+            if (y + 1U < height_) {
+                max_jump = std::max(max_jump, z_buf[idx + static_cast<usize>(width_)] - d);
+            }
+
+            if (max_jump > depth_threshold) {
+                const usize cidx = idx * 4U;
+                color_dst[cidx + 0U] =
+                    clamp_u8(static_cast<f32>(color_dst[cidx + 0U]) * kInvBlend + or_f * kBlend);
+                color_dst[cidx + 1U] =
+                    clamp_u8(static_cast<f32>(color_dst[cidx + 1U]) * kInvBlend + og_f * kBlend);
+                color_dst[cidx + 2U] =
+                    clamp_u8(static_cast<f32>(color_dst[cidx + 2U]) * kInvBlend + ob_f * kBlend);
+                color_dst[cidx + 3U] = 255U;
+            }
+        }
+    }
+}
+
+void Rasterizer3D::apply_bayer_vignette(f32 intensity, Color tint, f32 inner_radius) noexcept {
+    if (width_ == 0U || height_ == 0U || !std::isfinite(intensity) || intensity <= 0.0F) {
+        return;
+    }
+    const f32 safe_intensity = std::clamp(intensity, 0.0F, 1.0F);
+    const f32 safe_inner =
+        std::isfinite(inner_radius) ? std::clamp(inner_radius, 0.0F, 1.35F) : 0.52F;
+    const f32 outer = std::max(safe_inner + 0.05F, 1.41421356F);
+    const f32 inv_w = 1.0F / static_cast<f32>(width_);
+    const f32 inv_h = 1.0F / static_cast<f32>(height_);
+    u8* color_dst = color_buffer_.data();
+
+    for (u32 y = 0U; y < height_; ++y) {
+        const f32 ny = ((static_cast<f32>(y) + 0.5F) * inv_h - 0.5F) * 2.0F;
+        const f32 ny2 = ny * ny;
+        const u32 by = (y & 3U) * 4U;
+        const usize row = static_cast<usize>(y) * static_cast<usize>(width_);
+
+        for (u32 x = 0U; x < width_; ++x) {
+            const f32 nx = ((static_cast<f32>(x) + 0.5F) * inv_w - 0.5F) * 2.0F;
+            const f32 r = std::sqrt(nx * nx + ny2);
+            if (r <= safe_inner) {
+                continue;
+            }
+            const f32 edge_t = smoothstep(safe_inner, outer, r);
+            const f32 cov = std::clamp(edge_t * safe_intensity, 0.0F, 1.0F);
+            const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
+            if (level > 0U && kBayer4x4[by + (x & 3U)] < level) {
+                const usize cidx = (row + static_cast<usize>(x)) * 4U;
+                color_dst[cidx + 0U] = tint.r;
+                color_dst[cidx + 1U] = tint.g;
+                color_dst[cidx + 2U] = tint.b;
+                color_dst[cidx + 3U] = 255U;
+            }
+        }
+    }
+}
+
+void Rasterizer3D::apply_color_flash(Color tint, f32 strength) noexcept {
+    if (width_ == 0U || height_ == 0U || !std::isfinite(strength) || strength <= 0.0F) {
+        return;
+    }
+    const f32 s = std::clamp(strength, 0.0F, 1.0F);
+    const u32 level = static_cast<u32>(std::floor(s * 16.0F + 0.5F));
+    if (level == 0U) {
+        return;
+    }
+
+    u8* color_dst = color_buffer_.data();
+    for (u32 y = 0U; y < height_; ++y) {
+        const u32 by = (y & 3U) * 4U;
+        const usize row = static_cast<usize>(y) * static_cast<usize>(width_);
+        for (u32 x = 0U; x < width_; ++x) {
+            if (kBayer4x4[by + (x & 3U)] < level) {
+                const usize cidx = (row + static_cast<usize>(x)) * 4U;
+                color_dst[cidx + 0U] = tint.r;
+                color_dst[cidx + 1U] = tint.g;
+                color_dst[cidx + 2U] = tint.b;
+                color_dst[cidx + 3U] = 255U;
+            }
+        }
+    }
 }
 
 namespace {
