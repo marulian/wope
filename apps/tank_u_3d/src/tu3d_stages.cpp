@@ -1,6 +1,7 @@
 #include "tu3d_stages.hpp"
 
 #include <array>
+#include <vector>
 
 namespace tank_u_3d {
 

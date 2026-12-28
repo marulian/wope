@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 #include <entt/entity/registry.hpp>
 
 #include "tu3d_components.hpp"
@@ -549,6 +550,12 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
             if (other.hp <= 0) {
                 other.hp = 0;
                 other.alive = false;
+                if (from_player) {
+                    const wope::u32 pts = (other.kind == PropKind::WatchTower) ? 150U : 50U;
+                    const wope::u32 p_idx = attacker_player_idx % kMaxPlayers;
+                    state.score += pts;
+                    state.player_scores[p_idx] += pts;
+                }
                 emit_event(state, sim_events,
                            SimEvent{.kind = SimEventKind::PropDestroyed,
                                     .sim_pos = other.sim_pos,
@@ -558,6 +565,9 @@ void detonate_barrel_chain(entt::registry& registry, TankU3DStateComponent& stat
                                     .hit_dir = blast_dir});
                 if (other.kind == PropKind::ExplosiveBarrel) {
                     blast_queue.push_back(pi);
+                } else {
+                    spawn_explosion(registry, state, other.sim_pos,
+                                    other.kind == PropKind::WatchTower);
                 }
             } else {
                 emit_event(state, sim_events,
@@ -1190,10 +1200,15 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
     }
     sort_by_key(enemy_items);
     std::vector<wope::Vec3> sorted_enemies{};
-    sorted_enemies.reserve(enemy_items.size());
+    sorted_enemies.reserve(enemy_items.size() + 1U);
     for (const auto& item : enemy_items) {
         sorted_enemies.push_back(
             registry.get<wope::components::TransformComponent>(item.entity).position);
+    }
+    if (state->giant.active && state->giant.alive && !state->giant.dying) {
+        // Offset by (-8, -8) so center-to-center delta matches tank TransformComponent positions.
+        sorted_enemies.push_back(
+            wope::Vec3{state->giant.sim_pos.x - 8.0F, state->giant.sim_pos.y - 8.0F, 0.0F});
     }
 
     std::vector<SortedEntity> player_items{};
@@ -1423,6 +1438,9 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
     auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
     for (auto entity : tank_view) {
         const auto& tc = tank_view.get<TankComponent>(entity);
+        if (!tc.alive) {
+            continue;
+        }
         const auto& tf = tank_view.get<wope::components::TransformComponent>(entity);
         boxes.push_back(TankBox{
             .sim_id = tc.sim_id,
@@ -1473,6 +1491,26 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
                     blocked = true;
                     break;
                 }
+            }
+        }
+        if (!blocked && state->giant.active && state->giant.alive && !state->giant.dying) {
+            // Keep separation radius strictly smaller than stomp_reach (giant.radius + 9.5F)
+            // so the Giant can still close in and stomp players while preventing pass-through.
+            const wope::f32 block_r = state->giant.radius + 6.5F;
+            const wope::f32 block_r_sq = block_r * block_r;
+            const wope::Vec2 cur_center{tf.position.x + 8.0F, tf.position.y + 8.0F};
+            const wope::Vec2 cand_center{
+                tf.position.x + vel.velocity.x * dt + 8.0F,
+                tf.position.y + vel.velocity.y * dt + 8.0F,
+            };
+            const wope::f32 cur_dx = cur_center.x - state->giant.sim_pos.x;
+            const wope::f32 cur_dy = cur_center.y - state->giant.sim_pos.y;
+            const wope::f32 cand_dx = cand_center.x - state->giant.sim_pos.x;
+            const wope::f32 cand_dy = cand_center.y - state->giant.sim_pos.y;
+            const wope::f32 cur_d2 = cur_dx * cur_dx + cur_dy * cur_dy;
+            const wope::f32 cand_d2 = cand_dx * cand_dx + cand_dy * cand_dy;
+            if (cand_d2 < block_r_sq && cand_d2 < cur_d2) {
+                blocked = true;
             }
         }
         if (blocked) {
@@ -1557,35 +1595,38 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
             ? registry.try_get<wope::components::TilemapComponent>(state->tilemap_entity)
             : nullptr;
 
-    // Collect alive player tanks deterministically sorted by player_index.
+    // Collect alive player tanks deterministically sorted by player_index (no heap allocation).
     struct PlayerTarget {
         wope::u32 player_index{0U};
         entt::entity entity{entt::null};
         wope::Vec2 center{0.0F, 0.0F};
     };
-    std::vector<PlayerTarget> players{};
+    std::array<PlayerTarget, kMaxPlayers> players{};
+    wope::usize player_count = 0U;
     auto pview = registry.view<PlayerTankComponent, TankComponent,
                                wope::components::TransformComponent>();
     for (auto pe : pview) {
         const auto& tank = pview.get<TankComponent>(pe);
-        if (!tank.alive) {
+        if (!tank.alive || player_count >= kMaxPlayers) {
             continue;
         }
         const auto& tf = pview.get<wope::components::TransformComponent>(pe);
-        players.push_back(PlayerTarget{
+        players[player_count++] = PlayerTarget{
             .player_index = pview.get<PlayerTankComponent>(pe).player_index,
             .entity = pe,
             .center = {tf.position.x + 8.0F, tf.position.y + 8.0F},
-        });
+        };
     }
-    std::sort(players.begin(), players.end(), [](const PlayerTarget& a, const PlayerTarget& b) {
-        return a.player_index < b.player_index;
-    });
+    std::sort(players.data(), players.data() + player_count,
+              [](const PlayerTarget& a, const PlayerTarget& b) {
+                  return a.player_index < b.player_index;
+              });
 
     // Target nearest alive player (or center-south ambush point while players respawn).
     wope::Vec2 target_pos{104.0F, 152.0F};
     wope::f32 best_dist_sq = 1.0e9F;
-    for (const auto& pt : players) {
+    for (wope::usize i = 0U; i < player_count; ++i) {
+        const auto& pt = players[i];
         const wope::f32 dx = pt.center.x - giant.sim_pos.x;
         const wope::f32 dy = pt.center.y - giant.sim_pos.y;
         const wope::f32 d2 = dx * dx + dy * dy;
@@ -1609,10 +1650,16 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
         const wope::f32 step_dist = speed * dt;
         const wope::f32 bias_sign = (giant.steer_bias >= 0) ? 1.0F : -1.0F;
 
-        // Candidate steering angles (in radians) ordered so Giant commits cleanly around Steel pillars.
-        static constexpr std::array<wope::f32, 9> kAngleOffsets = {
-            0.0F, 0.45F, -0.45F, 0.90F, -0.90F, 1.35F, -1.35F, 2.05F, -2.05F,
+        // Candidate steering angles (in radians) including a ~95 deg wall-follow angle so Giant
+        // glides cleanly around flat Steel pillars / EagleBase walls without oscillating.
+        static constexpr std::array<wope::f32, 11> kUncommittedOffsets = {
+            0.0F, 0.45F, -0.45F, 0.90F, -0.90F, 1.35F, -1.35F, 1.65F, -1.65F, 2.05F, -2.05F,
         };
+        static constexpr std::array<wope::f32, 11> kCommittedOffsets = {
+            0.0F, 0.45F, 0.90F, 1.35F, 1.65F, 2.05F, -0.45F, -0.90F, -1.35F, -1.65F, -2.05F,
+        };
+        const bool committed = (giant.steer_commit_timer > 0.0F);
+        const auto& angle_offsets = committed ? kCommittedOffsets : kUncommittedOffsets;
         const wope::f32 base_angle = std::atan2(desired_dir.y, desired_dir.x);
         wope::Vec2 chosen_pos = giant.sim_pos;
         wope::Vec2 chosen_dir = desired_dir;
@@ -1620,13 +1667,20 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
 
         // Probe slightly ahead too so Giant curves cleanly around pillars before grazing corners.
         const wope::f32 lookahead = std::max(step_dist, 4.5F);
-        for (wope::usize ai = 0U; ai < kAngleOffsets.size(); ++ai) {
-            const wope::f32 offset = kAngleOffsets[ai] * bias_sign;
-            if (ai == 0U && giant.steer_commit_timer > 0.0F) {
-                // During brief corner-commit, test direct line with lookahead first.
-                const wope::Vec2 probe{giant.sim_pos.x + desired_dir.x * lookahead,
-                                       giant.sim_pos.y + desired_dir.y * lookahead};
-                if (is_giant_pos_blocked(map, probe, giant.radius)) {
+        const wope::f32 commit_mid = std::min(dist_to_target, lookahead * 2.0F);
+        const wope::f32 commit_far = std::min(dist_to_target, lookahead * 3.5F);
+        for (wope::usize ai = 0U; ai < angle_offsets.size(); ++ai) {
+            const wope::f32 raw_offset = angle_offsets[ai];
+            const wope::f32 offset = raw_offset * bias_sign;
+            if (ai == 0U && committed) {
+                // During corner-commit, stay on the detour unless a deeper lookahead corridor
+                // along desired_dir is completely clear (avoids oscillating on Steel/Eagle corners).
+                const wope::Vec2 mid_probe{giant.sim_pos.x + desired_dir.x * commit_mid,
+                                           giant.sim_pos.y + desired_dir.y * commit_mid};
+                const wope::Vec2 far_probe{giant.sim_pos.x + desired_dir.x * commit_far,
+                                           giant.sim_pos.y + desired_dir.y * commit_far};
+                if (is_giant_pos_blocked(map, mid_probe, giant.radius) ||
+                    is_giant_pos_blocked(map, far_probe, giant.radius)) {
                     continue;
                 }
             }
@@ -1636,13 +1690,17 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
                                   giant.sim_pos.y + dir.y * step_dist};
             const wope::Vec2 probe{giant.sim_pos.x + dir.x * lookahead,
                                    giant.sim_pos.y + dir.y * lookahead};
+            const bool need_probe = (std::abs(raw_offset) <= 0.50F);
             if (!is_giant_pos_blocked(map, cand, giant.radius) &&
-                (ai > 2U || !is_giant_pos_blocked(map, probe, giant.radius))) {
+                (!need_probe || !is_giant_pos_blocked(map, probe, giant.radius))) {
                 chosen_pos = cand;
                 chosen_dir = dir;
                 moved = true;
-                if (ai >= 1U && giant.steer_commit_timer <= 0.0F) {
-                    giant.steer_commit_timer = 0.25F;
+                if (ai >= 1U) {
+                    if (raw_offset < 0.0F) {
+                        giant.steer_bias = -giant.steer_bias;
+                    }
+                    giant.steer_commit_timer = std::max(giant.steer_commit_timer, 0.35F);
                 }
                 break;
             }
@@ -1786,15 +1844,23 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     // Catch-up stomp damage against alive player tanks!
+    // Prioritize unshielded teammates in reach so a shielded lower-index player never absorbs
+    // the stomp cooldown for an adjacent unshielded ally, and avoid firing a full crimson
+    // GiantStomp slam when only shielded player(s) are in reach.
     if (giant.alive && !giant.dying && giant.stomp_cooldown <= 0.0F && giant.stagger_timer <= 0.0F) {
         const wope::f32 stomp_reach = giant.radius + 9.5F;
         const wope::f32 stomp_reach_sq = stomp_reach * stomp_reach;
-        std::vector<entt::entity> dead_players{};
-        for (const auto& pt : players) {
+        std::array<entt::entity, kMaxPlayers> dead_players{};
+        wope::usize dead_count = 0U;
+        wope::usize unshielded_idx = kMaxPlayers;
+        wope::usize shielded_idx = kMaxPlayers;
+
+        for (wope::usize i = 0U; i < player_count; ++i) {
+            const auto& pt = players[i];
             if (!registry.valid(pt.entity)) {
                 continue;
             }
-            auto& tank = registry.get<TankComponent>(pt.entity);
+            const auto& tank = registry.get<TankComponent>(pt.entity);
             if (!tank.alive) {
                 continue;
             }
@@ -1803,6 +1869,20 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
             if (dx * dx + dy * dy > stomp_reach_sq) {
                 continue;
             }
+            if (tank.shield_timer <= 0.0F) {
+                unshielded_idx = i;
+                break;
+            }
+            if (shielded_idx == kMaxPlayers) {
+                shielded_idx = i;
+            }
+        }
+
+        if (unshielded_idx < player_count) {
+            const auto& pt = players[unshielded_idx];
+            auto& tank = registry.get<TankComponent>(pt.entity);
+            const wope::f32 dx = pt.center.x - giant.sim_pos.x;
+            const wope::f32 dy = pt.center.y - giant.sim_pos.y;
 
             giant.stomp_anim_timer = 0.45F;
             giant.stomp_cooldown = 1.05F;
@@ -1812,20 +1892,23 @@ void GiantEnemySystem::update(entt::registry& registry, wope::f32 dt) {
                                 .tank_sim_id = tank.sim_id,
                                 .is_player = true,
                                 .hit_dir = safe_normalize_2d({dx, dy})});
-
-            if (tank.shield_timer > 0.0F) {
-                spawn_explosion(registry, *state, pt.center, false);
-                emit_event(*state, sim_events_,
-                           SimEvent{.kind = SimEventKind::SteelHit, .sim_pos = pt.center});
-            } else {
-                destroy_player_tank(registry, *state, pt.entity, tank, pt.center, sim_events_);
-                dead_players.push_back(pt.entity);
+            destroy_player_tank(registry, *state, pt.entity, tank, pt.center, sim_events_);
+            if (dead_count < kMaxPlayers) {
+                dead_players[dead_count++] = pt.entity;
             }
-            break;
+        } else if (shielded_idx < player_count) {
+            // Mild shield-deflect bounce without full crimson GiantStomp screen flash/trauma.
+            const auto& pt = players[shielded_idx];
+            giant.stomp_anim_timer = 0.25F;
+            giant.stomp_cooldown = 0.45F;
+            spawn_explosion(registry, *state, pt.center, false);
+            emit_event(*state, sim_events_,
+                       SimEvent{.kind = SimEventKind::SteelHit, .sim_pos = pt.center});
         }
-        for (auto pe : dead_players) {
-            if (registry.valid(pe)) {
-                registry.destroy(pe);
+
+        for (wope::usize di = 0U; di < dead_count; ++di) {
+            if (registry.valid(dead_players[di])) {
+                registry.destroy(dead_players[di]);
             }
         }
     }

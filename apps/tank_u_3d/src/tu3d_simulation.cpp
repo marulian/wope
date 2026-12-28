@@ -1,6 +1,9 @@
 #include "tu3d_simulation.hpp"
 
 #include <algorithm>
+#include <array>
+#include <utility>
+#include <vector>
 #include <entt/entity/registry.hpp>
 
 #include "tu3d_stages.hpp"
