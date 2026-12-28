@@ -224,6 +224,13 @@ struct DestructionAnimState {
         const f32 prev_t = std::isfinite(collapse_t) ? collapse_t : 0.0F;
         collapse_t = std::clamp(prev_t + safe_dt / dur, 0.0F, 1.0F);
 
+        if (!std::isfinite(smoke_timer)) {
+            smoke_timer = 0.0F;
+        }
+        if (!std::isfinite(smoke_emit_acc)) {
+            smoke_emit_acc = 0.0F;
+        }
+
         bool emit_smoke_now = false;
         if (smoke_timer > 0.0F) {
             smoke_timer = std::max(0.0F, smoke_timer - safe_dt);

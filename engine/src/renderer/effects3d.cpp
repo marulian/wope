@@ -33,6 +33,74 @@ namespace {
     };
 }
 
+[[nodiscard]] inline f32 mesh_bounding_radius(const Mesh3D& mesh) noexcept {
+    f32 max_r_sq = 0.0F;
+    for (const auto& v : mesh.vertices) {
+        const f32 r_sq = length_sq(v.position);
+        if (std::isfinite(r_sq) && r_sq > max_r_sq) {
+            max_r_sq = r_sq;
+        }
+    }
+    return std::sqrt(max_r_sq);
+}
+
+struct CameraCullContext {
+    Vec3 eye{0.0F, 0.0F, 0.0F};
+    Vec3 forward{0.0F, 0.0F, -1.0F};
+    f32 far_z{160.0F};
+    f32 tan_diag{1.0F};
+    f32 inv_cos{1.41421356F};
+    bool valid{false};
+
+    [[nodiscard]] static CameraCullContext from_rasterizer(const Rasterizer3D& rasterizer) noexcept {
+        CameraCullContext ctx{};
+        const Camera3D& cam = rasterizer.camera();
+        if (rasterizer.width() == 0U || rasterizer.height() == 0U || !finite_v3(cam.eye) ||
+            !finite_v3(cam.target) || !std::isfinite(cam.fov_y_rad) || !std::isfinite(cam.near_z) ||
+            !std::isfinite(cam.far_z)) {
+            return ctx;
+        }
+        Vec3 f = normalized(cam.target - cam.eye);
+        if (length_sq(f) <= 1.0e-8F) {
+            f = Vec3{0.0F, 0.0F, -1.0F};
+        }
+        const f32 aspect =
+            static_cast<f32>(rasterizer.width()) / static_cast<f32>(rasterizer.height());
+        const f32 safe_aspect = aspect > 1.0e-5F ? aspect : 1.0F;
+        const f32 safe_near = cam.near_z > 1.0e-5F ? cam.near_z : 0.1F;
+        const f32 safe_far = cam.far_z > safe_near + 1.0e-4F ? cam.far_z : (safe_near + 100.0F);
+        const f32 tan_y = std::tan(std::clamp(cam.fov_y_rad, 0.05F, kPi - 0.05F) * 0.5F);
+        const f32 tan_x = tan_y * safe_aspect;
+        const f32 tan_diag_sq = tan_x * tan_x + tan_y * tan_y;
+        ctx.eye = cam.eye;
+        ctx.forward = f;
+        ctx.far_z = safe_far;
+        ctx.tan_diag = std::sqrt(tan_diag_sq);
+        ctx.inv_cos = std::sqrt(1.0F + tan_diag_sq);
+        ctx.valid = std::isfinite(ctx.tan_diag) && std::isfinite(ctx.inv_cos);
+        return ctx;
+    }
+
+    /// Returns true only when the sphere `(center, radius)` is provably strictly outside the
+    /// camera's `[0, far_z]` depth range or circumscribing view cone (never culls visible geometry).
+    [[nodiscard]] bool is_culled(Vec3 center, f32 radius) const noexcept {
+        if (!valid || !std::isfinite(radius) || radius < 0.0F) {
+            return false;
+        }
+        const Vec3 rel = center - eye;
+        const f32 fwd = dot(rel, forward);
+        if (fwd < -radius || fwd > far_z + radius) {
+            return true;
+        }
+        const f32 perp_sq = std::max(0.0F, length_sq(rel) - fwd * fwd);
+        if (!std::isfinite(perp_sq)) {
+            return false;
+        }
+        const f32 max_perp = std::max(0.0F, fwd) * tan_diag + radius * inv_cos;
+        return perp_sq > max_perp * max_perp;
+    }
+};
+
 }  // namespace
 
 // --- ParticleBuffer3D ---
@@ -399,11 +467,33 @@ void ParticleBuffer3D::render_styled(Rasterizer3D& rasterizer, const Mesh3D& cub
     const Mesh3D& resolved_shard =
         (shard_mesh != nullptr && !shard_mesh->empty()) ? *shard_mesh : cube_mesh;
 
+    const CameraCullContext cull = CameraCullContext::from_rasterizer(rasterizer);
+    const f32 cube_radius = cull.valid ? mesh_bounding_radius(cube_mesh) : 0.0F;
+    const f32 puff_radius =
+        cull.valid ? ((&resolved_puff == &cube_mesh) ? cube_radius : mesh_bounding_radius(resolved_puff))
+                   : 0.0F;
+    const f32 shard_radius =
+        cull.valid ? ((&resolved_shard == &cube_mesh) ? cube_radius : mesh_bounding_radius(resolved_shard))
+                   : 0.0F;
+
     for (const auto& p : particles_) {
         const f32 life_t = std::clamp(p.life / std::max(0.01F, p.max_life), 0.0F, 1.0F);
         const f32 sc = (p.end_size >= 0.0F) ? (p.size + (p.end_size - p.size) * life_t)
                                             : (p.size * (1.0F - 0.55F * life_t));
         if (sc <= 1.0e-4F) {
+            continue;
+        }
+
+        const Mesh3D* target_mesh = &cube_mesh;
+        f32 target_radius = cube_radius;
+        if (p.mesh_kind == particle_mesh::kPuff) {
+            target_mesh = &resolved_puff;
+            target_radius = puff_radius;
+        } else if (p.mesh_kind == particle_mesh::kShard) {
+            target_mesh = &resolved_shard;
+            target_radius = shard_radius;
+        }
+        if (cull.is_culled(p.pos, sc * target_radius + 0.25F)) {
             continue;
         }
 
@@ -424,13 +514,6 @@ void ParticleBuffer3D::render_styled(Rasterizer3D& rasterizer, const Mesh3D& cub
         const Mat4 pm = mat4_translation(p.pos) * mat4_rotation_y(p.rot.y) *
                         mat4_rotation_x(p.rot.x) * mat4_rotation_z(p.rot.z) *
                         mat4_scale({sc, sc, sc});
-
-        const Mesh3D* target_mesh = &cube_mesh;
-        if (p.mesh_kind == particle_mesh::kPuff) {
-            target_mesh = &resolved_puff;
-        } else if (p.mesh_kind == particle_mesh::kShard) {
-            target_mesh = &resolved_shard;
-        }
 
         rasterizer.draw_mesh(*target_mesh, DrawParams3D{
                                                .model = pm,
@@ -460,7 +543,7 @@ void ParticleBuffer3D::ensure_builtin_meshes() {
         unit_cube_.append_box({0.0F, 0.0F, 0.0F}, {0.5F, 0.5F, 0.5F}, white);
     }
     if (unit_puff_.empty()) {
-        unit_puff_.append_sphere({0.0F, 0.0F, 0.0F}, 0.52F, 4, 6, white);
+        unit_puff_.append_sphere({0.0F, 0.0F, 0.0F}, 0.52F, 3, 5, white);
     }
     if (unit_shard_.empty()) {
         unit_shard_.append_octahedron({0.0F, 0.0F, 0.0F}, {0.28F, 0.65F, 0.28F}, white);
@@ -556,6 +639,8 @@ void ShockwaveBuffer3D::render(Rasterizer3D& rasterizer, const Mesh3D& ring_mesh
         return;
     }
     const f32 safe_bias = std::isfinite(depth_bias) ? depth_bias : -0.0006F;
+    const CameraCullContext cull = CameraCullContext::from_rasterizer(rasterizer);
+    const f32 ring_radius = cull.valid ? mesh_bounding_radius(ring_mesh) : 0.0F;
     for (const auto& w : items_) {
         const f32 t = std::clamp(w.life / std::max(0.01F, w.max_life), 0.0F, 1.0F);
         const i32 lvl = std::clamp(static_cast<i32>(std::lround((1.0F - t) * 16.0F)), 0, 16);
@@ -564,6 +649,9 @@ void ShockwaveBuffer3D::render(Rasterizer3D& rasterizer, const Mesh3D& ring_mesh
         }
         const f32 ease_t = 1.0F - (1.0F - t) * (1.0F - t);
         const f32 radius = w.start_radius + (w.end_radius - w.start_radius) * ease_t;
+        if (cull.is_culled(w.center, ring_radius * std::max(radius, 1.0F) + 0.25F)) {
+            continue;
+        }
         const Color col = w.lerp_color ? lerp_opaque_color(w.color, w.end_color, t) : w.color;
         const Mat4 model = mat4_translation(w.center) * mat4_scale({radius, 1.0F, radius});
         rasterizer.draw_mesh(ring_mesh, DrawParams3D{
@@ -715,10 +803,15 @@ void DecalBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias) {
     }
     ensure_builtin_meshes();
     const f32 safe_bias = std::isfinite(depth_bias) ? depth_bias : -0.0004F;
+    const CameraCullContext cull = CameraCullContext::from_rasterizer(rasterizer);
     const usize cap = items_.size();
 
     for (usize i = 0U; i < count_; ++i) {
         const Decal3D& d = items_[(head_ + i) % cap];
+        const f32 bound_r = d.half_extents.x + d.half_extents.y + 0.25F;
+        if (cull.is_culled(d.center, bound_r)) {
+            continue;
+        }
         u8 dither_lvl = d.base_dither_level;
         if (d.max_life > 0.0F) {
             const f32 life_t = std::clamp(d.life / d.max_life, 0.0F, 1.0F);

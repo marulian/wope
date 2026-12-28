@@ -334,25 +334,35 @@ void draw_screen_impact_flash(Renderer& renderer, const RectF& area, f32 remaini
     }
 }
 
-void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 intensity_01,
+void draw_screen_speedlines(Renderer& renderer, const RectF& viewport, f32 intensity_01,
                             f32 time_sec, Color color) {
-    if (width <= 1 || height <= 1 || !std::isfinite(intensity_01) || !std::isfinite(time_sec) ||
+    if (!std::isfinite(viewport.x) || !std::isfinite(viewport.y) || !std::isfinite(viewport.w) ||
+        !std::isfinite(viewport.h) || viewport.w < 2.0F || viewport.h < 2.0F ||
+        std::abs(viewport.x) > 1.0e7F || std::abs(viewport.y) > 1.0e7F || viewport.w > 1.0e7F ||
+        viewport.h > 1.0e7F || !std::isfinite(intensity_01) || !std::isfinite(time_sec) ||
         intensity_01 <= 0.01F) {
         return;
     }
     const f32 intensity = std::clamp(intensity_01, 0.0F, 1.0F);
     color.a = 255U;
 
-    const f32 max_x = static_cast<f32>(width - 1);
-    const f32 max_y = static_cast<f32>(height - 1);
-    const f32 half_x = max_x * 0.5F;
-    const f32 half_y = max_y * 0.5F;
-    const Vec2 center{half_x, half_y};
+    const f32 min_x = std::floor(viewport.x);
+    const f32 min_y = std::floor(viewport.y);
+    const f32 span_x = std::floor(viewport.w) - 1.0F;
+    const f32 span_y = std::floor(viewport.h) - 1.0F;
+    if (span_x < 1.0F || span_y < 1.0F) {
+        return;
+    }
+    const f32 max_x = min_x + span_x;
+    const f32 max_y = min_y + span_y;
+    const f32 half_x = span_x * 0.5F;
+    const f32 half_y = span_y * 0.5F;
+    const Vec2 center{min_x + half_x, min_y + half_y};
 
     const auto clamp_pt = [&](Vec2 pt) noexcept -> Vec2 {
         return Vec2{
-            std::clamp(std::round(pt.x), 0.0F, max_x),
-            std::clamp(std::round(pt.y), 0.0F, max_y),
+            std::clamp(std::round(pt.x), min_x, max_x),
+            std::clamp(std::round(pt.y), min_y, max_y),
         };
     };
 
@@ -396,12 +406,33 @@ void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 inten
     }
 }
 
-void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 danger_01,
+void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 intensity_01,
+                            f32 time_sec, Color color) {
+    if (width <= 1 || height <= 1) {
+        return;
+    }
+    draw_screen_speedlines(renderer,
+                           RectF{0.0F, 0.0F, static_cast<f32>(width), static_cast<f32>(height)},
+                           intensity_01, time_sec, color);
+}
+
+void draw_screen_danger_vignette(Renderer& renderer, const RectF& viewport, f32 danger_01,
                                  f32 time_sec, Color color) {
-    if (width <= 0 || height <= 0 || !std::isfinite(danger_01) || !std::isfinite(time_sec) ||
+    if (!std::isfinite(viewport.x) || !std::isfinite(viewport.y) || !std::isfinite(viewport.w) ||
+        !std::isfinite(viewport.h) || viewport.w < 1.0F || viewport.h < 1.0F ||
+        std::abs(viewport.x) > 1.0e7F || std::abs(viewport.y) > 1.0e7F || viewport.w > 1.0e7F ||
+        viewport.h > 1.0e7F || !std::isfinite(danger_01) || !std::isfinite(time_sec) ||
         danger_01 <= 0.01F) {
         return;
     }
+    const i32 vx = static_cast<i32>(std::floor(viewport.x));
+    const i32 vy = static_cast<i32>(std::floor(viewport.y));
+    const i32 width = static_cast<i32>(std::floor(viewport.w));
+    const i32 height = static_cast<i32>(std::floor(viewport.h));
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+
     const f32 danger = std::clamp(danger_01, 0.0F, 1.0F);
     color.a = 255U;
 
@@ -420,9 +451,10 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
         cell, max_band);
     const i32 band = std::max(cell, (raw_band / cell) * cell);
 
-    // Crisp outer warning frame on the 1:1 pixel grid.
-    const RectF full_area{0.0F, 0.0F, static_cast<f32>(width), static_cast<f32>(height)};
-    ui::draw_border_flash(renderer, full_area, effective > 0.55F ? 2.0F : 1.0F, color);
+    // Crisp outer warning frame strictly inside `viewport` on the 1:1 pixel grid.
+    const RectF clamped_area{static_cast<f32>(vx), static_cast<f32>(vy),
+                             static_cast<f32>(width), static_cast<f32>(height)};
+    ui::draw_border_flash(renderer, clamped_area, effective > 0.55F ? 2.0F : 1.0F, color);
 
     // Ordered 4x4 Bayer-dithered fade along all 4 perimeter strips aligned to `cell` boundaries.
     constexpr std::array<u8, 16> kBayer4x4 = {
@@ -432,32 +464,56 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
         15U, 7U,  13U, 5U,
     };
 
-    const f32 fcell = static_cast<f32>(cell);
     const f32 inv_band = 1.0F / static_cast<f32>(band);
 
-    const auto draw_strip = [&](i32 x0, i32 y0, i32 x1, i32 y1) {
-        for (i32 y = y0; y < y1; y += cell) {
-            const u32 by = (static_cast<u32>(y / cell) & 3U) * 4U;
-            const i32 dy = std::min(y, (height - 1) - y);
-            const f32 rh = std::min(fcell, static_cast<f32>(y1 - y));
-            for (i32 x = x0; x < x1; x += cell) {
-                const i32 dx = std::min(x, (width - 1) - x);
+    const auto flush_run = [&](i32 run_start, i32 run_end, i32 ly, i32 cell_h) {
+        const i32 run_w = run_end - run_start;
+        if (run_w <= 0 || cell_h <= 0) {
+            return;
+        }
+        if (run_w == 1 && cell_h == 1) {
+            renderer.draw_point({static_cast<f32>(vx + run_start), static_cast<f32>(vy + ly)},
+                                color);
+        } else {
+            renderer.draw_rect_filled({static_cast<f32>(vx + run_start), static_cast<f32>(vy + ly),
+                                       static_cast<f32>(run_w), static_cast<f32>(cell_h)},
+                                      color);
+        }
+    };
+
+    const auto draw_strip = [&](i32 lx0, i32 ly0, i32 lx1, i32 ly1) {
+        for (i32 ly = ly0; ly < ly1; ly += cell) {
+            const u32 by = (static_cast<u32>(ly / cell) & 3U) * 4U;
+            const i32 cell_h = std::min(cell, ly1 - ly);
+            const i32 dy = std::min(ly, height - (ly + cell_h));
+            i32 run_start = -1;
+            i32 run_end = -1;
+
+            for (i32 lx = lx0; lx < lx1; lx += cell) {
+                const i32 cell_w = std::min(cell, lx1 - lx);
+                const i32 dx = std::min(lx, width - (lx + cell_w));
                 const i32 edge_dist = std::min(dx, dy);
-                if (edge_dist >= band) {
-                    continue;
+                bool lit = false;
+                if (edge_dist < band) {
+                    const f32 edge_t = 1.0F - static_cast<f32>(edge_dist) * inv_band;
+                    const f32 cov = std::clamp(edge_t * edge_t * effective * 0.92F, 0.0F, 1.0F);
+                    const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
+                    lit = (level > 0U && kBayer4x4[by + (static_cast<u32>(lx / cell) & 3U)] < level);
                 }
-                const f32 edge_t = 1.0F - static_cast<f32>(edge_dist) * inv_band;
-                const f32 cov = std::clamp(edge_t * edge_t * effective * 0.92F, 0.0F, 1.0F);
-                const u32 level = static_cast<u32>(std::floor(cov * 16.0F + 0.5F));
-                if (level > 0U && kBayer4x4[by + (static_cast<u32>(x / cell) & 3U)] < level) {
-                    if (cell == 1) {
-                        renderer.draw_point({static_cast<f32>(x), static_cast<f32>(y)}, color);
-                    } else {
-                        const f32 rw = std::min(fcell, static_cast<f32>(x1 - x));
-                        renderer.draw_rect_filled({static_cast<f32>(x), static_cast<f32>(y), rw, rh},
-                                                  color);
+
+                if (lit) {
+                    if (run_start < 0) {
+                        run_start = lx;
                     }
+                    run_end = lx + cell_w;
+                } else if (run_start >= 0) {
+                    flush_run(run_start, run_end, ly, cell_h);
+                    run_start = -1;
+                    run_end = -1;
                 }
+            }
+            if (run_start >= 0) {
+                flush_run(run_start, run_end, ly, cell_h);
             }
         }
     };
@@ -479,6 +535,16 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
             draw_strip(right_x0, top_y1, width, bot_y0);
         }
     }
+}
+
+void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 danger_01,
+                                 f32 time_sec, Color color) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    draw_screen_danger_vignette(
+        renderer, RectF{0.0F, 0.0F, static_cast<f32>(width), static_cast<f32>(height)},
+        danger_01, time_sec, color);
 }
 
 }  // namespace wope::fx
