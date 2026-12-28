@@ -336,17 +336,25 @@ void draw_screen_impact_flash(Renderer& renderer, const RectF& area, f32 remaini
 
 void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 intensity_01,
                             f32 time_sec, Color color) {
-    if (width <= 0 || height <= 0 || !std::isfinite(intensity_01) || !std::isfinite(time_sec) ||
+    if (width <= 1 || height <= 1 || !std::isfinite(intensity_01) || !std::isfinite(time_sec) ||
         intensity_01 <= 0.01F) {
         return;
     }
     const f32 intensity = std::clamp(intensity_01, 0.0F, 1.0F);
     color.a = 255U;
 
-    const f32 fw = static_cast<f32>(width);
-    const f32 fh = static_cast<f32>(height);
-    const Vec2 center{fw * 0.5F, fh * 0.5F};
-    const f32 outer_r = std::hypot(center.x, center.y) + 2.0F;
+    const f32 max_x = static_cast<f32>(width - 1);
+    const f32 max_y = static_cast<f32>(height - 1);
+    const f32 half_x = max_x * 0.5F;
+    const f32 half_y = max_y * 0.5F;
+    const Vec2 center{half_x, half_y};
+
+    const auto clamp_pt = [&](Vec2 pt) noexcept -> Vec2 {
+        return Vec2{
+            std::clamp(std::round(pt.x), 0.0F, max_x),
+            std::clamp(std::round(pt.y), 0.0F, max_y),
+        };
+    };
 
     const u32 ray_count = 16U + static_cast<u32>(std::lround(intensity * 28.0F));
     const f32 step = kTwoPi / static_cast<f32>(ray_count);
@@ -364,19 +372,26 @@ void draw_screen_speedlines(Renderer& renderer, i32 width, i32 height, f32 inten
             continue;
         }
 
+        const Vec2 dir{std::cos(ang), std::sin(ang)};
+        const f32 adx = std::abs(dir.x);
+        const f32 ady = std::abs(dir.y);
+        const f32 tx = adx > 1.0e-5F ? (half_x / adx) : 1.0e9F;
+        const f32 ty = ady > 1.0e-5F ? (half_y / ady) : 1.0e9F;
+        const f32 edge_r = std::min(tx, ty);
+        if (!(edge_r > 1.0F)) {
+            continue;
+        }
+
         const f32 len_var = static_cast<f32>((h >> 16U) & 255U) * (1.0F / 255.0F);
         const f32 inner_ratio = std::clamp(0.84F - intensity * 0.24F - len_var * 0.14F, 0.48F, 0.92F);
-        const Vec2 dir{std::cos(ang), std::sin(ang)};
-        const Vec2 p0{std::round(center.x + dir.x * outer_r * inner_ratio),
-                      std::round(center.y + dir.y * outer_r * inner_ratio)};
-        const Vec2 p1{std::round(center.x + dir.x * outer_r),
-                      std::round(center.y + dir.y * outer_r)};
+        const Vec2 p0 = clamp_pt(center + dir * (edge_r * inner_ratio));
+        const Vec2 p1 = clamp_pt(center + dir * edge_r);
         renderer.draw_line(p0, p1, color);
 
-        // At high intensity, thicken occasional primary rays by 1px perpendicularly.
+        // At high intensity, thicken occasional primary rays by 1px perpendicularly (clamped).
         if (intensity > 0.65F && (i % 3U) == 0U) {
             const Vec2 perp{std::round(-dir.y), std::round(dir.x)};
-            renderer.draw_line(p0 + perp, p1 + perp, color);
+            renderer.draw_line(clamp_pt(p0 + perp), clamp_pt(p1 + perp), color);
         }
     }
 }
@@ -398,16 +413,18 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
     }
 
     const i32 min_dim = std::min(width, height);
-    const i32 max_band = std::max(2, min_dim / 4);
-    const i32 band = std::clamp(
-        static_cast<i32>(std::lround(static_cast<f32>(min_dim) * (0.04F + 0.12F * effective))), 2,
-        max_band);
+    const i32 cell = (min_dim >= 240) ? 2 : 1;
+    const i32 max_band = std::max(cell, (min_dim / 4 / cell) * cell);
+    const i32 raw_band = std::clamp(
+        static_cast<i32>(std::lround(static_cast<f32>(min_dim) * (0.04F + 0.12F * effective))),
+        cell, max_band);
+    const i32 band = std::max(cell, (raw_band / cell) * cell);
 
     // Crisp outer warning frame on the 1:1 pixel grid.
     const RectF full_area{0.0F, 0.0F, static_cast<f32>(width), static_cast<f32>(height)};
     ui::draw_border_flash(renderer, full_area, effective > 0.55F ? 2.0F : 1.0F, color);
 
-    // Ordered 4x4 Bayer-dithered fade along all 4 perimeter strips (no overlapping corner double-draws).
+    // Ordered 4x4 Bayer-dithered fade along all 4 perimeter strips aligned to `cell` boundaries.
     constexpr std::array<u8, 16> kBayer4x4 = {
         0U,  8U,  2U,  10U,
         12U, 4U,  14U, 6U,
@@ -415,7 +432,6 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
         15U, 7U,  13U, 5U,
     };
 
-    const i32 cell = (min_dim >= 240) ? 2 : 1;
     const f32 fcell = static_cast<f32>(cell);
     const f32 inv_band = 1.0F / static_cast<f32>(band);
 
@@ -423,6 +439,7 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
         for (i32 y = y0; y < y1; y += cell) {
             const u32 by = (static_cast<u32>(y / cell) & 3U) * 4U;
             const i32 dy = std::min(y, (height - 1) - y);
+            const f32 rh = std::min(fcell, static_cast<f32>(y1 - y));
             for (i32 x = x0; x < x1; x += cell) {
                 const i32 dx = std::min(x, (width - 1) - x);
                 const i32 edge_dist = std::min(dx, dy);
@@ -436,8 +453,7 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
                     if (cell == 1) {
                         renderer.draw_point({static_cast<f32>(x), static_cast<f32>(y)}, color);
                     } else {
-                        const f32 rw = std::min(fcell, static_cast<f32>(width - x));
-                        const f32 rh = std::min(fcell, static_cast<f32>(height - y));
+                        const f32 rw = std::min(fcell, static_cast<f32>(x1 - x));
                         renderer.draw_rect_filled({static_cast<f32>(x), static_cast<f32>(y), rw, rh},
                                                   color);
                     }
@@ -446,19 +462,21 @@ void draw_screen_danger_vignette(Renderer& renderer, i32 width, i32 height, f32 
         }
     };
 
-    // Top, bottom, left-mid, right-mid strips.
-    draw_strip(0, 0, width, std::min(band, height));
-    const i32 bot_y0 = std::max(band, height - band);
+    // Cell-aligned non-overlapping top, bottom, left-mid, right-mid strips.
+    const i32 top_y1 = std::min(band, height);
+    draw_strip(0, 0, width, top_y1);
+
+    const i32 bot_y0 = std::max(top_y1, ((height - band) / cell) * cell);
     if (bot_y0 < height) {
         draw_strip(0, bot_y0, width, height);
     }
-    const i32 mid_y0 = std::min(band, height);
-    const i32 mid_y1 = bot_y0;
-    if (mid_y0 < mid_y1) {
-        draw_strip(0, mid_y0, std::min(band, width), mid_y1);
-        const i32 right_x0 = std::max(band, width - band);
+
+    if (top_y1 < bot_y0) {
+        const i32 left_x1 = std::min(band, width);
+        draw_strip(0, top_y1, left_x1, bot_y0);
+        const i32 right_x0 = std::max(left_x1, ((width - band) / cell) * cell);
         if (right_x0 < width) {
-            draw_strip(right_x0, mid_y0, width, mid_y1);
+            draw_strip(right_x0, top_y1, width, bot_y0);
         }
     }
 }

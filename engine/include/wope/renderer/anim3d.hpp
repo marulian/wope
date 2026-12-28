@@ -42,6 +42,12 @@ struct Spring1D {
     /// Advances the spring toward `target` using implicit Euler integration.
     /// Safe and unconditionally stable for any non-negative `stiffness` and `damping`.
     f32 step(f32 target, f32 stiffness, f32 damping, f32 dt) noexcept {
+        if (!std::isfinite(value)) {
+            value = std::isfinite(target) ? target : 0.0F;
+        }
+        if (!std::isfinite(velocity)) {
+            velocity = 0.0F;
+        }
         if (!std::isfinite(dt) || dt <= 0.0F) {
             return value;
         }
@@ -49,16 +55,22 @@ struct Spring1D {
         const f32 safe_target = std::isfinite(target) ? target : value;
         const f32 k = (std::isfinite(stiffness) && stiffness > 0.0F) ? stiffness : 0.0F;
         const f32 c = (std::isfinite(damping) && damping > 0.0F) ? damping : 0.0F;
-        if (!std::isfinite(value)) {
-            value = safe_target;
-        }
-        if (!std::isfinite(velocity)) {
-            velocity = 0.0F;
-        }
 
         const f32 denom = 1.0F + safe_dt * c + safe_dt * safe_dt * k;
-        velocity = (velocity + safe_dt * k * (safe_target - value)) / denom;
-        value += safe_dt * velocity;
+        if (!std::isfinite(denom) || denom <= 0.0F) {
+            velocity = 0.0F;
+            value = safe_target;
+            return value;
+        }
+        const f32 next_vel = (velocity + safe_dt * k * (safe_target - value)) / denom;
+        const f32 next_val = value + safe_dt * next_vel;
+        if (!std::isfinite(next_vel) || !std::isfinite(next_val)) {
+            velocity = 0.0F;
+            value = safe_target;
+            return value;
+        }
+        velocity = next_vel;
+        value = next_val;
         return value;
     }
 };
@@ -94,13 +106,19 @@ struct GaitCycle {
         const f32 prev_phase = std::isfinite(phase) ? phase : 0.0F;
         const f32 dphase = (safe_speed / stride_length) * kTwoPi * safe_dt;
         const f32 raw_phase = prev_phase + dphase;
+        if (!std::isfinite(dphase) || !std::isfinite(raw_phase)) {
+            phase = 0.0F;
+            return false;
+        }
 
         bool triggered = false;
         if (raw_phase >= kTwoPi) {
             triggered = true;
             foot_side = -1;
             phase = std::fmod(raw_phase, kTwoPi);
-            if (phase < 0.0F) {
+            if (!std::isfinite(phase)) {
+                phase = 0.0F;
+            } else if (phase < 0.0F) {
                 phase += kTwoPi;
             }
         } else {
@@ -203,7 +221,8 @@ struct DestructionAnimState {
         const f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
         const f32 dur =
             (std::isfinite(collapse_duration) && collapse_duration > 0.05F) ? collapse_duration : 0.42F;
-        collapse_t = std::clamp(collapse_t + safe_dt / dur, 0.0F, 1.0F);
+        const f32 prev_t = std::isfinite(collapse_t) ? collapse_t : 0.0F;
+        collapse_t = std::clamp(prev_t + safe_dt / dur, 0.0F, 1.0F);
 
         bool emit_smoke_now = false;
         if (smoke_timer > 0.0F) {
@@ -225,24 +244,27 @@ struct DestructionAnimState {
 
     /// Accelerating topple angle in radians (0 -> ~86 deg).
     [[nodiscard]] f32 tilt_angle() const noexcept {
-        const f32 t = std::clamp(collapse_t, 0.0F, 1.0F);
+        const f32 t = std::isfinite(collapse_t) ? std::clamp(collapse_t, 0.0F, 1.0F) : 0.0F;
         return (t * t) * (kPi * 0.48F);
     }
 
     /// Vertical squash factor over collapse (1.0 -> 0.18).
     [[nodiscard]] f32 squash_y() const noexcept {
-        const f32 t = std::clamp(collapse_t, 0.0F, 1.0F);
+        const f32 t = std::isfinite(collapse_t) ? std::clamp(collapse_t, 0.0F, 1.0F) : 0.0F;
         return 1.0F - 0.82F * smoothstep(0.25F, 1.0F, t);
     }
 
     /// Vertical impact hop + rubble settle offset.
     [[nodiscard]] f32 offset_y() const noexcept {
-        const f32 t = std::clamp(collapse_t, 0.0F, 1.0F);
+        const f32 t = std::isfinite(collapse_t) ? std::clamp(collapse_t, 0.0F, 1.0F) : 0.0F;
         return std::sin(t * kPi) * 0.35F - 0.22F * (t * t);
     }
 
     /// Yaw orientation (radians) matching the normalized fall direction.
     [[nodiscard]] f32 fall_yaw() const noexcept {
+        if (!std::isfinite(fall_dir_x) || !std::isfinite(fall_dir_z)) {
+            return 0.0F;
+        }
         return std::atan2(fall_dir_x, fall_dir_z);
     }
 };

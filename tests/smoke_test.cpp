@@ -3990,6 +3990,21 @@ int main() {
         if (rim_brighter_pixels < 20U || !assert_all_opaque(rast.color_buffer())) {
             return 113;
         }
+        // Degenerate zero-normal vertex must NOT trigger 100% rim highlight.
+        wope::Mesh3D degen_quad{};
+        degen_quad.append_quad({{-1.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F}, {40U, 40U, 40U, 255U}},
+                               {{1.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {1.0F, 0.0F}, {40U, 40U, 40U, 255U}},
+                               {{1.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {1.0F, 1.0F}, {40U, 40U, 40U, 255U}},
+                               {{-1.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F}, {40U, 40U, 40U, 255U}});
+        rast.clear({10U, 12U, 18U, 255U});
+        rast.draw_mesh(degen_quad, wope::DrawParams3D{
+                                       .double_sided = true,
+                                       .rim_strength = 1.0F,
+                                       .rim_color = {0U, 255U, 255U, 255U},
+                                   });
+        if (rast.color_buffer().get_pixel(32, 32).b > 40U) {
+            return 113;
+        }
 
         // 113d. CPU Post-FX: apply_depth_outline darkens silhouette edges without touching sky.
         const wope::Color sky_col{120U, 160U, 210U, 255U};
@@ -4227,7 +4242,7 @@ int main() {
             return 114;
         }
 
-        // 114d. SparkStreakBuffer3D: burst, bounce, draw_line_3d rendering, expiration.
+        // 114d. SparkStreakBuffer3D: burst, bounce, draw_line_3d rendering (write_depth=false), expiration.
         wope::fx::SparkStreakBuffer3D streaks(16U, 999ULL);
         streaks.emit_burst({0.0F, 0.5F, 0.0F}, {0.0F, 0.5F, 0.0F}, 10U, 12.0F);
         if (streaks.size() != 10U) {
@@ -4243,6 +4258,12 @@ int main() {
                 }
             }
         }
+        // Depth buffer must remain untouched (1.0F everywhere) since streaks render with write_depth = false.
+        for (const wope::f32 d : rast.depth_buffer()) {
+            if (d != 1.0F) {
+                return 114;
+            }
+        }
         if (lit_streak_px == 0U || !assert_all_opaque(rast.color_buffer())) {
             return 114;
         }
@@ -4256,17 +4277,24 @@ int main() {
 
     // 115. Deterministic 3D animation/destruction math (anim3d.hpp) & 2D screen speedlines/danger vignette.
     {
-        // 115a. mat4_trs transforms points accurately.
-        const wope::Mat4 trs = wope::mat4_trs({3.0F, 4.0F, 5.0F}, {0.0F, 0.0F, 0.0F},
-                                              {2.0F, 2.0F, 2.0F});
-        const wope::Vec3 pt = wope::transform_point(trs, {1.0F, -0.5F, 0.25F});
-        if (wope::distance(pt, {5.0F, 3.0F, 5.5F}) > 1.0e-4F) {
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+
+        // 115a. mat4_trs transforms points accurately with non-zero Euler rotation and non-uniform scale.
+        const wope::Mat4 trs = wope::mat4_trs({3.0F, 4.0F, 5.0F}, {0.0F, wope::kPi * 0.5F, 0.0F},
+                                              {2.0F, 3.0F, 4.0F});
+        // Scale (1, 1, 0) -> (2, 3, 0), rotate +90deg around Y -> (0, 3, -2), translate +(3, 4, 5) -> (3, 7, 3).
+        const wope::Vec3 pt = wope::transform_point(trs, {1.0F, 1.0F, 0.0F});
+        if (wope::distance(pt, {3.0F, 7.0F, 3.0F}) > 1.0e-3F) {
             return 115;
         }
 
-        // 115b. Spring1D converges deterministically, accepts impulses, and handles NaN/huge stiffness.
+        // 115b. Spring1D converges deterministically, accepts impulses, and handles dt<=0 / NaN / huge stiffness.
         wope::Spring1D spr{};
         spr.reset(0.0F);
+        if (spr.step(1.0F, 100.0F, 10.0F, 0.0F) != 0.0F ||
+            spr.step(1.0F, 100.0F, 10.0F, -0.05F) != 0.0F) {
+            return 115;
+        }
         spr.impulse(2.0F);
         for (int i = 0; i < 120; ++i) {
             (void)spr.step(1.0F, 120.0F, 18.0F, 1.0F / 60.0F);
@@ -4274,14 +4302,25 @@ int main() {
         if (!std::isfinite(spr.value) || std::abs(spr.value - 1.0F) > 0.01F) {
             return 115;
         }
-        // Extreme stiffness must remain unconditionally stable (implicit Euler).
+        // Extreme stiffness and dual-NaN value/target must sanitize cleanly.
         (void)spr.step(0.0F, 1.0e6F, 10.0F, 0.05F);
         if (!std::isfinite(spr.value) || std::abs(spr.value) > 2.0F) {
             return 115;
         }
+        spr.value = kNaN;
+        spr.velocity = kNaN;
+        (void)spr.step(kNaN, 50.0F, 10.0F, 1.0F / 60.0F);
+        if (!std::isfinite(spr.value) || !std::isfinite(spr.velocity)) {
+            return 115;
+        }
 
-        // 115c. GaitCycle triggers alternating left/right footsteps and opposite limb swings.
+        // 115c. GaitCycle triggers alternating left/right footsteps and guards non-positive inputs.
         wope::GaitCycle gait{};
+        if (gait.advance(4.0F, 2.0F, 0.0F) || gait.advance(4.0F, 0.0F, 0.02F) ||
+            gait.advance(4.0F, -1.0F, 0.02F) || gait.advance(-3.0F, 2.0F, 0.02F) ||
+            gait.advance(0.0F, 2.0F, 0.02F)) {
+            return 115;
+        }
         wope::u32 left_steps = 0U;
         wope::u32 right_steps = 0U;
         bool saw_counter_swing = false;
@@ -4304,8 +4343,13 @@ int main() {
             return 115;
         }
 
-        // 115d. DestructionAnimState collapses, emits periodic smoke ticks, then deactivates cleanly.
+        // 115d. DestructionAnimState collapses, emits periodic smoke ticks, deactivates, and guards NaN.
         wope::DestructionAnimState dest{};
+        dest.collapse_t = kNaN;
+        if (!std::isfinite(dest.tilt_angle()) || !std::isfinite(dest.squash_y()) ||
+            !std::isfinite(dest.offset_y())) {
+            return 115;
+        }
         dest.trigger(3.0F, 4.0F, 0.80F);
         if (!dest.active || !dest.destroyed || std::abs(dest.fall_dir_x - 0.6F) > 1.0e-4F ||
             std::abs(dest.fall_dir_z - 0.8F) > 1.0e-4F) {
@@ -4328,7 +4372,6 @@ int main() {
 
         // 115e. 2D screen speedlines & danger vignette headless smoke & NaN resilience.
         wope::Renderer dummy_renderer{};
-        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
         wope::fx::draw_screen_speedlines(dummy_renderer, 480, 360, 0.85F, 1.25F);
         wope::fx::draw_screen_speedlines(dummy_renderer, 0, 360, 1.0F, 0.0F);
         wope::fx::draw_screen_speedlines(dummy_renderer, 480, 360, kNaN, 0.5F);

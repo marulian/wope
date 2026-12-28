@@ -287,7 +287,8 @@ public:
                              f32 y_offset = 0.025F);
 
     /// Draws a 3D world-space line segment with Z-buffer occlusion testing (ideal for debug boxes/tracers).
-    void draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias = -0.002F);
+    void draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias = -0.002F,
+                      bool write_depth = true);
 
     /// Draws a 3D wireframe axis-aligned bounding box (for collider/debug visualization).
     void draw_aabb_wireframe(Vec3 min_pt, Vec3 max_pt, Color color);

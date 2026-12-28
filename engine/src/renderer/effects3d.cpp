@@ -881,7 +881,7 @@ void SparkStreakBuffer3D::render(Rasterizer3D& rasterizer, f32 depth_bias) const
         const f32 life_t = std::clamp(s.life / std::max(0.01F, s.max_life), 0.0F, 1.0F);
         const Color col = lerp_opaque_color(s.color, s.tail_color, life_t);
         const Vec3 tail = s.pos - s.vel * s.length_scale;
-        rasterizer.draw_line_3d(tail, s.pos, col, safe_bias);
+        rasterizer.draw_line_3d(tail, s.pos, col, safe_bias, false);
     }
 }
 

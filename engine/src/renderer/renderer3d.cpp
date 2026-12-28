@@ -445,7 +445,7 @@ void Mesh3D::append_mesh(const Mesh3D& other, const Mat4& transform) {
     for (usize i = 0U; i < src_vert_count; ++i) {
         const Vertex3D v = other.vertices[i];
         Vec3 tn = normalized(mul_mat3(normal_mat, v.normal));
-        if (length_sq(tn) <= 1.0e-8F) {
+        if (!(length_sq(tn) > 1.0e-8F)) {
             tn = Vec3{0.0F, 1.0F, 0.0F};
         }
         vertices.push_back(Vertex3D{
@@ -694,7 +694,8 @@ void Rasterizer3D::draw_mesh(const Mesh3D& mesh, const DrawParams3D& params) {
                 base_rgb.z * (lit.z + safe_emissive),
             };
 
-            if (safe_rim > 0.0F) {
+            if (safe_rim > 0.0F && length_sq(world_n) > 1.0e-6F &&
+                length_sq(view_dir) > 1.0e-6F) {
                 const f32 ndotv = std::max(0.0F, dot(world_n, view_dir));
                 const f32 rim = std::pow(std::max(0.0F, 1.0F - ndotv), 2.5F) * safe_rim;
                 final_rgb += rim_rgb * rim;
@@ -993,7 +994,7 @@ void Rasterizer3D::rasterize_clipped_triangle(const ClipVertex& v0, const ClipVe
     }
 }
 
-void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias) {
+void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias, bool write_depth) {
     if (width_ == 0U || height_ == 0U) {
         return;
     }
@@ -1041,7 +1042,9 @@ void Rasterizer3D::draw_line_3d(Vec3 a, Vec3 b, Color color, f32 depth_bias) {
         const f32 depth = az + (bz - az) * t;
         const usize idx = static_cast<usize>(py) * static_cast<usize>(width_) + static_cast<usize>(px);
         if (depth >= 0.0F && depth <= 1.0F && depth <= z_dst[idx]) {
-            z_dst[idx] = depth;
+            if (write_depth) {
+                z_dst[idx] = depth;
+            }
             const usize cidx = idx * 4U;
             color_dst[cidx + 0U] = color.r;
             color_dst[cidx + 1U] = color.g;
