@@ -1644,8 +1644,8 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
 
     if (pursuit_danger_01_ > 0.05F && state.giant.active && state.giant.alive) {
         const wope::f32 pulse = 0.65F + 0.35F * std::sin(anim_time_ * (7.0F + 6.0F * pursuit_danger_01_));
-        rasterizer_.apply_bayer_vignette(pursuit_danger_01_ * 0.42F * pulse,
-                                         wope::Color{216U, 26U, 30U, 255U}, 0.46F);
+        rasterizer_.apply_bayer_vignette(pursuit_danger_01_ * 0.40F * pulse,
+                                         wope::Color{165U, 22U, 28U, 255U}, 0.74F);
     }
 
     if (flash_strength_ > 0.01F) {
