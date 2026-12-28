@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 #include "tu3d_components.hpp"
 #include "wope/renderer/tilemap_mesh3d.hpp"
@@ -494,17 +495,17 @@ constexpr wope::Color kTransparent{0U, 0U, 0U, 0U};
     const wope::Color cap_dark{42U, 44U, 52U, 255U};
 
     // Main cylindrical steel hazard drum (base at y=0, height=1.08).
-    m.append_cylinder({0.0F, 0.54F, 0.0F}, 0.42F, 1.04F, 10U, drum_red, true, false);
+    m.append_cylinder({0.0F, 0.54F, 0.0F}, 0.42F, 1.04F, 8U, drum_red, true, false);
     // Bold yellow warning band around midsection.
-    m.append_cylinder({0.0F, 0.54F, 0.0F}, 0.445F, 0.24F, 10U, hazard_yellow, false, false);
+    m.append_cylinder({0.0F, 0.54F, 0.0F}, 0.445F, 0.24F, 8U, hazard_yellow, false, false);
     // Rolled dark steel reinforcement ribs & top/bottom collars.
-    m.append_cylinder({0.0F, 0.06F, 0.0F}, 0.45F, 0.10F, 10U, rim_steel, true, false);
-    m.append_cylinder({0.0F, 0.34F, 0.0F}, 0.455F, 0.055F, 10U, drum_dark, false, false);
-    m.append_cylinder({0.0F, 0.74F, 0.0F}, 0.455F, 0.055F, 10U, drum_dark, false, false);
-    m.append_cylinder({0.0F, 1.04F, 0.0F}, 0.45F, 0.09F, 10U, rim_steel, true, false);
+    m.append_cylinder({0.0F, 0.06F, 0.0F}, 0.45F, 0.10F, 8U, rim_steel, true, false);
+    m.append_cylinder({0.0F, 0.34F, 0.0F}, 0.455F, 0.055F, 8U, drum_dark, false, false);
+    m.append_cylinder({0.0F, 0.74F, 0.0F}, 0.455F, 0.055F, 8U, drum_dark, false, false);
+    m.append_cylinder({0.0F, 1.04F, 0.0F}, 0.45F, 0.09F, 8U, rim_steel, true, false);
     // Top bung cap & valve plug.
-    m.append_cylinder({0.14F, 1.11F, -0.10F}, 0.08F, 0.08F, 6U, cap_dark, true, false);
-    m.append_cylinder({-0.14F, 1.10F, 0.12F}, 0.055F, 0.06F, 6U, hazard_yellow, true, false);
+    m.append_cylinder({0.14F, 1.11F, -0.10F}, 0.08F, 0.08F, 5U, cap_dark, true, false);
+    m.append_cylinder({-0.14F, 1.10F, 0.12F}, 0.055F, 0.06F, 5U, hazard_yellow, true, false);
     // Hazard diamond emblems on front/back.
     m.append_octahedron({0.0F, 0.54F, 0.44F}, {0.14F, 0.14F, 0.05F}, drum_dark);
     m.append_octahedron({0.0F, 0.54F, -0.44F}, {0.14F, 0.14F, 0.05F}, drum_dark);

@@ -1081,6 +1081,676 @@ int test_stage4_headless_rendering_and_vfx() {
     return 0;
 }
 
+int test_tank_vs_giant_solid_blocking() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = 0ULL,
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    const std::array<wope::PlayerInputFrame, 1> idle{};
+    for (wope::u32 t = 0U; t < 45U; ++t) {
+        sim.advance_tick(t, idle);
+        (void)sim.drain_sim_events();
+    }
+
+    auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    st.props.clear();
+    // Clear any existing enemies/spawns so the lane around (104, 80) is open.
+    {
+        std::vector<entt::entity> clear_list{};
+        for (auto ee : reg.view<tank_u_3d::EnemyTankComponent>()) {
+            clear_list.push_back(ee);
+        }
+        for (auto se : reg.view<tank_u_3d::SpawnEffectComponent>()) {
+            if (!reg.get<tank_u_3d::SpawnEffectComponent>(se).is_player) {
+                clear_list.push_back(se);
+            }
+        }
+        for (auto e : clear_list) {
+            if (reg.valid(e)) {
+                reg.destroy(e);
+            }
+        }
+        st.enemies_alive = 0U;
+        st.enemies_remaining_to_spawn = 0U;
+    }
+
+    const entt::entity p1 = st.player_entities[0];
+    if (p1 == entt::null || !reg.valid(p1)) {
+        return 130;
+    }
+
+    // Place Giant at open midfield (104, 72) and keep it staggered in place while tanks drive into it.
+    st.giant.sim_pos = {104.0F, 72.0F};
+    st.giant.stagger_timer = 10.0F;
+    st.giant.stomp_cooldown = 10.0F;
+
+    auto& p1_tf = reg.get<wope::components::TransformComponent>(p1);
+    auto& p1_tank = reg.get<tank_u_3d::TankComponent>(p1);
+    p1_tf.position = {96.0F, 92.0F, 0.0F};  // center = (104, 100), dist = 28
+    p1_tank.facing = tank_u_3d::Direction::Up;
+    p1_tank.shield_timer = 10.0F;
+
+    // Also place an escort enemy tank directly north of the Giant driving South into it.
+    tank_u_3d::TankComponent escort_tc{};
+    escort_tc.sim_id = tank_u_3d::alloc_sim_id(st);
+    escort_tc.kind = tank_u_3d::TankKind::Basic;
+    escort_tc.facing = tank_u_3d::Direction::Down;
+    escort_tc.move_speed = 44.0F;
+    escort_tc.hp = 1;
+    escort_tc.max_hp = 1;
+    escort_tc.alive = true;
+    const tank_u_3d::EnemyTankComponent escort_ai{
+        .ai_turn_timer = 5.0F,
+        .ai_fire_timer = 5.0F,
+        .points = 100U,
+    };
+    const entt::entity escort = tank_u_3d::create_tank_entity(
+        reg, st, escort_tc, {96.0F, 36.0F, 0.0F}, nullptr, &escort_ai);  // center = (104, 44), dist = 28
+    st.enemies_alive = 1U;
+
+    wope::PlayerInputFrame drive_up{};
+    drive_up.move_y = -127;
+    const std::array<wope::PlayerInputFrame, 1> up_in = {drive_up};
+
+    for (wope::u32 t = 45U; t < 120U; ++t) {
+        // Keep escort aimed South toward the Giant so we test blocking rather than random wander.
+        if (reg.valid(escort)) {
+            reg.get<tank_u_3d::TankComponent>(escort).facing = tank_u_3d::Direction::Down;
+            reg.get<tank_u_3d::EnemyTankComponent>(escort).ai_turn_timer = 5.0F;
+        }
+        sim.advance_tick(t, up_in);
+        (void)sim.drain_sim_events();
+    }
+
+    const wope::Vec2 p1_center{
+        reg.get<wope::components::TransformComponent>(p1).position.x + 8.0F,
+        reg.get<wope::components::TransformComponent>(p1).position.y + 8.0F,
+    };
+    const wope::f32 p1_dist = wope::distance(p1_center, st.giant.sim_pos);
+    const wope::f32 min_sep = st.giant.radius + 5.0F;
+    if (p1_center.y < st.giant.sim_pos.y || p1_dist < min_sep) {
+        std::fprintf(stderr,
+                     "Shielded player passed through Giant (p1=(%.1f,%.1f) giant=(%.1f,%.1f) d=%.2f)\n",
+                     p1_center.x, p1_center.y, st.giant.sim_pos.x, st.giant.sim_pos.y, p1_dist);
+        return 131;
+    }
+
+    if (!reg.valid(escort)) {
+        return 132;
+    }
+    const wope::Vec2 esc_center{
+        reg.get<wope::components::TransformComponent>(escort).position.x + 8.0F,
+        reg.get<wope::components::TransformComponent>(escort).position.y + 8.0F,
+    };
+    const wope::f32 esc_dist = wope::distance(esc_center, st.giant.sim_pos);
+    if (esc_center.y > st.giant.sim_pos.y || esc_dist < min_sep) {
+        std::fprintf(stderr,
+                     "Escort tank passed through Giant (esc=(%.1f,%.1f) giant=(%.1f,%.1f) d=%.2f)\n",
+                     esc_center.x, esc_center.y, st.giant.sim_pos.x, st.giant.sim_pos.y, esc_dist);
+        return 133;
+    }
+
+    // Verify a slightly overlapped shielded player can still back AWAY cleanly without sticking.
+    p1_tf.position = {96.0F, 76.0F, 0.0F};  // center = (104, 84), dist = 12 < block_r
+    const wope::f32 start_y = p1_tf.position.y;
+    wope::PlayerInputFrame drive_down{};
+    drive_down.move_y = 127;
+    const std::array<wope::PlayerInputFrame, 1> down_in = {drive_down};
+    for (wope::u32 t = 120U; t < 135U; ++t) {
+        sim.advance_tick(t, down_in);
+        (void)sim.drain_sim_events();
+    }
+    if (reg.get<wope::components::TransformComponent>(p1).position.y <= start_y + 4.0F) {
+        std::fprintf(stderr, "Player overlapped with Giant could not back away\n");
+        return 134;
+    }
+    return 0;
+}
+
+int test_giant_steel_corner_navigation() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = 0ULL,
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    const std::array<wope::PlayerInputFrame, 1> idle{};
+    for (wope::u32 t = 0U; t < 45U; ++t) {
+        sim.advance_tick(t, idle);
+        (void)sim.drain_sim_events();
+    }
+
+    auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    // Clear escorts so only Giant vs stationary player across the NW Steel pillar (x=[40..56], y=[40..56]).
+    {
+        std::vector<entt::entity> clear_list{};
+        for (auto ee : reg.view<tank_u_3d::EnemyTankComponent>()) {
+            clear_list.push_back(ee);
+        }
+        for (auto se : reg.view<tank_u_3d::SpawnEffectComponent>()) {
+            if (!reg.get<tank_u_3d::SpawnEffectComponent>(se).is_player) {
+                clear_list.push_back(se);
+            }
+        }
+        for (auto e : clear_list) {
+            if (reg.valid(e)) {
+                reg.destroy(e);
+            }
+        }
+        st.enemies_alive = 0U;
+        st.enemies_remaining_to_spawn = 0U;
+    }
+
+    const entt::entity p1 = st.player_entities[0];
+    if (p1 == entt::null || !reg.valid(p1)) {
+        return 140;
+    }
+    auto& p1_tf = reg.get<wope::components::TransformComponent>(p1);
+    auto& p1_tank = reg.get<tank_u_3d::TankComponent>(p1);
+    p1_tf.position = {40.0F, 68.0F, 0.0F};  // center = (48, 76), directly south of NW Steel pillar
+    p1_tank.shield_timer = 0.0F;
+
+    st.giant.sim_pos = {48.0F, 24.0F};  // directly north of NW Steel pillar
+    st.giant.last_progress_pos = st.giant.sim_pos;
+    st.giant.stuck_timer = 0.0F;
+    st.giant.steer_commit_timer = 0.0F;
+    st.giant.stagger_timer = 0.0F;
+    st.giant.stomp_cooldown = 0.0F;
+
+    bool saw_commit_timer = false;
+    bool cleared_pillar = false;
+    bool stomped_player = false;
+    for (wope::u32 t = 45U; t < 285U; ++t) {
+        sim.advance_tick(t, idle);
+        if (st.giant.steer_commit_timer > 0.0F) {
+            saw_commit_timer = true;
+        }
+        if (st.giant.sim_pos.y > 56.0F) {
+            cleared_pillar = true;
+        }
+        for (const auto& ev : sim.drain_sim_events()) {
+            if (ev.kind == tank_u_3d::SimEventKind::GiantStomp) {
+                stomped_player = true;
+            }
+        }
+        if (stomped_player) {
+            break;
+        }
+    }
+
+    if (!saw_commit_timer || !cleared_pillar || !stomped_player) {
+        std::fprintf(stderr,
+                     "Giant failed Steel pillar corner nav (commit=%d cleared=%d stomp=%d pos=(%.1f,%.1f))\n",
+                     static_cast<int>(saw_commit_timer), static_cast<int>(cleared_pillar),
+                     static_cast<int>(stomped_player), st.giant.sim_pos.x, st.giant.sim_pos.y);
+        return 141;
+    }
+    return 0;
+}
+
+int test_stage4_coop_stomp_shield_and_rollback() {
+    // Part A: 2P co-op Stage 4 — shielded P1 must not absorb stomp for adjacent unshielded P2,
+    // and shield-only contact must not fire a full GiantStomp screen-flash event.
+    {
+        wope::ecs::World world{};
+        auto& reg = world.registry();
+        const auto state_e = world.create_entity();
+        reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+        tank_u_3d::TankU3DSimulation sim{reg};
+        sim.reset_match(
+            tank_u_3d::TankU3DSimConfig{
+                .stage_index = 3U,
+                .match_seed = tank_u_3d::encode_match_seed(3U, 0xCAFEBABE00ULL),
+                .is_multiplayer = true,
+                .human_count = 2U,
+                .local_player_slot = 0U,
+                .start_phase = tank_u_3d::GamePhase::Playing,
+            },
+            state_e);
+
+        const std::array<wope::PlayerInputFrame, 2> idle{};
+        for (wope::u32 t = 0U; t < 45U; ++t) {
+            sim.advance_tick(t, idle);
+            (void)sim.drain_sim_events();
+        }
+
+        auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+        // Clear escorts to isolate Giant stomp behavior.
+        {
+            std::vector<entt::entity> clear_list{};
+            for (auto ee : reg.view<tank_u_3d::EnemyTankComponent>()) {
+                clear_list.push_back(ee);
+            }
+            for (auto se : reg.view<tank_u_3d::SpawnEffectComponent>()) {
+                if (!reg.get<tank_u_3d::SpawnEffectComponent>(se).is_player) {
+                    clear_list.push_back(se);
+                }
+            }
+            for (auto e : clear_list) {
+                if (reg.valid(e)) {
+                    reg.destroy(e);
+                }
+            }
+            st.enemies_alive = 0U;
+            st.enemies_remaining_to_spawn = 0U;
+        }
+
+        const entt::entity p1 = st.player_entities[0];
+        const entt::entity p2 = st.player_entities[1];
+        if (p1 == entt::null || !reg.valid(p1) || p2 == entt::null || !reg.valid(p2)) {
+            return 150;
+        }
+
+        st.giant.sim_pos = {104.0F, 104.0F};
+        st.giant.stagger_timer = 0.0F;
+        st.giant.stomp_cooldown = 0.0F;
+
+        // Place shielded P1 (lower index) and unshielded P2 both inside stomp_reach (20.5).
+        reg.get<wope::components::TransformComponent>(p1).position = {96.0F, 112.0F, 0.0F};  // d=16
+        reg.get<tank_u_3d::TankComponent>(p1).shield_timer = 5.0F;
+        reg.get<wope::components::TransformComponent>(p2).position = {112.0F, 100.0F, 0.0F};  // d=16.5
+        reg.get<tank_u_3d::TankComponent>(p2).shield_timer = 0.0F;
+
+        const wope::i32 p1_lives_before = st.player_lives[0];
+        const wope::i32 p2_lives_before = st.player_lives[1];
+
+        sim.advance_tick(45U, idle);
+        wope::u32 stomp_events = 0U;
+        for (const auto& ev : sim.drain_sim_events()) {
+            if (ev.kind == tank_u_3d::SimEventKind::GiantStomp) {
+                ++stomp_events;
+            }
+        }
+        if (stomp_events != 1U || st.player_lives[1] != p2_lives_before - 1 ||
+            st.player_lives[0] != p1_lives_before || !reg.valid(p1)) {
+            std::fprintf(stderr,
+                         "Shielded P1 absorbed stomp meant for unshielded P2 (stomps=%u p1=%d p2=%d)\n",
+                         stomp_events, st.player_lives[0], st.player_lives[1]);
+            return 151;
+        }
+
+        // Now only shielded P1 is alive in reach (P2 is respawning): must NOT fire GiantStomp.
+        st.giant.sim_pos = {104.0F, 104.0F};
+        st.giant.stomp_cooldown = 0.0F;
+        st.giant.stagger_timer = 0.0F;
+        reg.get<wope::components::TransformComponent>(p1).position = {96.0F, 112.0F, 0.0F};
+        reg.get<tank_u_3d::TankComponent>(p1).shield_timer = 5.0F;
+
+        sim.advance_tick(46U, idle);
+        wope::u32 shield_stomp_events = 0U;
+        wope::u32 shield_steel_hits = 0U;
+        for (const auto& ev : sim.drain_sim_events()) {
+            if (ev.kind == tank_u_3d::SimEventKind::GiantStomp) {
+                ++shield_stomp_events;
+            } else if (ev.kind == tank_u_3d::SimEventKind::SteelHit) {
+                ++shield_steel_hits;
+            }
+        }
+        if (shield_stomp_events != 0U || shield_steel_hits == 0U ||
+            st.giant.stomp_cooldown <= 0.0F || !reg.valid(p1)) {
+            std::fprintf(stderr,
+                         "Shield-only stomp fired GiantStomp or missed SteelHit (stomp=%u steel=%u cd=%.2f)\n",
+                         shield_stomp_events, shield_steel_hits, st.giant.stomp_cooldown);
+            return 152;
+        }
+
+        // Verify disconnected-player AI autopilot targets Giant when zero escort tanks remain.
+        st.player_autopilot[0] = true;
+        st.giant.sim_pos = {160.0F, 96.0F};
+        st.giant.stagger_timer = 10.0F;
+        reg.get<wope::components::TransformComponent>(p1).position = {48.0F, 88.0F, 0.0F};
+        reg.get<tank_u_3d::TankComponent>(p1).facing = tank_u_3d::Direction::Left;
+        reg.get<tank_u_3d::PlayerTankComponent>(p1).ai_turn_timer = 0.0F;
+        reg.get<tank_u_3d::PlayerTankComponent>(p1).ai_fire_timer = 0.0F;
+
+        bool aimed_right_toward_giant = false;
+        for (wope::u32 t = 47U; t < 110U; ++t) {
+            sim.advance_tick(t, idle);
+            (void)sim.drain_sim_events();
+            if (reg.valid(p1) &&
+                reg.get<tank_u_3d::TankComponent>(p1).facing == tank_u_3d::Direction::Right) {
+                aimed_right_toward_giant = true;
+                break;
+            }
+        }
+        if (!aimed_right_toward_giant) {
+            std::fprintf(stderr, "Disconnected autopilot player failed to target Giant on Stage 4\n");
+            return 153;
+        }
+    }
+
+    // Part B: 2P Stage 4 loopback rollback match with latency/jitter/loss -> zero desync.
+    {
+        constexpr wope::u32 kPeerCount = 2U;
+        constexpr wope::u32 kTargetTicks = 300U;
+        const std::array<wope::net::PeerId, kPeerCount> peer_ids = {101U, 202U};
+
+        wope::net::LoopbackNetwork net{wope::net::SimulatedLinkConfig{
+            .base_latency_ms = 55U,
+            .jitter_ms = 20U,
+            .packet_loss_rate = 0.10F,
+            .rng_seed = 0x57A6E400ULL,
+        }};
+
+        const wope::net::SessionConfig sess_cfg{
+            .max_players = tank_u_3d::kMaxPlayers,
+            .input_delay = 2U,
+            .max_rollback_frames = 12U,
+            .checksum_interval = 30U,
+            .heartbeat_interval_s = 0.5F,
+            .disconnect_timeout_s = 8.0F,
+        };
+
+        std::array<std::unique_ptr<wope::net::LoopbackTransport>, kPeerCount> transports{};
+        std::array<std::unique_ptr<wope::net::SessionManager>, kPeerCount> sessions{};
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            transports[p] = std::make_unique<wope::net::LoopbackTransport>(net, peer_ids[p]);
+            sessions[p] = std::make_unique<wope::net::SessionManager>(*transports[p], sess_cfg);
+        }
+
+        if (!sessions[0]->create_room("STG4") || !sessions[1]->join_room(peer_ids[0], "STG4")) {
+            return 154;
+        }
+        for (wope::u32 step = 0U; step < 300U; ++step) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+                sessions[p]->update(0.016F);
+            }
+            if (sessions[0]->occupied_count() == kPeerCount &&
+                sessions[1]->state() == wope::net::SessionState::Lobby) {
+                break;
+            }
+        }
+        sessions[0]->set_lobby_stage(3U);
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            sessions[p]->set_local_ready(true);
+        }
+        for (wope::u32 step = 0U; step < 300U; ++step) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+                sessions[p]->update(0.016F);
+            }
+            if (sessions[0]->all_ready() && sessions[1]->stage_id() == 3U) {
+                break;
+            }
+        }
+        const wope::u64 match_seed = tank_u_3d::encode_match_seed(3U, 0x57A6E4D300ULL);
+        if (!sessions[0]->start_match(match_seed)) {
+            return 155;
+        }
+        for (wope::u32 step = 0U; step < 300U; ++step) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+                sessions[p]->update(0.016F);
+            }
+            if (sessions[0]->state() == wope::net::SessionState::InGame &&
+                sessions[1]->state() == wope::net::SessionState::InGame) {
+                break;
+            }
+        }
+
+        struct PeerRig {
+            wope::ecs::World world{};
+            entt::entity state_e{entt::null};
+            std::unique_ptr<tank_u_3d::TankU3DSimulation> sim{};
+            std::unique_ptr<wope::net::RollbackSession> rb{};
+        };
+        std::array<std::unique_ptr<PeerRig>, kPeerCount> rigs{};
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            const wope::net::RollbackConfig rb_cfg = sessions[p]->build_rollback_config();
+            auto rig = std::make_unique<PeerRig>();
+            rig->state_e = rig->world.create_entity();
+            rig->world.registry().emplace<tank_u_3d::TankU3DStateComponent>(rig->state_e);
+            rig->sim = std::make_unique<tank_u_3d::TankU3DSimulation>(rig->world.registry());
+            rig->sim->reset_match(
+                tank_u_3d::TankU3DSimConfig{
+                    .stage_index = sessions[p]->stage_id(),
+                    .match_seed = sessions[p]->match_seed(),
+                    .is_multiplayer = true,
+                    .human_count = rb_cfg.player_count,
+                    .local_player_slot = rb_cfg.local_player_index,
+                    .start_phase = tank_u_3d::GamePhase::Playing,
+                },
+                rig->state_e);
+            rig->rb = std::make_unique<wope::net::RollbackSession>(*rig->sim, *transports[p], rb_cfg);
+            rigs[p] = std::move(rig);
+        }
+
+        for (wope::u32 iter = 0U; iter < 1600U; ++iter) {
+            net.advance_time_ms(16U);
+            bool all_done = true;
+            for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+                if (iter < 30U) {
+                    sessions[p]->update(0.016F);
+                }
+                const wope::u32 cur = rigs[p]->rb->stats().current_tick;
+                if (cur < kTargetTicks) {
+                    all_done = false;
+                    (void)rigs[p]->rb->advance_frame(make_test_tank_input(p, cur));
+                } else {
+                    rigs[p]->rb->poll_network();
+                }
+            }
+            if (all_done) {
+                break;
+            }
+        }
+        for (wope::u32 flush = 0U; flush < 40U; ++flush) {
+            net.advance_time_ms(16U);
+            for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+                rigs[p]->rb->poll_network();
+            }
+        }
+
+        for (wope::u32 p = 0U; p < kPeerCount; ++p) {
+            const auto& st = rigs[p]->rb->stats();
+            if (st.current_tick != kTargetTicks || st.desync_count != 0U) {
+                return 156;
+            }
+        }
+        if (wope::net::compute_simulation_hash(*rigs[0]->sim) !=
+            wope::net::compute_simulation_hash(*rigs[1]->sim)) {
+            return 157;
+        }
+    }
+    return 0;
+}
+
+int test_same_stage_restart_fx_and_corrupt_snapshot_rejection() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    tank_u_3d::TankU3DRenderer ren{};
+    ren.initialize(tank_u_3d::kViewportWidth, tank_u_3d::kViewportHeight);
+
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 3U,
+            .match_seed = 0ULL,
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    const std::array<wope::PlayerInputFrame, 1> idle{};
+    for (wope::u32 t = 0U; t < 60U; ++t) {
+        sim.advance_tick(t, idle);
+        ren.consume_sim_events(sim.drain_sim_events());
+        ren.update(1.0F / 60.0F, reg, reg.get<tank_u_3d::TankU3DStateComponent>(state_e));
+    }
+
+    // Seed active particles, decals, destructions, and shockwaves on Stage 4 (index 3).
+    const std::array<tank_u_3d::SimEvent, 2> seed_fx = {{
+        tank_u_3d::SimEvent{.kind = tank_u_3d::SimEventKind::BrickDestroyed,
+                            .sim_pos = {96.0F, 96.0F}},
+        tank_u_3d::SimEvent{.kind = tank_u_3d::SimEventKind::BarrelExplosion,
+                            .sim_pos = {88.0F, 88.0F}},
+    }};
+    ren.consume_sim_events(seed_fx);
+    if (ren.active_particle_count() == 0U || ren.active_decal_count() == 0U ||
+        ren.active_destruction_count() == 0U || ren.active_shockwave_count() == 0U) {
+        return 160;
+    }
+
+    // Verify pausing freezes TankU3DRenderer::update cleanly (anim_time & active FX stay fixed).
+    auto& st = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    st.phase = tank_u_3d::GamePhase::Paused;
+    const wope::f32 paused_time = ren.anim_time();
+    const wope::usize paused_particles = ren.active_particle_count();
+    const wope::usize paused_destructions = ren.active_destruction_count();
+    for (int i = 0; i < 15; ++i) {
+        ren.update(1.0F / 60.0F, reg, st);
+    }
+    if (ren.anim_time() != paused_time || ren.active_particle_count() != paused_particles ||
+        ren.active_destruction_count() != paused_destructions) {
+        std::fprintf(stderr, "Renderer did not freeze during GamePhase::Paused\n");
+        return 161;
+    }
+    st.phase = tank_u_3d::GamePhase::Playing;
+
+    // Same-stage restart (3 -> 3) must emit StageStart and clear all renderer FX.
+    sim.advance_to_stage(3U, false);
+    ren.consume_sim_events(sim.drain_sim_events());
+    if (ren.active_particle_count() != 0U || ren.active_decal_count() != 0U ||
+        ren.active_destruction_count() != 0U || ren.active_shockwave_count() != 0U) {
+        std::fprintf(stderr, "Same-stage restart (3->3) did not clear renderer FX\n");
+        return 162;
+    }
+
+    // Verify barrel chain-blast destroying an adjacent non-barrel prop awards score & explosion.
+    auto& st2 = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    st2.phase = tank_u_3d::GamePhase::Playing;
+    st2.score = 0U;
+    st2.player_scores.fill(0U);
+    st2.props.clear();
+    st2.props.push_back(tank_u_3d::DestructibleProp{
+        .sim_id = tank_u_3d::alloc_sim_id(st2),
+        .kind = tank_u_3d::PropKind::ExplosiveBarrel,
+        .sim_pos = {60.0F, 96.0F},
+        .half_size = 5.0F,
+        .hp = 1,
+        .max_hp = 1,
+        .alive = true,
+    });
+    st2.props.push_back(tank_u_3d::DestructibleProp{
+        .sim_id = tank_u_3d::alloc_sim_id(st2),
+        .kind = tank_u_3d::PropKind::WatchTower,
+        .sim_pos = {76.0F, 96.0F},  // dist 16 <= 30 + 6 blast reach
+        .half_size = 6.0F,
+        .hp = 2,
+        .max_hp = 2,
+        .alive = true,
+    });
+    const tank_u_3d::BulletComponent barrel_shot{
+        .sim_id = tank_u_3d::alloc_sim_id(st2),
+        .dir = tank_u_3d::Direction::Right,
+        .speed = 180.0F,
+        .from_player = true,
+        .owner_sim_id = 0U,
+        .owner_player_index = 0U,
+        .alive = true,
+    };
+    (void)tank_u_3d::create_bullet_entity(reg, barrel_shot, {50.0F, 94.0F, 0.0F});
+    for (wope::u32 t = 0U; t < 8U; ++t) {
+        sim.advance_tick(t, idle);
+        (void)sim.drain_sim_events();
+    }
+    if (st2.props[0].alive || st2.props[1].alive || st2.score < 200U ||
+        st2.player_scores[0] < 200U) {
+        std::fprintf(stderr, "Barrel blast did not award score parity for WatchTower (score=%u)\n",
+                     st2.score);
+        return 163;
+    }
+
+    // Corrupt kSnapshotVersion and out-of-range PropKind snapshots must be cleanly rejected
+    // without mutating live simulation state.
+    const wope::u64 live_hash = wope::net::compute_simulation_hash(sim);
+    std::vector<wope::u8> snap_a{};
+    {
+        wope::net::ByteWriter w{snap_a};
+        sim.save_state(w);
+    }
+    if (snap_a.empty()) {
+        return 164;
+    }
+
+    // 1. Corrupt snapshot version byte (offset 0).
+    std::vector<wope::u8> bad_ver = snap_a;
+    bad_ver[0] = static_cast<wope::u8>(bad_ver[0] ^ 0xFFU);
+    {
+        wope::net::ByteReader r{bad_ver};
+        if (sim.load_state(r) || wope::net::compute_simulation_hash(sim) != live_hash) {
+            std::fprintf(stderr, "Corrupt kSnapshotVersion snapshot was not cleanly rejected\n");
+            return 165;
+        }
+    }
+
+    // 2. Locate props[0].kind byte deterministically by toggling props[0].kind and diffing snapshots,
+    //    then set it to PropKind::Count (out of range) and verify load_state rejects it cleanly.
+    const tank_u_3d::PropKind orig_kind = st2.props[0].kind;
+    st2.props[0].kind = tank_u_3d::PropKind::SupplyCrate;
+    std::vector<wope::u8> snap_b{};
+    {
+        wope::net::ByteWriter w{snap_b};
+        sim.save_state(w);
+    }
+    st2.props[0].kind = orig_kind;
+
+    wope::usize prop_kind_offset = snap_a.size();
+    if (snap_a.size() == snap_b.size()) {
+        for (wope::usize i = 0U; i < snap_a.size(); ++i) {
+            if (snap_a[i] != snap_b[i]) {
+                prop_kind_offset = i;
+                break;
+            }
+        }
+    }
+    if (prop_kind_offset >= snap_a.size()) {
+        return 166;
+    }
+
+    std::vector<wope::u8> bad_prop = snap_a;
+    bad_prop[prop_kind_offset] = static_cast<wope::u8>(tank_u_3d::PropKind::Count);
+    {
+        wope::net::ByteReader r{bad_prop};
+        if (sim.load_state(r) || wope::net::compute_simulation_hash(sim) != live_hash) {
+            std::fprintf(stderr, "Out-of-range PropKind snapshot was not cleanly rejected\n");
+            return 167;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1112,6 +1782,18 @@ int main() {
         return rc;
     }
     if (const int rc = test_stage4_headless_rendering_and_vfx(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_tank_vs_giant_solid_blocking(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_giant_steel_corner_navigation(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_stage4_coop_stomp_shield_and_rollback(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_same_stage_restart_fx_and_corrupt_snapshot_rejection(); rc != 0) {
         return rc;
     }
     return 0;

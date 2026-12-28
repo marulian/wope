@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include <entt/entity/registry.hpp>
 
 #include "wope/ecs/components/tilemap.hpp"
@@ -723,14 +724,18 @@ void TankU3DRenderer::consume_sim_events(std::span<const SimEvent> events) {
 
 void TankU3DRenderer::update(wope::f32 dt, const entt::registry& registry,
                              const TankU3DStateComponent& state) {
-    const wope::f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
-    anim_time_ += safe_dt;
-
     if (stage_cached_ && cached_stage_index_ != state.stage_index) {
         clear_fx();
     }
     cached_stage_index_ = state.stage_index;
     stage_cached_ = true;
+
+    if (state.phase == GamePhase::Paused) {
+        return;
+    }
+
+    const wope::f32 safe_dt = std::clamp(dt, 0.0F, 0.1F);
+    anim_time_ += safe_dt;
 
     // Track local player position for camera follow & Giant proximity danger/shake.
     wope::Vec3 follow_world{};
@@ -1051,11 +1056,11 @@ void TankU3DRenderer::render_active_destructions() {
         const wope::f32 t = entry.anim.collapse_t;
         const wope::f32 tilt = entry.anim.tilt_angle();
         const wope::f32 squash_y = entry.anim.squash_y();
-        const wope::f32 off_y = std::max(-0.18F, entry.anim.offset_y());
+        const wope::f32 off_y = std::max(0.0F, entry.anim.offset_y());
         const wope::f32 fall_yaw = entry.anim.fall_yaw();
 
         const wope::Mat4 m =
-            wope::mat4_translation({entry.world_pos.x, std::max(0.0F, off_y), entry.world_pos.z}) *
+            wope::mat4_translation({entry.world_pos.x, off_y, entry.world_pos.z}) *
             wope::mat4_rotation_y(fall_yaw) * wope::mat4_rotation_x(tilt) *
             wope::mat4_scale({1.0F + 0.14F * t, squash_y, 1.0F + 0.14F * t});
 
@@ -1642,7 +1647,8 @@ void TankU3DRenderer::render(const entt::registry& registry, const TankU3DStateC
     rasterizer_.apply_bayer_vignette((state.stage_index == 3U) ? 0.26F : 0.14F,
                                      wope::Color{10U, 10U, 16U, 255U}, 0.56F);
 
-    if (pursuit_danger_01_ > 0.05F && state.giant.active && state.giant.alive) {
+    if (state.phase == GamePhase::Playing && pursuit_danger_01_ > 0.05F &&
+        state.giant.active && state.giant.alive) {
         const wope::f32 pulse = 0.65F + 0.35F * std::sin(anim_time_ * (7.0F + 6.0F * pursuit_danger_01_));
         rasterizer_.apply_bayer_vignette(pursuit_danger_01_ * 0.40F * pulse,
                                          wope::Color{165U, 22U, 28U, 255U}, 0.74F);

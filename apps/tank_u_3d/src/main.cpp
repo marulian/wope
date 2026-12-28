@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "tu3d_assets.hpp"
 #include "tu3d_components.hpp"
@@ -144,7 +145,9 @@ protected:
         {
             const auto& pre_state = reg.get<tank_u_3d::TankU3DStateComponent>(state_entity_);
             online_.update(dt, static_cast<wope::u32>(pre_state.phase), sp_tick_);
-            renderer3d_.update(dt, reg, pre_state);
+            if (pre_state.phase != tank_u_3d::GamePhase::Paused) {
+                renderer3d_.update(dt, reg, pre_state);
+            }
         }
 
         if (input().is_key_pressed(wope::KeyCode::Escape)) {
@@ -335,28 +338,24 @@ protected:
              static_cast<wope::f32>(tank_u_3d::kViewportHeight) + 2.0F},
             tank_u_3d::kColFrameBorder);
 
-        (void)viewport3d_.present(
-            renderer(), renderer3d_.rasterizer(),
-            wope::RectF{static_cast<wope::f32>(tank_u_3d::kViewportX),
-                        static_cast<wope::f32>(tank_u_3d::kViewportY),
-                        static_cast<wope::f32>(tank_u_3d::kViewportWidth),
-                        static_cast<wope::f32>(tank_u_3d::kViewportHeight)});
+        const wope::RectF viewport_rect{
+            static_cast<wope::f32>(tank_u_3d::kViewportX),
+            static_cast<wope::f32>(tank_u_3d::kViewportY),
+            static_cast<wope::f32>(tank_u_3d::kViewportWidth),
+            static_cast<wope::f32>(tank_u_3d::kViewportHeight),
+        };
+        (void)viewport3d_.present(renderer(), renderer3d_.rasterizer(), viewport_rect);
 
-        // Pursuit Danger Screen SFX when the Giant Colossus closes in!
-        if (state.giant.active && state.giant.alive && state.phase == tank_u_3d::GamePhase::Playing) {
+        // Pursuit speedlines clipped strictly to the 3D viewport (the crimson Bayer danger
+        // vignette is already rendered inside the 3D viewport post-FX pass).
+        if (state.giant.active && state.giant.alive &&
+            state.phase == tank_u_3d::GamePhase::Playing) {
             const wope::f32 danger = renderer3d_.pursuit_danger_01();
-            if (danger > 0.05F) {
-                wope::fx::draw_screen_danger_vignette(
-                    renderer(), static_cast<wope::i32>(tank_u_3d::kScreenWidth),
-                    static_cast<wope::i32>(tank_u_3d::kScreenHeight), danger,
-                    renderer3d_.anim_time(), wope::Color{224U, 32U, 36U, 255U});
-            }
             if (danger > 0.35F) {
                 const wope::f32 speed_i = std::clamp((danger - 0.35F) / 0.65F, 0.0F, 1.0F);
-                wope::fx::draw_screen_speedlines(
-                    renderer(), static_cast<wope::i32>(tank_u_3d::kScreenWidth),
-                    static_cast<wope::i32>(tank_u_3d::kScreenHeight), speed_i,
-                    renderer3d_.anim_time(), wope::Color{255U, 198U, 174U, 255U});
+                wope::fx::draw_screen_speedlines(renderer(), viewport_rect, speed_i,
+                                                 renderer3d_.anim_time(),
+                                                 wope::Color{255U, 198U, 174U, 255U});
             }
         }
 
