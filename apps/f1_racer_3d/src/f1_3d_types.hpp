@@ -49,7 +49,8 @@ inline constexpr wope::f32 kOverpassDeckThickness = 0.40F;
 
     // Refine discrete grid spline_s by projecting onto the local spline tangent for buttery-smooth ramps.
     const f1_racer::SplineSample base_smp = track.sample_at_distance(tq.spline_s);
-    const wope::f32 along = wope::dot(sim_pos - base_smp.pos, base_smp.tangent);
+    const wope::f32 raw_along = wope::dot(sim_pos - base_smp.pos, base_smp.tangent);
+    const wope::f32 along = (raw_along < -12.0F) ? -12.0F : (raw_along > 12.0F ? 12.0F : raw_along);
     const wope::f32 exact_s = tq.spline_s + along;
     const f1_racer::SplineSample smp = track.sample_at_distance(exact_s);
     const wope::f32 deck_y = sample_deck_y(smp);

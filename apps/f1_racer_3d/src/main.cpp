@@ -1207,13 +1207,11 @@ private:
         const wope::f32 sx = (mw - 10.0F) / static_cast<wope::f32>(f1_racer::kTrackWidth);
         const wope::f32 sy = (mh - 10.0F) / static_cast<wope::f32>(f1_racer::kTrackHeight);
         const wope::usize n = track_.samples.size();
-        // Ground-layer track outline first.
-        for (wope::usize i = 0U; i < n; i += 4U) {
+        // Ground-layer track outline first (exact complementary predicate to overpass loop -> zero gaps).
+        for (wope::usize i = 0U; i < n; i += 2U) {
             const auto& sa = track_.samples[i];
-            const auto& sb = track_.samples[(i + 4U) % n];
-            if (track_.has_overpass &&
-                (sa.layer == f1_racer::kTrackLayerOverpass ||
-                 sb.layer == f1_racer::kTrackLayerOverpass)) {
+            const auto& sb = track_.samples[(i + 2U) % n];
+            if (track_.has_overpass && (sa.elevation > 0.001F || sb.elevation > 0.001F)) {
                 continue;
             }
             renderer().draw_line({mx + 5.0F + sa.pos.x * sx, my + 5.0F + sa.pos.y * sy},
