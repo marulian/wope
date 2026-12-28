@@ -806,6 +806,52 @@ void test_fps_invariant_fx_and_smooth_bridge_elevation() {
     CHECK(max_bridge_step < 0.06F);
 }
 
+void test_3d_speed_based_camera_zoom() {
+    HeadlessRaceFixture fix{};
+    fix.setup(f1_racer::CircuitId::Monza, f1_racer::WeatherType::Sunshine,
+              f1_racer::RacePhase::Racing, false, 1U, f1_racer::kPlayerStartSlot);
+    f1_racer_3d::F1Racer3DRenderer ren{};
+    ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    ren.load_circuit(fix.track, f1_racer::WeatherType::Sunshine, true);
+
+    auto& st = fix.reg.get<f1_racer::RaceStateComponent>(fix.state_e);
+    const entt::entity local_car = fix.cars[f1_racer::kPlayerStartSlot];
+
+    // Initial stationary snap starts slightly zoomed in (> 1.0x) with closer camera distance.
+    ren.snap_all();
+    ren.update(1.0F / 60.0F, fix.reg, fix.track, st, local_car);
+    CHECK(std::abs(ren.zoom() - f1_racer::kSpeedZoomStartZoom) < 1.0e-4F);
+    CHECK(ren.zoom() > 1.0F);
+    const auto cam_start = ren.camera_rig().build_camera(1.0F);
+    const wope::f32 start_dist = wope::length(cam_start.eye - cam_start.target);
+
+    // Accelerating with gas + ERS zooms out smoothly and increases camera distance to show upcoming track.
+    wope::PlayerInputFrame gas{};
+    gas.buttons = f1_racer::kInputBtnGas | f1_racer::kInputBtnErs;
+    for (wope::u32 tick = 0U; tick < 120U; ++tick) {
+        ren.capture_previous_state(fix.reg);
+        fix.sim.advance_tick(tick, std::span<const wope::PlayerInputFrame>(&gas, 1U));
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, local_car);
+    }
+    const wope::f32 fast_zoom = ren.zoom();
+    const auto cam_fast = ren.camera_rig().build_camera(1.0F);
+    const wope::f32 fast_dist = wope::length(cam_fast.eye - cam_fast.target);
+    CHECK(fast_zoom < 0.92F);
+    CHECK(fast_zoom >= f1_racer::kMinCameraZoom);
+    CHECK(fast_dist > start_dist + 4.0F);
+
+    // Coming to a stop zooms back in toward kSpeedZoomStartZoom.
+    auto& p_phys = fix.reg.get<f1_racer::CarPhysicsComponent>(local_car);
+    p_phys.velocity = {0.0F, 0.0F};
+    p_phys.forward_speed = 0.0F;
+    for (wope::u32 tick = 0U; tick < 90U; ++tick) {
+        ren.capture_previous_state(fix.reg);
+        ren.update(1.0F / 60.0F, fix.reg, fix.track, st, local_car);
+    }
+    CHECK(ren.zoom() > fast_zoom + 0.15F);
+    CHECK(ren.zoom() <= f1_racer::kSpeedZoomStartZoom + 1.0e-4F);
+}
+
 }  // namespace
 
 int main() {
@@ -816,12 +862,13 @@ int main() {
     test_3d_overpass_bridges_and_ramps();
     test_high_fps_interpolation_and_camera_phase_lock();
     test_fps_invariant_fx_and_smooth_bridge_elevation();
+    test_3d_speed_based_camera_zoom();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "wope_f1_racer_3d_test FAILED (%d failures)\n", g_failures);
         return EXIT_FAILURE;
     }
     std::printf(
-        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, high-FPS interpolation, camera phase-lock, pause, AI takeover & rollback verified)\n");
+        "wope_f1_racer_3d_test PASSED (all 12 3D circuits, 3D overpasses/ramps, perspective, FX, high-FPS interpolation, camera phase-lock, speed zoom, pause, AI takeover & rollback verified)\n");
     return EXIT_SUCCESS;
 }

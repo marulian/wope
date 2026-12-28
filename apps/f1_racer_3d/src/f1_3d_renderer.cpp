@@ -291,6 +291,8 @@ void F1Racer3DRenderer::snap_camera_to_state(const entt::registry& registry,
         const auto& tf = registry.get<const wope::components::TransformComponent>(local_car);
         const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(local_car);
         const wope::Vec2 local_sim{tf.position.x, tf.position.y};
+        const wope::f32 speed = wope::length(phys.velocity);
+        zoom_ = f1_racer::compute_speed_camera_zoom(speed);
         smooth_focus_y_ = world_deck_y(track, local_sim, phys.layer) + 0.25F;
         smooth_look_ahead_ = {
             std::clamp(phys.velocity.x * 0.20F * kWorldScale, -4.6F, 4.6F),
@@ -695,6 +697,8 @@ void F1Racer3DRenderer::fixed_update(wope::f32 fixed_dt, const entt::registry& r
             const auto& tf = registry.get<const wope::components::TransformComponent>(local_car);
             const auto& phys = registry.get<const f1_racer::CarPhysicsComponent>(local_car);
             const wope::Vec2 local_sim{tf.position.x, tf.position.y};
+            const wope::f32 speed = wope::length(phys.velocity);
+            zoom_ = f1_racer::step_speed_camera_zoom(zoom_, speed, step_dt);
             const wope::f32 target_focus_y = world_deck_y(track, local_sim, phys.layer) + 0.25F;
             const wope::Vec3 target_ahead{
                 std::clamp(phys.velocity.x * 0.20F * kWorldScale, -4.6F, 4.6F),

@@ -2856,6 +2856,127 @@ int test_overpass_bridge_layers() {
     return 0;
 }
 
+int test_speed_based_camera_zoom() {
+    // Starts slightly zoomed in at standstill and monotonically zooms out toward kMinCameraZoom.
+    const wope::f32 z0 = f1_racer::compute_speed_camera_zoom(0.0F);
+    const wope::f32 z_deadzone = f1_racer::compute_speed_camera_zoom(f1_racer::kSpeedZoomMinSpeed);
+    const wope::f32 z_low = f1_racer::compute_speed_camera_zoom(60.0F);
+    const wope::f32 z_mid = f1_racer::compute_speed_camera_zoom(125.0F);
+    const wope::f32 z_fast = f1_racer::compute_speed_camera_zoom(185.0F);
+    const wope::f32 z_ers = f1_racer::compute_speed_camera_zoom(f1_racer::kSpeedZoomMaxSpeed);
+    const wope::f32 z_over = f1_racer::compute_speed_camera_zoom(400.0F);
+
+    if (std::abs(z0 - f1_racer::kSpeedZoomStartZoom) > 1.0e-5F || z0 <= 1.0F) {
+        return 200;
+    }
+    if (std::abs(z_deadzone - z0) > 1.0e-5F) {
+        return 201;
+    }
+    if (!(z0 > z_low && z_low > z_mid && z_mid > z_fast && z_fast > z_ers)) {
+        return 202;
+    }
+    if (std::abs(z_ers - f1_racer::kMinCameraZoom) > 1.0e-5F ||
+        std::abs(z_over - f1_racer::kMinCameraZoom) > 1.0e-5F) {
+        return 203;
+    }
+    // Symmetric for reverse speed & safe for non-finite inputs.
+    if (std::abs(f1_racer::compute_speed_camera_zoom(-125.0F) - z_mid) > 1.0e-5F) {
+        return 204;
+    }
+    if (std::abs(f1_racer::compute_speed_camera_zoom(std::numeric_limits<wope::f32>::quiet_NaN()) -
+                 f1_racer::kSpeedZoomStartZoom) > 1.0e-5F) {
+        return 205;
+    }
+
+    // Asymmetric smoothing: zooming out responds faster than zooming back in.
+    const wope::f32 step_out =
+        f1_racer::step_speed_camera_zoom(f1_racer::kSpeedZoomStartZoom, 215.0F, 0.10F);
+    const wope::f32 step_in =
+        f1_racer::step_speed_camera_zoom(f1_racer::kSpeedZoomMinZoom, 0.0F, 0.10F);
+    const wope::f32 delta_out = f1_racer::kSpeedZoomStartZoom - step_out;
+    const wope::f32 delta_in = step_in - f1_racer::kSpeedZoomMinZoom;
+    if (!(delta_out > delta_in && delta_in > 0.0F)) {
+        return 206;
+    }
+    if (std::abs(f1_racer::step_speed_camera_zoom(f1_racer::kSpeedZoomStartZoom, 215.0F, 0.0F) -
+                 f1_racer::kMinCameraZoom) > 1.0e-5F) {
+        return 207;
+    }
+
+    // End-to-end 2D CarVisualSyncSystem drives CameraComponent::zoom from player speed.
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto track = f1_racer::build_track(f1_racer::CircuitId::Monza);
+    const auto state_e = world.create_entity();
+    auto& st = reg.emplace<f1_racer::RaceStateComponent>(state_e);
+    st.phase = f1_racer::RacePhase::Racing;
+    st.destructibles_broken.assign(track.destructibles.size(), 0U);
+
+    const auto cam_e = world.create_entity();
+    reg.emplace<wope::components::TransformComponent>(cam_e);
+    auto& cam = reg.emplace<wope::components::CameraComponent>(
+        cam_e, wope::components::CameraComponent{
+                   .zoom = f1_racer::kDefaultCameraZoom,
+                   .min_zoom = f1_racer::kMinCameraZoom,
+                   .max_zoom = f1_racer::kMaxCameraZoom,
+                   .is_primary = true,
+               });
+    auto& follow = reg.emplace<wope::components::CameraFollow2DComponent>(cam_e);
+    follow.snap_next_frame = true;
+
+    std::array<entt::entity, f1_racer::kCarCount> cars{};
+    spawn_cars(world, track, false, cars);
+    const entt::entity player_e = cars[f1_racer::kPlayerStartSlot];
+    for (auto car_e : cars) {
+        reg.emplace<wope::components::SpriteComponent>(car_e);
+    }
+
+    f1_racer::CarVisualSyncSystem vis{state_e, cam_e};
+    vis.set_track(&track);
+
+    // Frame 1 stationary snap: zoomed in at kSpeedZoomStartZoom.
+    vis.update(reg, 1.0F / 60.0F);
+    follow.snap_next_frame = false;
+    if (std::abs(cam.zoom - f1_racer::kSpeedZoomStartZoom) > 1.0e-4F) {
+        return 208;
+    }
+
+    // High-speed cruise zooms out smoothly below 1.0x toward kMinCameraZoom.
+    auto& p_phys = reg.get<f1_racer::CarPhysicsComponent>(player_e);
+    p_phys.velocity = {205.0F, 0.0F};
+    p_phys.forward_speed = 205.0F;
+    wope::f32 prev_zoom = cam.zoom;
+    for (int i = 0; i < 60; ++i) {
+        vis.update(reg, 1.0F / 60.0F);
+        if (cam.zoom > prev_zoom + 1.0e-5F || cam.zoom < f1_racer::kMinCameraZoom - 1.0e-5F) {
+            return 209;
+        }
+        prev_zoom = cam.zoom;
+    }
+    if (cam.zoom >= 0.85F) {
+        return 210;
+    }
+
+    // Braking to a stop smoothly zooms back in.
+    const wope::f32 high_speed_zoom = cam.zoom;
+    p_phys.velocity = {0.0F, 0.0F};
+    p_phys.forward_speed = 0.0F;
+    for (int i = 0; i < 90; ++i) {
+        vis.update(reg, 1.0F / 60.0F);
+    }
+    if (!(cam.zoom > high_speed_zoom + 0.25F && cam.zoom <= f1_racer::kSpeedZoomStartZoom + 1.0e-4F)) {
+        return 211;
+    }
+
+    // Snap flag immediately resets to exact target speed zoom.
+    follow.snap_next_frame = true;
+    vis.update(reg, 1.0F / 60.0F);
+    if (std::abs(cam.zoom - f1_racer::kSpeedZoomStartZoom) > 1.0e-4F) {
+        return 212;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -2908,6 +3029,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_weather_system(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_speed_based_camera_zoom(); rc != 0) {
         return rc;
     }
     return 0;

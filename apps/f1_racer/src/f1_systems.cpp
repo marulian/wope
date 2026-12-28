@@ -1729,6 +1729,16 @@ void CarVisualSyncSystem::update(entt::registry& registry, wope::f32 dt) {
                 std::clamp(phys.velocity.x * 0.24F, -38.0F, 38.0F),
                 std::clamp(phys.velocity.y * 0.24F, -28.0F, 28.0F),
             };
+            if (auto* cam = registry.try_get<wope::components::CameraComponent>(camera_entity_);
+                cam != nullptr) {
+                const wope::f32 speed = wope::length(phys.velocity);
+                const wope::f32 min_z = std::max(0.05F, cam->min_zoom);
+                const wope::f32 max_z = std::max(min_z, cam->max_zoom);
+                const wope::f32 next_zoom = follow.snap_next_frame
+                                                ? compute_speed_camera_zoom(speed)
+                                                : step_speed_camera_zoom(cam->zoom, speed, dt);
+                cam->zoom = std::clamp(next_zoom, min_z, max_z);
+            }
         }
     }
 

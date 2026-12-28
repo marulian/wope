@@ -283,9 +283,6 @@ protected:
             audio_.set_muted(state.muted);
         }
 
-        // Camera zoom (+ / - / 0 / scroll wheel).
-        handle_zoom_input(reg);
-
         const bool confirm_pressed = input().is_key_pressed(wope::KeyCode::Enter) ||
                                      input().is_gamepad_pressed(0U, wope::GamepadButton::Start);
         const bool action_pressed = confirm_pressed ||
@@ -749,14 +746,6 @@ private:
         }
     }
 
-    void handle_zoom_input(entt::registry& reg) {
-        if (!reg.valid(camera_entity_)) {
-            return;
-        }
-        auto& cam = reg.get<wope::components::CameraComponent>(camera_entity_);
-        (void)wope::systems::apply_camera_zoom_input(input(), cam, f1_racer::kDefaultCameraZoom);
-    }
-
     void on_sfx(const f1_racer::SfxEvent& event) {
         using wope::SynthWaveform;
         switch (event.id) {
@@ -1205,6 +1194,10 @@ private:
             follow.shake_timer = 0.0F;
             follow.shake_max_duration = 0.0F;
             follow.shake_intensity = 0.0F;
+            if (auto* cam = reg.try_get<wope::components::CameraComponent>(camera_entity_);
+                cam != nullptr) {
+                cam->zoom = f1_racer::kSpeedZoomStartZoom;
+            }
             wope::systems::Camera2DSystem cam_once{};
             cam_once.update(reg, 0.0F);
         }
