@@ -190,6 +190,17 @@ int test_3d_perspective_rendering_all_stages() {
     tank_u_3d::TankU3DRenderer ren{};
     ren.initialize(tank_u_3d::kViewportWidth, tank_u_3d::kViewportHeight);
 
+    if (tank_u_3d::kScreenWidth != 640U || tank_u_3d::kScreenHeight != 480U ||
+        tank_u_3d::kWindowScale != 2U || tank_u_3d::kViewportWidth != 512U ||
+        tank_u_3d::kViewportHeight != 432U ||
+        tank_u_3d::kViewportX + tank_u_3d::kViewportWidth >= tank_u_3d::kScreenWidth ||
+        tank_u_3d::kViewportY + tank_u_3d::kViewportHeight >= tank_u_3d::kScreenHeight ||
+        ren.color_buffer().width() != tank_u_3d::kViewportWidth ||
+        ren.color_buffer().height() != tank_u_3d::kViewportHeight) {
+        std::fprintf(stderr, "Unexpected Tank U 3D screen/viewport resolution\n");
+        return 19;
+    }
+
     for (wope::u32 s = 0U; s < tank_u_3d::kStageCount; ++s) {
         sim.reset_match(
             tank_u_3d::TankU3DSimConfig{

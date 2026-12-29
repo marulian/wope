@@ -326,7 +326,7 @@ protected:
         // Pass 1: Software-rasterize the 3D perspective battlefield into color_buffer.
         renderer3d_.render(reg, state);
 
-        // Pass 2: Composite 480x360 crisp pixel-art frame (3D viewport + armored HUD + overlays).
+        // Pass 2: Composite 640x480 crisp pixel-art frame (3D viewport + armored HUD + overlays).
         renderer().set_render_target(screen_canvas_);
         renderer().clear(tank_u_3d::kColFrameBg);
 
@@ -362,7 +362,7 @@ protected:
         render_hud(reg, state);
         render_phase_overlay(state);
 
-        // Pass 3: Letterbox the 480x360 pixel-art frame onto the output window.
+        // Pass 3: Letterbox the 640x480 pixel-art frame onto the output window.
         renderer().set_render_target({});
         renderer().clear(tank_u_3d::kColBlack);
         const wope::RectF frame = wope::compute_letterboxed_frame(
@@ -623,20 +623,32 @@ private:
     }
 
     void render_hud(const entt::registry& reg, const tank_u_3d::TankU3DStateComponent& state) {
-        // --- Top header bar (y = 0..15) ---
+        constexpr wope::f32 kVpX = static_cast<wope::f32>(tank_u_3d::kViewportX);
+        constexpr wope::f32 kVpY = static_cast<wope::f32>(tank_u_3d::kViewportY);
+        constexpr wope::f32 kVpW = static_cast<wope::f32>(tank_u_3d::kViewportWidth);
+        constexpr wope::f32 kVpH = static_cast<wope::f32>(tank_u_3d::kViewportHeight);
+        constexpr wope::f32 kVpCx = kVpX + kVpW * 0.5F;
+        constexpr wope::f32 kSbX = kVpX + kVpW + 8.0F;
+        constexpr wope::f32 kSbW =
+            static_cast<wope::f32>(tank_u_3d::kScreenWidth) - kSbX - kVpX;
+        constexpr wope::f32 kSbCx = kSbX + kSbW * 0.5F;
+        constexpr wope::f32 kHeaderY = 6.0F;
+        constexpr wope::f32 kBottomY = kVpY + kVpH + 10.0F;
+
+        // --- Top header bar (y = 0..19) ---
         const wope::u32 hud_player_count =
             (state.phase == tank_u_3d::GamePhase::MultiplayerLobby && online_.session() != nullptr)
                 ? std::max(1U, online_.session()->occupied_count())
                 : state.active_player_count;
         char score_buf[32]{};
         std::snprintf(score_buf, sizeof(score_buf), "%uP %06u", hud_player_count, state.score);
-        wope::draw_pixel_text(renderer(), {10.0F, 5.0F}, score_buf, tank_u_3d::kColWhite, 1);
+        wope::draw_pixel_text(renderer(), {kVpX, kHeaderY}, score_buf, tank_u_3d::kColWhite, 1);
 
         char title_buf[48]{};
         std::snprintf(title_buf, sizeof(title_buf), "STAGE %u: %s", state.stage_index + 1U,
                       tu_sim_.stage_name());
-        wope::ui::draw_centered_text(renderer(), 200.0F, 5.0F, title_buf, tank_u_3d::kColGoldLight,
-                                     1);
+        wope::ui::draw_centered_text(renderer(), kVpCx, kHeaderY, title_buf,
+                                     tank_u_3d::kColGoldLight, 1);
 
         if (state.is_multiplayer) {
             const bool in_lobby_phase = (state.phase == tank_u_3d::GamePhase::MultiplayerLobby);
@@ -648,56 +660,57 @@ private:
                     in_lobby_phase ? online_.local_slot() : state.local_player_index;
                 char you_buf[16]{};
                 std::snprintf(you_buf, sizeof(you_buf), "YOU:P%u", shown_slot + 1U);
-                wope::draw_pixel_text(renderer(), {342.0F, 5.0F}, you_buf,
+                wope::draw_pixel_text(renderer(), {kVpX + kVpW - 50.0F, kHeaderY}, you_buf,
                                       tank_u_3d::player_accent_color(shown_slot), 1);
             }
         }
         if (state.freeze_timer > 0.0F) {
-            wope::ui::draw_centered_text(renderer(), 436.0F, 5.0F, "FREEZE!", tank_u_3d::kColCyan,
-                                         1);
+            wope::ui::draw_centered_text(renderer(), kSbCx, kHeaderY, "FREEZE!",
+                                         tank_u_3d::kColCyan, 1);
         } else if (state.shovel_timer > 0.0F) {
-            wope::ui::draw_centered_text(renderer(), 436.0F, 5.0F, "STEEL HQ", tank_u_3d::kColGold,
-                                         1);
+            wope::ui::draw_centered_text(renderer(), kSbCx, kHeaderY, "STEEL HQ",
+                                         tank_u_3d::kColGold, 1);
         } else {
-            wope::ui::draw_centered_text(renderer(), 436.0F, 5.0F, "TANK U 3D",
+            wope::ui::draw_centered_text(renderer(), kSbCx, kHeaderY, "TANK U 3D",
                                          tank_u_3d::kColOrange, 1);
         }
 
-        // --- Right sidebar (x = 398..474, y = 16..344) ---
-        wope::ui::draw_panel(renderer(), {398.0F, 16.0F, 76.0F, 328.0F},
+        // --- Right sidebar (x = 530..630, y = 20..452) ---
+        wope::ui::draw_panel(renderer(), {kSbX, kVpY, kSbW, kVpH},
                              wope::Color{20U, 24U, 32U, 255U}, tank_u_3d::kColFrameBorder);
 
         // Enemy queue panel.
-        wope::ui::draw_centered_text(renderer(), 436.0F, 24.0F, "ENEMIES", tank_u_3d::kColOrange,
-                                     1);
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 10.0F, "ENEMIES",
+                                     tank_u_3d::kColOrange, 1);
         const wope::u32 remaining = state.enemies_remaining_to_spawn;
         for (wope::u32 i = 0U; i < remaining && i < 20U; ++i) {
             const wope::u32 col = i % 4U;
             const wope::u32 row = i / 4U;
             renderer().draw_texture(
                 hud_icons_tex_, wope::RectF{0.0F, 0.0F, 8.0F, 8.0F},
-                wope::RectF{412.0F + static_cast<wope::f32>(col * 13U),
-                            36.0F + static_cast<wope::f32>(row * 12U), 8.0F, 8.0F});
+                wope::RectF{kSbCx - 28.0F + static_cast<wope::f32>(col * 16U),
+                            kVpY + 26.0F + static_cast<wope::f32>(row * 14U), 8.0F, 8.0F});
         }
         char alive_buf[20]{};
         std::snprintf(alive_buf, sizeof(alive_buf), "ACTIVE:%u", state.enemies_alive);
-        wope::ui::draw_centered_text(renderer(), 436.0F, 102.0F, alive_buf,
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 102.0F, alive_buf,
                                      tank_u_3d::kColSilver, 1);
 
         // Divider line.
-        renderer().draw_rect_filled({404.0F, 116.0F, 64.0F, 1.0F}, tank_u_3d::kColFrameBorder);
+        renderer().draw_rect_filled({kSbX + 8.0F, kVpY + 118.0F, kSbW - 16.0F, 1.0F},
+                                    tank_u_3d::kColFrameBorder);
 
         // Player lives & tier status.
         if (state.phase != tank_u_3d::GamePhase::MultiplayerLobby) {
             if (state.active_player_count <= 1U) {
-                wope::ui::draw_centered_text(renderer(), 436.0F, 124.0F, "PLAYER 1",
+                wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 130.0F, "PLAYER 1",
                                              tank_u_3d::kColGold, 1);
                 renderer().draw_texture(hud_icons_tex_, wope::RectF{8.0F, 0.0F, 8.0F, 8.0F},
-                                        wope::RectF{420.0F, 138.0F, 8.0F, 8.0F});
+                                        wope::RectF{kSbCx - 18.0F, kVpY + 148.0F, 8.0F, 8.0F});
                 char lives_buf[16]{};
                 std::snprintf(lives_buf, sizeof(lives_buf), "x%d", std::max(0, state.lives));
-                wope::draw_pixel_text(renderer(), {434.0F, 139.0F}, lives_buf, tank_u_3d::kColWhite,
-                                      1);
+                wope::draw_pixel_text(renderer(), {kSbCx - 2.0F, kVpY + 149.0F}, lives_buf,
+                                      tank_u_3d::kColWhite, 1);
 
                 // Show local player's cannon upgrade tier.
                 wope::u32 p_tier = 0U;
@@ -708,38 +721,38 @@ private:
                 }
                 char tier_buf[16]{};
                 std::snprintf(tier_buf, sizeof(tier_buf), "TIER %u/3", p_tier);
-                wope::ui::draw_centered_text(renderer(), 436.0F, 156.0F, tier_buf,
+                wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 170.0F, tier_buf,
                                              p_tier >= 3U ? tank_u_3d::kColCyan
                                                           : tank_u_3d::kColGoldLight,
                                              1);
             } else {
-                wope::ui::draw_centered_text(renderer(), 436.0F, 122.0F, "SQUAD",
+                wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 128.0F, "SQUAD",
                                              tank_u_3d::kColGold, 1);
                 wope::u32 row = 0U;
                 for (wope::u32 p = 0U; p < tank_u_3d::kMaxPlayers; ++p) {
                     if (!state.player_joined[p]) {
                         continue;
                     }
-                    const wope::f32 ry = 136.0F + static_cast<wope::f32>(row) * 14.0F;
+                    const wope::f32 ry = kVpY + 146.0F + static_cast<wope::f32>(row) * 17.0F;
                     const bool is_you = state.is_multiplayer && (p == state.local_player_index);
                     const wope::Color accent = tank_u_3d::player_accent_color(p);
                     if (is_you) {
-                        renderer().draw_rect_filled({402.0F, ry - 2.0F, 68.0F, 11.0F},
+                        renderer().draw_rect_filled({kSbX + 6.0F, ry - 2.0F, kSbW - 12.0F, 12.0F},
                                                     wope::Color{24U, 42U, 58U, 255U});
                     }
-                    renderer().draw_rect_filled({405.0F, ry, 3.0F, 7.0F}, accent);
+                    renderer().draw_rect_filled({kSbX + 10.0F, ry, 3.0F, 7.0F}, accent);
                     char p_buf[8]{};
                     std::snprintf(p_buf, sizeof(p_buf), "P%u", p + 1U);
-                    wope::draw_pixel_text(renderer(), {412.0F, ry}, p_buf, accent, 1);
+                    wope::draw_pixel_text(renderer(), {kSbX + 18.0F, ry}, p_buf, accent, 1);
                     if (state.player_autopilot[p]) {
-                        wope::draw_pixel_text(renderer(), {444.0F, ry}, "AI", tank_u_3d::kColRed,
-                                              1);
+                        wope::draw_pixel_text(renderer(), {kSbX + 62.0F, ry}, "AI",
+                                              tank_u_3d::kColRed, 1);
                     } else {
                         char lv_buf[8]{};
                         std::snprintf(lv_buf, sizeof(lv_buf), "x%d",
                                       std::max(0, state.player_lives[p]));
                         wope::draw_pixel_text(
-                            renderer(), {444.0F, ry}, lv_buf,
+                            renderer(), {kSbX + 62.0F, ry}, lv_buf,
                             state.player_lives[p] > 0 ? tank_u_3d::kColWhite : tank_u_3d::kColRed,
                             1);
                     }
@@ -749,55 +762,58 @@ private:
         }
 
         // Divider line.
-        renderer().draw_rect_filled({404.0F, 198.0F, 64.0F, 1.0F}, tank_u_3d::kColFrameBorder);
+        renderer().draw_rect_filled({kSbX + 8.0F, kVpY + 220.0F, kSbW - 16.0F, 1.0F},
+                                    tank_u_3d::kColFrameBorder);
 
         // Stage flag + number.
-        wope::ui::draw_centered_text(renderer(), 436.0F, 206.0F, "STAGE", tank_u_3d::kColSilver,
-                                     1);
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 232.0F, "STAGE",
+                                     tank_u_3d::kColSilver, 1);
         renderer().draw_texture(hud_icons_tex_, wope::RectF{16.0F, 0.0F, 8.0F, 8.0F},
-                                wope::RectF{422.0F, 220.0F, 8.0F, 8.0F});
+                                wope::RectF{kSbCx - 18.0F, kVpY + 248.0F, 8.0F, 8.0F});
         char stage_buf[16]{};
         std::snprintf(stage_buf, sizeof(stage_buf), "%u/%u", state.stage_index + 1U,
                       tank_u_3d::kStageCount);
-        wope::draw_pixel_text(renderer(), {434.0F, 221.0F}, stage_buf, tank_u_3d::kColWhite, 1);
+        wope::draw_pixel_text(renderer(), {kSbCx - 4.0F, kVpY + 249.0F}, stage_buf,
+                              tank_u_3d::kColWhite, 1);
 
         // 3D Camera preset indicator.
-        renderer().draw_rect_filled({404.0F, 240.0F, 64.0F, 1.0F}, tank_u_3d::kColFrameBorder);
-        wope::ui::draw_centered_text(renderer(), 436.0F, 248.0F, "CAM [C]", tank_u_3d::kColCyan,
-                                     1);
-        wope::ui::draw_centered_text(renderer(), 436.0F, 260.0F,
+        renderer().draw_rect_filled({kSbX + 8.0F, kVpY + 270.0F, kSbW - 16.0F, 1.0F},
+                                    tank_u_3d::kColFrameBorder);
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 282.0F, "CAM [C]",
+                                     tank_u_3d::kColCyan, 1);
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 298.0F,
                                      tank_u_3d::camera_preset_name(renderer3d_.camera_preset()),
                                      tank_u_3d::kColWhite, 1);
 
         // Audio status.
-        wope::ui::draw_centered_text(renderer(), 436.0F, 282.0F, "SFX [M]", tank_u_3d::kColSilver,
-                                     1);
-        wope::ui::draw_centered_text(renderer(), 436.0F, 294.0F,
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 324.0F, "SFX [M]",
+                                     tank_u_3d::kColSilver, 1);
+        wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 340.0F,
                                      audio_.is_muted() ? "MUTED" : "ON",
                                      audio_.is_muted() ? tank_u_3d::kColRed : tank_u_3d::kColGreen,
                                      1);
 
         // Co-op drop-in / stage hint.
         if (!state.is_multiplayer) {
-            wope::ui::draw_centered_text(renderer(), 436.0F, 316.0F, "1-4:MAP",
+            wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 392.0F, "1-4:MAP",
                                          tank_u_3d::kColSilverDark, 1);
-            wope::ui::draw_centered_text(renderer(), 436.0F, 328.0F, "X:+COOP",
+            wope::ui::draw_centered_text(renderer(), kSbCx, kVpY + 408.0F, "X:+COOP",
                                          tank_u_3d::kColSilverDark, 1);
         }
 
-        // --- Bottom strip (y = 346..359) ---
+        // --- Bottom strip (y = 453..479) ---
         if (state.is_multiplayer && online_.is_in_game()) {
             const auto* rb = online_.rollback();
             if (rb != nullptr) {
                 const auto& stats = rb->stats();
                 wope::ui::draw_net_telemetry_badge(
-                    renderer(), {10.0F, 347.0F}, online_.max_peer_rtt_ms(), stats.rollback_count,
-                    stats.desync_count, tank_u_3d::kColCyan, tank_u_3d::kColRed,
-                    tank_u_3d::kColBlack);
+                    renderer(), {kVpX, kBottomY - 2.0F}, online_.max_peer_rtt_ms(),
+                    stats.rollback_count, stats.desync_count, tank_u_3d::kColCyan,
+                    tank_u_3d::kColRed, tank_u_3d::kColBlack);
             }
         } else {
             wope::draw_pixel_text(
-                renderer(), {10.0F, 349.0F},
+                renderer(), {kVpX, kBottomY},
                 "WASD/ARROWS:DRIVE  SPACE/Z:FIRE  C:CAMERA  1-4:STAGE  P:PAUSE  R:RESET  B:DBG",
                 tank_u_3d::kColSilverDark, 1);
         }
@@ -805,18 +821,18 @@ private:
         // Giant Enemy Boss HP bar & proximity "COLOSSUS NEAR!" pulse over top of 3D viewport.
         if (state.giant.active && (state.giant.alive || state.giant.dying) &&
             state.phase == tank_u_3d::GamePhase::Playing) {
-            constexpr wope::f32 kBarX = 84.0F;
-            constexpr wope::f32 kBarY = 22.0F;
-            constexpr wope::f32 kBarW = 232.0F;
+            constexpr wope::f32 kBarW = 248.0F;
             constexpr wope::f32 kBarH = 16.0F;
+            constexpr wope::f32 kBarX = kVpCx - kBarW * 0.5F;
+            constexpr wope::f32 kBarY = kVpY + 8.0F;
             wope::ui::draw_panel(renderer(), {kBarX, kBarY, kBarW, kBarH},
                                  wope::Color{18U, 12U, 16U, 255U}, tank_u_3d::kColRed);
-            wope::draw_pixel_text(renderer(), {kBarX + 5.0F, kBarY + 5.0F}, "COLOSSUS",
+            wope::draw_pixel_text(renderer(), {kBarX + 6.0F, kBarY + 5.0F}, "COLOSSUS",
                                   tank_u_3d::kColGoldLight, 1);
 
             const wope::f32 fill_x = kBarX + 62.0F;
             const wope::f32 fill_y = kBarY + 4.0F;
-            const wope::f32 fill_max_w = 128.0F;
+            const wope::f32 fill_max_w = 140.0F;
             const wope::f32 fill_h = 8.0F;
             renderer().draw_rect_filled({fill_x, fill_y, fill_max_w, fill_h},
                                         wope::Color{44U, 18U, 22U, 255U});
@@ -837,7 +853,7 @@ private:
             char hp_buf[16]{};
             std::snprintf(hp_buf, sizeof(hp_buf), "%2d/%2d", std::max(0, state.giant.hp),
                           state.giant.max_hp);
-            wope::draw_pixel_text(renderer(), {fill_x + fill_max_w + 5.0F, kBarY + 5.0F}, hp_buf,
+            wope::draw_pixel_text(renderer(), {fill_x + fill_max_w + 6.0F, kBarY + 5.0F}, hp_buf,
                                   tank_u_3d::kColWhite, 1);
 
             if (state.giant.alive && renderer3d_.pursuit_danger_01() > 0.35F) {
@@ -847,19 +863,23 @@ private:
                     flash_on ? tank_u_3d::kColRed : tank_u_3d::kColGold;
                 const wope::Color warn_text =
                     flash_on ? tank_u_3d::kColWhite : tank_u_3d::kColGoldLight;
-                wope::ui::draw_panel(renderer(), {138.0F, kBarY + 20.0F, 124.0F, 14.0F},
+                wope::ui::draw_panel(renderer(), {kVpCx - 62.0F, kBarY + 20.0F, 124.0F, 14.0F},
                                      tank_u_3d::kColRedDark, warn_border);
-                wope::ui::draw_centered_text(renderer(), 200.0F, kBarY + 24.0F,
+                wope::ui::draw_centered_text(renderer(), kVpCx, kBarY + 24.0F,
                                              "COLOSSUS NEAR!", warn_text, 1);
             }
         }
 
         // Transient status banner at top of 3D viewport.
-        wope::ui::draw_banner(renderer(), state.banner, 200.0F, 22.0F, 368.0F,
+        wope::ui::draw_banner(renderer(), state.banner, kVpCx, kVpY + 8.0F, kVpW - 24.0F,
                               tank_u_3d::kColBlack);
     }
 
     void render_multiplayer_lobby(const tank_u_3d::TankU3DStateComponent& state) {
+        constexpr wope::f32 kVpCx = static_cast<wope::f32>(tank_u_3d::kViewportX) +
+                                    static_cast<wope::f32>(tank_u_3d::kViewportWidth) * 0.5F;
+        constexpr wope::f32 kVpCy = static_cast<wope::f32>(tank_u_3d::kViewportY) +
+                                    static_cast<wope::f32>(tank_u_3d::kViewportHeight) * 0.5F;
         char stage_buf[64]{};
         std::snprintf(stage_buf, sizeof(stage_buf), "STAGE %u: %s", state.stage_index + 1U,
                       tu_sim_.stage_name());
@@ -872,7 +892,7 @@ private:
         wope::ui::draw_multiplayer_lobby(
             renderer(), online_,
             wope::ui::LobbyOverlayConfig{
-                .panel_rect = {64.0F, 56.0F, 272.0F, 220.0F},
+                .panel_rect = {kVpCx - 150.0F, kVpCy - 116.0F, 300.0F, 232.0F},
                 .title = "TANK U 3D - ONLINE CO-OP LOBBY",
                 .subtitle = stage_buf,
                 .slot_count = tank_u_3d::kMaxPlayers,
@@ -904,19 +924,20 @@ private:
             });
     }
 
-    void render_mp_summary_rows(const tank_u_3d::TankU3DStateComponent& state, wope::f32 start_y) {
+    void render_mp_summary_rows(const tank_u_3d::TankU3DStateComponent& state, wope::f32 cx,
+                                wope::f32 start_y) {
         wope::u32 row = 0U;
         for (wope::u32 p = 0U; p < tank_u_3d::kMaxPlayers; ++p) {
             if (!state.player_joined[p]) {
                 continue;
             }
             const wope::f32 ry = start_y + static_cast<wope::f32>(row) * 13.0F;
-            renderer().draw_rect_filled({124.0F, ry + 1.0F, 3.0F, 6.0F},
+            renderer().draw_rect_filled({cx - 76.0F, ry + 1.0F, 3.0F, 6.0F},
                                         tank_u_3d::player_accent_color(p));
             char buf[40]{};
             std::snprintf(buf, sizeof(buf), "P%u  %2uK  %06u%s", p + 1U, state.player_kills[p],
                           state.player_scores[p], state.player_autopilot[p] ? " AI" : "");
-            wope::draw_pixel_text(renderer(), {132.0F, ry + 1.0F}, buf,
+            wope::draw_pixel_text(renderer(), {cx - 68.0F, ry + 1.0F}, buf,
                                   p == state.local_player_index ? tank_u_3d::kColCyan
                                                                 : tank_u_3d::kColWhite,
                                   1);
@@ -925,53 +946,57 @@ private:
     }
 
     void render_phase_overlay(const tank_u_3d::TankU3DStateComponent& state) {
-        const wope::f32 cx = 200.0F;
+        constexpr wope::f32 cx = static_cast<wope::f32>(tank_u_3d::kViewportX) +
+                                 static_cast<wope::f32>(tank_u_3d::kViewportWidth) * 0.5F;
+        constexpr wope::f32 cy = static_cast<wope::f32>(tank_u_3d::kViewportY) +
+                                 static_cast<wope::f32>(tank_u_3d::kViewportHeight) * 0.5F;
         if (state.phase == tank_u_3d::GamePhase::MultiplayerLobby) {
             render_multiplayer_lobby(state);
         } else if (state.phase == tank_u_3d::GamePhase::StageIntro) {
-            wope::ui::draw_panel(renderer(), {104.0F, 136.0F, 192.0F, 62.0F}, tank_u_3d::kColBlack,
-                                 tank_u_3d::kColGold);
+            wope::ui::draw_panel(renderer(), {cx - 104.0F, cy - 32.0F, 208.0F, 64.0F},
+                                 tank_u_3d::kColBlack, tank_u_3d::kColGold);
             char buf[24]{};
             std::snprintf(buf, sizeof(buf), "STAGE %u", state.stage_index + 1U);
-            wope::ui::draw_centered_text(renderer(), cx, 148.0F, buf, tank_u_3d::kColWhite, 2);
-            wope::ui::draw_centered_text(renderer(), cx, 174.0F, tu_sim_.stage_name(),
+            wope::ui::draw_centered_text(renderer(), cx, cy - 20.0F, buf, tank_u_3d::kColWhite, 2);
+            wope::ui::draw_centered_text(renderer(), cx, cy + 6.0F, tu_sim_.stage_name(),
                                          tank_u_3d::kColGoldLight, 1);
         } else if (state.phase == tank_u_3d::GamePhase::Paused) {
-            wope::ui::draw_panel(renderer(), {130.0F, 146.0F, 140.0F, 44.0F}, tank_u_3d::kColBlack,
-                                 tank_u_3d::kColWhite);
-            wope::ui::draw_centered_text(renderer(), cx, 156.0F, "PAUSED", tank_u_3d::kColRed, 2);
-            wope::ui::draw_centered_text(renderer(), cx, 178.0F, "P/ENTER: RESUME",
+            wope::ui::draw_panel(renderer(), {cx - 76.0F, cy - 24.0F, 152.0F, 48.0F},
+                                 tank_u_3d::kColBlack, tank_u_3d::kColWhite);
+            wope::ui::draw_centered_text(renderer(), cx, cy - 14.0F, "PAUSED", tank_u_3d::kColRed,
+                                         2);
+            wope::ui::draw_centered_text(renderer(), cx, cy + 8.0F, "P/ENTER: RESUME",
                                          tank_u_3d::kColSilver, 1);
         } else if (state.phase == tank_u_3d::GamePhase::StageClear) {
-            wope::ui::draw_panel(renderer(), {108.0F, 138.0F, 184.0F, 56.0F}, tank_u_3d::kColBlack,
-                                 tank_u_3d::kColGold);
-            wope::ui::draw_centered_text(renderer(), cx, 148.0F, "STAGE CLEAR!",
+            wope::ui::draw_panel(renderer(), {cx - 100.0F, cy - 30.0F, 200.0F, 60.0F},
+                                 tank_u_3d::kColBlack, tank_u_3d::kColGold);
+            wope::ui::draw_centered_text(renderer(), cx, cy - 20.0F, "STAGE CLEAR!",
                                          tank_u_3d::kColGoldLight, 2);
             char kills_buf[24]{};
             std::snprintf(kills_buf, sizeof(kills_buf), "KILLS: %u", state.stage_kills);
-            wope::ui::draw_centered_text(renderer(), cx, 174.0F, kills_buf, tank_u_3d::kColWhite,
+            wope::ui::draw_centered_text(renderer(), cx, cy + 6.0F, kills_buf, tank_u_3d::kColWhite,
                                          1);
         } else if (state.phase == tank_u_3d::GamePhase::GameOver) {
             if (state.is_multiplayer) {
-                const wope::f32 y = std::max(106.0F, state.game_over_y - 36.0F);
+                const wope::f32 y = std::max(cy - 76.0F, state.game_over_y - 44.0F);
                 const wope::f32 rows_h = static_cast<wope::f32>(state.active_player_count) * 13.0F;
                 const wope::f32 panel_h = 68.0F + rows_h;
-                wope::ui::draw_panel(renderer(), {104.0F, y, 192.0F, panel_h}, tank_u_3d::kColBlack,
-                                     tank_u_3d::kColRed);
+                wope::ui::draw_panel(renderer(), {cx - 104.0F, y, 208.0F, panel_h},
+                                     tank_u_3d::kColBlack, tank_u_3d::kColRed);
                 wope::ui::draw_centered_text(renderer(), cx, y + 10.0F, "GAME OVER",
                                              tank_u_3d::kColRed, 2);
                 char score_buf[32]{};
                 std::snprintf(score_buf, sizeof(score_buf), "TEAM %06u", state.score);
                 wope::ui::draw_centered_text(renderer(), cx, y + 32.0F, score_buf,
                                              tank_u_3d::kColGoldLight, 1);
-                render_mp_summary_rows(state, y + 46.0F);
+                render_mp_summary_rows(state, cx, y + 46.0F);
                 const char* prompt =
                     online_.is_host() ? "ENTER:LOBBY  R:LEAVE" : "R/ESC: LEAVE ROOM";
                 wope::ui::draw_centered_text(renderer(), cx, y + panel_h - 14.0F, prompt,
                                              tank_u_3d::kColGold, 1);
             } else {
                 const wope::f32 y = state.game_over_y;
-                wope::ui::draw_panel(renderer(), {112.0F, y - 8.0F, 176.0F, 52.0F},
+                wope::ui::draw_panel(renderer(), {cx - 94.0F, y - 8.0F, 188.0F, 54.0F},
                                      tank_u_3d::kColBlack, tank_u_3d::kColRed);
                 wope::ui::draw_centered_text(renderer(), cx, y, "GAME OVER", tank_u_3d::kColRed, 2);
                 wope::ui::draw_centered_text(renderer(), cx, y + 24.0F, "ENTER: RETRY",
@@ -981,30 +1006,30 @@ private:
             if (state.is_multiplayer) {
                 const wope::f32 rows_h = static_cast<wope::f32>(state.active_player_count) * 13.0F;
                 const wope::f32 panel_h = 70.0F + rows_h;
-                const wope::f32 y = std::round(176.0F - panel_h * 0.5F);
-                wope::ui::draw_panel(renderer(), {104.0F, y, 192.0F, panel_h}, tank_u_3d::kColBlack,
-                                     tank_u_3d::kColGold);
+                const wope::f32 y = std::round(cy - panel_h * 0.5F);
+                wope::ui::draw_panel(renderer(), {cx - 104.0F, y, 208.0F, panel_h},
+                                     tank_u_3d::kColBlack, tank_u_3d::kColGold);
                 wope::ui::draw_centered_text(renderer(), cx, y + 10.0F, "VICTORY!",
                                              tank_u_3d::kColGoldLight, 2);
                 char score_buf[32]{};
                 std::snprintf(score_buf, sizeof(score_buf), "TEAM %06u", state.score);
                 wope::ui::draw_centered_text(renderer(), cx, y + 32.0F, score_buf,
                                              tank_u_3d::kColWhite, 1);
-                render_mp_summary_rows(state, y + 46.0F);
+                render_mp_summary_rows(state, cx, y + 46.0F);
                 const char* prompt =
                     online_.is_host() ? "ENTER:LOBBY  R:LEAVE" : "R/ESC: LEAVE ROOM";
                 wope::ui::draw_centered_text(renderer(), cx, y + panel_h - 14.0F, prompt,
                                              tank_u_3d::kColCyan, 1);
             } else {
-                wope::ui::draw_panel(renderer(), {102.0F, 130.0F, 196.0F, 68.0F},
+                wope::ui::draw_panel(renderer(), {cx - 104.0F, cy - 36.0F, 208.0F, 72.0F},
                                      tank_u_3d::kColBlack, tank_u_3d::kColGold);
-                wope::ui::draw_centered_text(renderer(), cx, 140.0F, "VICTORY!",
+                wope::ui::draw_centered_text(renderer(), cx, cy - 26.0F, "VICTORY!",
                                              tank_u_3d::kColGoldLight, 2);
                 char score_buf[24]{};
                 std::snprintf(score_buf, sizeof(score_buf), "SCORE %06u", state.score);
-                wope::ui::draw_centered_text(renderer(), cx, 166.0F, score_buf,
-                                             tank_u_3d::kColWhite, 1);
-                wope::ui::draw_centered_text(renderer(), cx, 180.0F, "ENTER: PLAY AGAIN",
+                wope::ui::draw_centered_text(renderer(), cx, cy, score_buf, tank_u_3d::kColWhite,
+                                             1);
+                wope::ui::draw_centered_text(renderer(), cx, cy + 14.0F, "ENTER: PLAY AGAIN",
                                              tank_u_3d::kColCyan, 1);
             }
         }
