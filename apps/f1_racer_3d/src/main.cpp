@@ -1128,9 +1128,9 @@ private:
              static_cast<wope::f32>(kScreenWidth), 1.0F},
             kF1Red);
 
-        // Red F1 3D badge.
-        renderer().draw_rect_filled({6.0F, 3.0F, 40.0F, 16.0F}, kF1Red);
-        wope::draw_pixel_text(renderer(), {11.0F, 8.0F}, "F1 3D", kTextWhite, 1);
+        // Red F1 3D badge (35px wide: symmetric 8px padding around 19px text).
+        renderer().draw_rect_filled({6.0F, 3.0F, 35.0F, 16.0F}, kF1Red);
+        draw_centered_text(renderer(), 23.5F, 8.0F, "F1 3D", kTextWhite, 1);
 
         if (player_entity_ == entt::null || !reg.valid(player_entity_)) {
             return;
@@ -1141,23 +1141,23 @@ private:
         // Position & Lap.
         char pos_buf[24]{};
         std::snprintf(pos_buf, sizeof(pos_buf), "P%u/%u", timing.position, f1_racer::kCarCount);
-        wope::draw_pixel_text(renderer(), {56.0F, 8.0F}, pos_buf,
+        wope::draw_pixel_text(renderer(), {62.0F, 8.0F}, pos_buf,
                               timing.position == 1U ? kGold : kTextWhite, 1);
 
         const wope::u32 lap_disp =
             std::min<wope::u32>(timing.laps_completed + 1U, f1_racer::kTotalLaps);
         char lap_buf[24]{};
         std::snprintf(lap_buf, sizeof(lap_buf), "L%u/%u", lap_disp, f1_racer::kTotalLaps);
-        wope::draw_pixel_text(renderer(), {98.0F, 8.0F}, lap_buf, kCyan, 1);
+        wope::draw_pixel_text(renderer(), {104.0F, 8.0F}, lap_buf, kCyan, 1);
 
         // Live lap timer, PB, FL.
-        wope::draw_pixel_text(renderer(), {142.0F, 8.0F},
+        wope::draw_pixel_text(renderer(), {150.0F, 8.0F},
                               f1_racer::format_lap_time(timing.current_lap_time), kTextWhite, 1);
-        wope::draw_pixel_text(renderer(), {204.0F, 8.0F}, "PB", kGreen, 1);
-        wope::draw_pixel_text(renderer(), {220.0F, 8.0F},
+        wope::draw_pixel_text(renderer(), {212.0F, 8.0F}, "PB", kGreen, 1);
+        wope::draw_pixel_text(renderer(), {226.0F, 8.0F},
                               f1_racer::format_lap_time(timing.best_lap_time), kGreen, 1);
-        wope::draw_pixel_text(renderer(), {282.0F, 8.0F}, "FL", kPurple, 1);
-        wope::draw_pixel_text(renderer(), {298.0F, 8.0F},
+        wope::draw_pixel_text(renderer(), {288.0F, 8.0F}, "FL", kPurple, 1);
+        wope::draw_pixel_text(renderer(), {302.0F, 8.0F},
                               f1_racer::format_lap_time(state.overall_best_lap), kPurple, 1);
 
         // Speed km/h.
@@ -1165,7 +1165,7 @@ private:
             std::max(0, static_cast<int>(std::lround(std::abs(phys.forward_speed) * 1.72F)));
         char spd_buf[20]{};
         std::snprintf(spd_buf, sizeof(spd_buf), "%3dKMH", kmh);
-        wope::draw_pixel_text(renderer(), {364.0F, 8.0F}, spd_buf,
+        wope::draw_pixel_text(renderer(), {366.0F, 8.0F}, spd_buf,
                               phys.ers_active ? kCyan : kGold, 1);
 
         // Health bar.
@@ -1174,24 +1174,28 @@ private:
         const wope::Color hp_col =
             hp_ratio > 0.5F ? kGreen : (hp_ratio > 0.25F ? kGold : kF1Red);
         wope::draw_pixel_text(renderer(), {424.0F, 4.0F}, "HP", kTextMuted, 1);
-        wope::ui::draw_progress_bar(renderer(), {442.0F, 4.0F, 72.0F, 6.0F}, hp_ratio, hp_col,
+        wope::ui::draw_progress_bar(renderer(), {440.0F, 4.0F, 128.0F, 6.0F}, hp_ratio, hp_col,
                                     kPanelAlt, kPanelBorder);
 
         // ERS bar.
         const wope::f32 ers_ratio = std::clamp(phys.ers_energy, 0.0F, 1.0F);
         wope::draw_pixel_text(renderer(), {424.0F, 13.0F}, "ERS", kTextMuted, 1);
-        wope::ui::draw_progress_bar(renderer(), {447.0F, 13.0F, 67.0F, 6.0F}, ers_ratio,
+        wope::ui::draw_progress_bar(renderer(), {440.0F, 13.0F, 128.0F, 6.0F}, ers_ratio,
                                     phys.ers_active ? kGold : kCyan, kPanelAlt, kPanelBorder);
 
-        // Circuit + 3D Camera indicator.
-        wope::draw_pixel_text(renderer(), {532.0F, 4.0F}, track_.short_name, kGold, 1);
+        // Circuit + 3D Camera indicator (right-aligned to match left HUD margin).
+        const wope::f32 right_edge = static_cast<wope::f32>(kScreenWidth) - 8.0F;
+        const wope::f32 track_x =
+            right_edge - wope::measure_pixel_text(track_.short_name, 1).x;
+        wope::draw_pixel_text(renderer(), {track_x, 4.0F}, track_.short_name, kGold, 1);
         const char* cam_short =
             renderer3d_.camera_preset() == f1_racer_3d::CameraViewPreset3D::BroadcastTilt
                 ? "F:TILT"
                 : (renderer3d_.camera_preset() == f1_racer_3d::CameraViewPreset3D::TacticalHigh
                        ? "F:HIGH"
                        : "F:LOW");
-        wope::draw_pixel_text(renderer(), {532.0F, 13.0F}, cam_short, kCyan, 1);
+        const wope::f32 cam_x = right_edge - wope::measure_pixel_text(cam_short, 1).x;
+        wope::draw_pixel_text(renderer(), {cam_x, 13.0F}, cam_short, kCyan, 1);
     }
 
     void render_weather_badge(const f1_racer::RaceStateComponent& state) {
