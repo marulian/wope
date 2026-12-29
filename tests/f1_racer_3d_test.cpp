@@ -234,7 +234,7 @@ void test_3d_rendering_perspective_and_cameras() {
 
         const auto& stats = ren.rasterizer().stats();
         CHECK(stats.triangles_rasterized > 300U);
-        CHECK(stats.pixels_shaded > 40000U);
+        CHECK(stats.pixels_shaded > 70000U);
 
         // Verify cutout-only invariant: every color buffer pixel is opaque (alpha == 255).
         const auto& cbuf = ren.rasterizer().color_buffer();
