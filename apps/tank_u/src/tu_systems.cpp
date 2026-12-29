@@ -208,15 +208,26 @@ void create_tank_from_spawn(entt::registry& registry, const TankUTextures& textu
     }
 }
 
-[[nodiscard]] bool is_rect_occupied_by_tank_or_spawn(entt::registry& registry,
-                                                     const wope::RectF& box) {
+[[nodiscard]] bool is_rect_occupied_by_tank(entt::registry& registry,
+                                            const wope::RectF& box) {
     auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
     for (auto e : tank_view) {
+        if (!tank_view.get<TankComponent>(e).alive) {
+            continue;
+        }
         const auto& tf = tank_view.get<wope::components::TransformComponent>(e);
         const wope::RectF r{tf.position.x, tf.position.y, 16.0F, 16.0F};
         if (wope::components::rects_overlap(box, r)) {
             return true;
         }
+    }
+    return false;
+}
+
+[[nodiscard]] bool is_rect_occupied_by_tank_or_spawn(entt::registry& registry,
+                                                     const wope::RectF& box) {
+    if (is_rect_occupied_by_tank(registry, box)) {
+        return true;
     }
     auto sp_view = registry.view<SpawnEffectComponent, wope::components::TransformComponent>();
     for (auto e : sp_view) {
@@ -704,26 +715,35 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
            const wope::components::TransformComponent&,
            const wope::components::SpriteComponent&) noexcept { return sp.sim_id; });
 
+    // Defer materializing a tank while another tank occupies the spawn pad, up to a bounded cap
+    // so an AFK or frozen occupant cannot permanently block respawns or wave completion.
+    constexpr wope::f32 kMaxSpawnWaitExtra = 1.5F;
     destroy_scratch_.clear();
     for (const auto& item : sorted_scratch_) {
         auto& sp = registry.get<SpawnEffectComponent>(item.entity);
+        const auto pos = registry.get<wope::components::TransformComponent>(item.entity).position;
         auto& sprite = registry.get<wope::components::SpriteComponent>(item.entity);
         sp.timer += dt;
-        if (sp.timer >= sp.duration) {
+        const wope::RectF pad_rect{pos.x, pos.y, static_cast<wope::f32>(kTankSize),
+                                   static_cast<wope::f32>(kTankSize)};
+        const bool ready = sp.timer >= sp.duration;
+        const bool can_materialize =
+            ready &&
+            (!is_rect_occupied_by_tank(registry, pad_rect) ||
+             sp.timer >= sp.duration + kMaxSpawnWaitExtra);
+        if (can_materialize) {
+            const SpawnEffectComponent sp_copy = sp;
             destroy_scratch_.push_back(item.entity);
+            create_tank_from_spawn(registry, textures_, *state, sp_copy, pos);
         } else {
             sp.frame = static_cast<wope::u32>(sp.timer / 0.08F) % kSpawnStarSheetCols;
             update_spawn_star_sprite_rect(sp, sprite);
         }
     }
     for (auto entity : destroy_scratch_) {
-        if (!registry.valid(entity)) {
-            continue;
+        if (registry.valid(entity)) {
+            registry.destroy(entity);
         }
-        const auto sp = registry.get<SpawnEffectComponent>(entity);
-        const auto pos = registry.get<wope::components::TransformComponent>(entity).position;
-        registry.destroy(entity);
-        create_tank_from_spawn(registry, textures_, *state, sp, pos);
     }
 
     // Periodically spawn next enemy from stage queue into the 3 top slots.
@@ -1020,10 +1040,18 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
 
     box_scratch_.clear();
     box_scratch_.reserve(tank_scratch_.size());
-    for (const auto& item : tank_scratch_) {
-        const auto& tf = registry.get<wope::components::TransformComponent>(item.entity);
+    wope::usize alive_count = 0U;
+    for (wope::usize i = 0U; i < tank_scratch_.size(); ++i) {
+        const entt::entity e = tank_scratch_[i].entity;
+        if (!registry.get<TankComponent>(e).alive) {
+            continue;
+        }
+        tank_scratch_[alive_count++] = tank_scratch_[i];
+        const auto& tf = registry.get<wope::components::TransformComponent>(e);
         box_scratch_.push_back(wope::RectF{tf.position.x + 1.0F, tf.position.y + 1.0F, 14.0F, 14.0F});
     }
+    tank_scratch_.resize(alive_count);
+    swept_box_scratch_.assign(box_scratch_.begin(), box_scratch_.end());
 
     for (wope::usize i = 0U; i < tank_scratch_.size(); ++i) {
         const entt::entity mover_entity = tank_scratch_[i].entity;
@@ -1035,22 +1063,41 @@ void TankBlockingSystem::update(entt::registry& registry, wope::f32 dt) {
             continue;
         }
         const auto& tf = registry.get<wope::components::TransformComponent>(mover_entity);
+        const wope::RectF& current_box = box_scratch_[i];
         const wope::RectF candidate{
             tf.position.x + vel.velocity.x * dt + 1.0F,
             tf.position.y + vel.velocity.y * dt + 1.0F,
             14.0F,
             14.0F,
         };
+        bool blocked = false;
         for (wope::usize j = 0U; j < tank_scratch_.size(); ++j) {
-            if (j != i && wope::components::rects_overlap(candidate, box_scratch_[j])) {
-                vel.velocity = wope::Vec2{0.0F, 0.0F};
-                if (auto* enemy = registry.try_get<EnemyTankComponent>(mover_entity)) {
-                    enemy->ai_turn_timer = 0.0F;
-                } else if (auto* player = registry.try_get<PlayerTankComponent>(mover_entity)) {
-                    player->ai_turn_timer = 0.0F;
-                }
+            if (j == i) {
+                continue;
+            }
+            // Temporarily waive tank-vs-tank blocking between already-overlapping tanks
+            // (e.g. when a tank spawns onto a parked/frozen occupant) so both can separate freely.
+            if (wope::components::rects_overlap(current_box, box_scratch_[j])) {
+                continue;
+            }
+            if (wope::components::rects_overlap(candidate, swept_box_scratch_[j])) {
+                blocked = true;
                 break;
             }
+        }
+        if (blocked) {
+            vel.velocity = wope::Vec2{0.0F, 0.0F};
+            if (auto* enemy = registry.try_get<EnemyTankComponent>(mover_entity)) {
+                enemy->ai_turn_timer = 0.0F;
+            } else if (auto* player = registry.try_get<PlayerTankComponent>(mover_entity)) {
+                player->ai_turn_timer = 0.0F;
+            }
+        } else {
+            const wope::f32 min_x = std::min(current_box.x, candidate.x);
+            const wope::f32 min_y = std::min(current_box.y, candidate.y);
+            const wope::f32 max_x = std::max(current_box.x + current_box.w, candidate.x + candidate.w);
+            const wope::f32 max_y = std::max(current_box.y + current_box.h, candidate.y + candidate.h);
+            swept_box_scratch_[i] = wope::RectF{min_x, min_y, max_x - min_x, max_y - min_y};
         }
     }
 }

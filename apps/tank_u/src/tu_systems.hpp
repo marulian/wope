@@ -117,6 +117,7 @@ public:
 private:
     std::vector<wope::ecs::SortedEntity<wope::u32>> tank_scratch_{};
     std::vector<wope::RectF> box_scratch_{};
+    std::vector<wope::RectF> swept_box_scratch_{};
 };
 
 class BulletSystem final : public wope::ecs::ISystem {
