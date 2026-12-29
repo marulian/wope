@@ -1049,7 +1049,10 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
     }
 
     if (state->phase == GamePhase::GameOver) {
-        state->game_over_y = std::max(142.0F, state->game_over_y - 140.0F * dt);
+        constexpr wope::f32 kGameOverRestY =
+            static_cast<wope::f32>(kViewportY) + static_cast<wope::f32>(kViewportHeight) * 0.5F -
+            20.0F;
+        state->game_over_y = std::max(kGameOverRestY, state->game_over_y - 180.0F * dt);
         return;
     }
 

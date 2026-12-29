@@ -8,16 +8,16 @@
 
 namespace tank_u_3d {
 
-// Native crisp pixel-art 4:3 screen layout (scales cleanly to 960x720 at 2x).
-inline constexpr wope::u32 kScreenWidth = 480U;
-inline constexpr wope::u32 kScreenHeight = 360U;
+// Native crisp pixel-art 4:3 screen layout (scales cleanly to 1280x960 at 2x).
+inline constexpr wope::u32 kScreenWidth = 640U;
+inline constexpr wope::u32 kScreenHeight = 480U;
 inline constexpr wope::u32 kWindowScale = 2U;
 
-// 3D perspective viewport rect inside the 480x360 composite screen.
-inline constexpr wope::u32 kViewportX = 8U;
-inline constexpr wope::u32 kViewportY = 16U;
-inline constexpr wope::u32 kViewportWidth = 384U;
-inline constexpr wope::u32 kViewportHeight = 328U;
+// 3D perspective viewport rect inside the 640x480 composite screen.
+inline constexpr wope::u32 kViewportX = 10U;
+inline constexpr wope::u32 kViewportY = 20U;
+inline constexpr wope::u32 kViewportWidth = 512U;
+inline constexpr wope::u32 kViewportHeight = 432U;
 
 // Authentic Tank U 26x26 sub-tile simulation space (8x8 units per sub-tile = 208x208).
 inline constexpr wope::u32 kSubTileSize = 8U;

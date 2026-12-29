@@ -19,8 +19,8 @@
       --wope-cyan: #42c6fc;
       --wope-green: #58da5e;
       --wope-gold: #eeae2e;
-      --wope-aspect-w: 480;
-      --wope-aspect-h: 360;
+      --wope-aspect-w: 640;
+      --wope-aspect-h: 480;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -48,8 +48,8 @@
     }
     #canvas {
       display: block;
-      width: min(92vw, calc(84vh * 480 / 360));
-      aspect-ratio: 480 / 360;
+      width: min(92vw, calc(84vh * 640 / 480));
+      aspect-ratio: 640 / 480;
       height: auto;
       flex-shrink: 0;
       border: 1px solid #323c4e;
@@ -71,7 +71,7 @@
 <body>
   <div id="status">Loading Tank U 3D WebAssembly...</div>
   <div id="stage-wrap">
-    <canvas id="canvas" width="960" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+    <canvas id="canvas" width="1280" height="960" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
   </div>
   <div id="controls">
     WASD / Arrows: Drive &middot; Space / Z: Fire &middot; C: Camera Tilt &middot; 1-3: Stages &middot; M: Mute &middot; P / Enter: Pause &middot; R: Restart &middot; B / F1: 3D Debug
