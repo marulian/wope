@@ -11,9 +11,9 @@
 
 namespace f1_racer_3d {
 
-// Native 4:3 crisp 3D presentation (matching Tank U 3D: 480x360 scaled 2x to 960x720).
-inline constexpr wope::u32 kScreenWidth = 480U;
-inline constexpr wope::u32 kScreenHeight = 360U;
+// Native 4:3 crisp 3D presentation (matching Tank U 3D: 640x480 scaled 2x to 1280x960).
+inline constexpr wope::u32 kScreenWidth = 640U;
+inline constexpr wope::u32 kScreenHeight = 480U;
 inline constexpr wope::u32 kHudHeight = 24U;
 inline constexpr wope::u32 kViewportWidth = kScreenWidth;
 inline constexpr wope::u32 kViewportHeight = kScreenHeight - kHudHeight;

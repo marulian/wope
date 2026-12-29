@@ -19,8 +19,8 @@
       --wope-cyan: #36d8f2;
       --wope-green: #44e276;
       --wope-gold: #face34;
-      --wope-aspect-w: 480;
-      --wope-aspect-h: 360;
+      --wope-aspect-w: 640;
+      --wope-aspect-h: 480;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -48,8 +48,8 @@
     }
     #canvas {
       display: block;
-      width: min(92vw, calc(84vh * 480 / 360));
-      aspect-ratio: 480 / 360;
+      width: min(92vw, calc(84vh * 640 / 480));
+      aspect-ratio: 640 / 480;
       height: auto;
       flex-shrink: 0;
       border: 1px solid #2f3848;
@@ -71,7 +71,7 @@
 <body>
   <div id="status">Loading F1 Racer 3D WebAssembly...</div>
   <div id="stage-wrap">
-    <canvas id="canvas" width="960" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
+    <canvas id="canvas" width="1280" height="960" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
   </div>
   <div id="controls">
     WASD / Arrows: Drive &middot; Shift / E: ERS Boost &middot; F: 3D Camera &middot; Up/Down: Cup &middot; 1-4: Track &middot; C: Cup GP &middot; M: Map &middot; K: Mute &middot; Tab: Lap Log &middot; P: Pause &middot; R: Retry &middot; B / F1: Debug
