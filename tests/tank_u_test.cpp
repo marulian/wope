@@ -990,6 +990,14 @@ int test_spawn_overlap_wait_and_escape() {
         return 110;
     }
 
+    // Snapshot while the spawn star is actively deferred mid-wait to verify rollback determinism.
+    std::vector<wope::u8> mid_wait_snap{};
+    {
+        wope::net::ByteWriter w{mid_wait_snap};
+        sim.save_state(w);
+    }
+    const wope::u64 mid_wait_hash = wope::net::compute_simulation_hash(sim);
+
     // Drive player Down to clear the pad: enemy must materialize promptly once space is free.
     wope::PlayerInputFrame move_down{};
     move_down.move_y = 127;
@@ -1005,6 +1013,23 @@ int test_spawn_overlap_wait_and_escape() {
     if (reg.get<wope::components::TransformComponent>(p0_e).position.y < 20.0F) {
         std::fprintf(stderr, "Player tank failed to move clear of spawn pad\n");
         return 112;
+    }
+    const wope::u64 post_clear_hash = wope::net::compute_simulation_hash(sim);
+
+    // Restore the mid-wait snapshot and replay identical inputs: must match byte-for-byte.
+    {
+        wope::net::ByteReader r{mid_wait_snap};
+        if (!sim.load_state(r) || wope::net::compute_simulation_hash(sim) != mid_wait_hash) {
+            std::fprintf(stderr, "Mid-wait spawn snapshot restore mismatch\n");
+            return 117;
+        }
+    }
+    for (wope::u32 tick = 55U; tick < 95U; ++tick) {
+        sim.advance_tick(tick, down_input);
+    }
+    if (wope::net::compute_simulation_hash(sim) != post_clear_hash) {
+        std::fprintf(stderr, "Mid-wait spawn rollback replay diverged\n");
+        return 118;
     }
 
     // --- Part 2: Parked/frozen occupant past wait cap -> tank still spawns and neither locks ---
@@ -1075,13 +1100,32 @@ int test_spawn_overlap_wait_and_escape() {
     const wope::Vec3 enemy_pos = reg.get<wope::components::TransformComponent>(parked_enemy_e).position;
     const wope::RectF p0_box{p0_blocked.x + 1.0F, p0_blocked.y + 1.0F, 14.0F, 14.0F};
     const wope::RectF enemy_box{enemy_pos.x + 1.0F, enemy_pos.y + 1.0F, 14.0F, 14.0F};
-    if (wope::components::rects_overlap(p0_box, enemy_box)) {
+    if (wope::components::rects_overlap(p0_box, enemy_box) ||
+        p0_blocked.y > enemy_pos.y - 14.0F) {
         std::fprintf(stderr, "Separated tanks overlapped when driving back together\n");
         return 115;
     }
 
-    // --- Part 3: Head-on fast approach must never step into overlap or lock ---
+    // Verify an unfrozen occupant tank can also move freely out while the other tank stays idle.
     state.freeze_timer = 0.0F;
+    reg.get<wope::components::TransformComponent>(respawned_p0).position = {96.0F, 96.0F, 0.0F};
+    reg.get<wope::components::TransformComponent>(parked_enemy_e).position = {96.0F, 96.0F, 0.0F};
+    reg.get<tank_u::TankComponent>(parked_enemy_e).facing = tank_u::Direction::Up;
+    reg.get<tank_u::TankComponent>(parked_enemy_e).move_speed = 48.0F;
+    reg.get<tank_u::EnemyTankComponent>(parked_enemy_e).ai_turn_timer = 5.0F;
+    reg.get<tank_u::EnemyTankComponent>(parked_enemy_e).ai_fire_timer = 5.0F;
+    for (wope::u32 tick = 330U; tick < 365U; ++tick) {
+        sim.advance_tick(tick, idle_input);
+    }
+    const wope::Vec3 enemy_escaped =
+        reg.get<wope::components::TransformComponent>(parked_enemy_e).position;
+    if (enemy_escaped.y > 96.0F - 16.0F) {
+        std::fprintf(stderr, "Unfrozen occupant enemy stayed stuck on overlapping player (y=%.2f)\n",
+                     enemy_escaped.y);
+        return 119;
+    }
+
+    // --- Part 3: Head-on fast approach must never step into overlap or lock ---
     reg.get<wope::components::TransformComponent>(respawned_p0).position = {64.0F, 96.0F, 0.0F};
     reg.get<tank_u::TankComponent>(respawned_p0).facing = tank_u::Direction::Right;
     reg.get<wope::components::TransformComponent>(parked_enemy_e).position = {79.2F, 96.0F, 0.0F};
@@ -1093,7 +1137,7 @@ int test_spawn_overlap_wait_and_escape() {
     wope::PlayerInputFrame move_right{};
     move_right.move_x = 127;
     const std::array<wope::PlayerInputFrame, 1> right_input{move_right};
-    for (wope::u32 tick = 330U; tick < 350U; ++tick) {
+    for (wope::u32 tick = 365U; tick < 385U; ++tick) {
         sim.advance_tick(tick, right_input);
         const auto& ptf = reg.get<wope::components::TransformComponent>(respawned_p0);
         const auto& etf = reg.get<wope::components::TransformComponent>(parked_enemy_e);
@@ -1102,6 +1146,39 @@ int test_spawn_overlap_wait_and_escape() {
         if (wope::components::rects_overlap(pb, eb)) {
             std::fprintf(stderr, "Head-on moving tanks stepped into overlap on tick %u\n", tick);
             return 116;
+        }
+    }
+
+    // Reversing after head-on contact must move freely without sticking.
+    const wope::f32 pre_reverse_x =
+        reg.get<wope::components::TransformComponent>(respawned_p0).position.x;
+    wope::PlayerInputFrame move_left{};
+    move_left.move_x = -127;
+    const std::array<wope::PlayerInputFrame, 1> left_input{move_left};
+    for (wope::u32 tick = 385U; tick < 400U; ++tick) {
+        sim.advance_tick(tick, left_input);
+    }
+    if (reg.get<wope::components::TransformComponent>(respawned_p0).position.x >
+        pre_reverse_x - 8.0F) {
+        std::fprintf(stderr, "Player tank stuck after head-on collision stop\n");
+        return 120;
+    }
+
+    // --- Part 4: Grid-rail turn snap must not snap player into an adjacent tank ---
+    state.freeze_timer = 10.0F;
+    reg.get<wope::components::TransformComponent>(parked_enemy_e).position = {19.5F, 96.0F, 0.0F};
+    reg.get<wope::components::TransformComponent>(respawned_p0).position = {35.0F, 96.0F, 0.0F};
+    reg.get<tank_u::TankComponent>(respawned_p0).facing = tank_u::Direction::Right;
+    sim.advance_tick(400U, up_input);
+    {
+        const auto& ptf = reg.get<wope::components::TransformComponent>(respawned_p0);
+        const auto& etf = reg.get<wope::components::TransformComponent>(parked_enemy_e);
+        const wope::RectF pb{ptf.position.x + 1.0F, ptf.position.y + 1.0F, 14.0F, 14.0F};
+        const wope::RectF eb{etf.position.x + 1.0F, etf.position.y + 1.0F, 14.0F, 14.0F};
+        if (std::abs(ptf.position.x - 35.0F) > 0.01F || wope::components::rects_overlap(pb, eb)) {
+            std::fprintf(stderr, "Grid-rail turn snap pushed player into adjacent tank (x=%.2f)\n",
+                         ptf.position.x);
+            return 121;
         }
     }
     return 0;
