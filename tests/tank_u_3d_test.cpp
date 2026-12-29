@@ -1751,6 +1751,197 @@ int test_same_stage_restart_fx_and_corrupt_snapshot_rejection() {
     return 0;
 }
 
+int test_spawn_overlap_wait_and_escape() {
+    wope::ecs::World world{};
+    auto& reg = world.registry();
+    const auto state_e = world.create_entity();
+    reg.emplace<tank_u_3d::TankU3DStateComponent>(state_e);
+
+    tank_u_3d::TankU3DSimulation sim{reg};
+    sim.reset_match(
+        tank_u_3d::TankU3DSimConfig{
+            .stage_index = 0U,
+            .match_seed = tank_u_3d::encode_match_seed(0U, 0x5A3D0E1200ULL),
+            .is_multiplayer = false,
+            .human_count = 1U,
+            .local_player_slot = 0U,
+            .start_phase = tank_u_3d::GamePhase::Playing,
+        },
+        state_e);
+
+    auto& state = reg.get<tank_u_3d::TankU3DStateComponent>(state_e);
+    state.enemies_remaining_to_spawn = 0U;
+    state.enemies_alive = 1U;
+    state.props.clear();
+
+    // Clear initial spawn effects and walls for deterministic movement checks.
+    {
+        auto spawn_view = reg.view<tank_u_3d::SpawnEffectComponent>();
+        std::vector<entt::entity> to_destroy(spawn_view.begin(), spawn_view.end());
+        reg.destroy(to_destroy.begin(), to_destroy.end());
+    }
+    auto& map = reg.get<wope::components::TilemapComponent>(state.tilemap_entity);
+    std::fill(map.tiles.begin(), map.tiles.end(), static_cast<wope::u16>(tank_u_3d::TileType::Empty));
+
+    // --- Part 1: Spawn waits while another tank occupies the pad, then spawns once cleared ---
+    const wope::Vec3 pad_pos{96.0F, 0.0F, 0.0F};
+    tank_u_3d::TankComponent blocker_p0{
+        .sim_id = tank_u_3d::alloc_sim_id(state),
+        .kind = tank_u_3d::TankKind::Player,
+        .player_index = 0U,
+        .facing = tank_u_3d::Direction::Down,
+        .move_speed = 58.0F,
+        .fire_cooldown = 0.22F,
+        .hp = 1,
+        .max_hp = 1,
+        .shield_timer = 3.0F,
+        .is_player = true,
+        .alive = true,
+    };
+    const entt::entity p0_e =
+        tank_u_3d::create_tank_entity(reg, state, blocker_p0, pad_pos, nullptr, nullptr);
+
+    const tank_u_3d::SpawnEffectComponent enemy_sp{
+        .sim_id = tank_u_3d::alloc_sim_id(state),
+        .kind = tank_u_3d::TankKind::Basic,
+        .player_index = 0U,
+        .is_player = false,
+        .is_bonus = false,
+        .timer = 0.0F,
+        .duration = 0.70F,
+        .frame = 0U,
+    };
+    (void)tank_u_3d::create_spawn_effect_entity(reg, enemy_sp, pad_pos);
+
+    const std::array<wope::PlayerInputFrame, 1> idle_input{};
+    for (wope::u32 tick = 0U; tick < 55U; ++tick) {
+        sim.advance_tick(tick, idle_input);
+        (void)sim.drain_sim_events();
+    }
+    if (reg.view<tank_u_3d::EnemyTankComponent>().size() != 0U ||
+        reg.view<tank_u_3d::SpawnEffectComponent>().size() != 1U) {
+        std::fprintf(stderr, "3D enemy spawned prematurely onto an occupied pad\n");
+        return 170;
+    }
+
+    wope::PlayerInputFrame move_down{};
+    move_down.move_y = 127;
+    const std::array<wope::PlayerInputFrame, 1> down_input{move_down};
+    for (wope::u32 tick = 55U; tick < 95U; ++tick) {
+        sim.advance_tick(tick, down_input);
+        (void)sim.drain_sim_events();
+    }
+    if (reg.view<tank_u_3d::EnemyTankComponent>().size() != 1U ||
+        reg.view<tank_u_3d::SpawnEffectComponent>().size() != 0U) {
+        std::fprintf(stderr, "3D enemy did not materialize after spawn pad cleared\n");
+        return 171;
+    }
+    if (reg.get<wope::components::TransformComponent>(p0_e).position.y < 20.0F) {
+        std::fprintf(stderr, "3D player tank failed to move clear of spawn pad\n");
+        return 172;
+    }
+
+    // --- Part 2: Parked/frozen occupant past wait cap -> tank still spawns and neither locks ---
+    {
+        auto tview = reg.view<tank_u_3d::TankComponent>();
+        std::vector<entt::entity> to_destroy(tview.begin(), tview.end());
+        reg.destroy(to_destroy.begin(), to_destroy.end());
+    }
+    state.player_entity = entt::null;
+    state.player_entities.fill(entt::null);
+    state.freeze_timer = 10.0F;
+
+    const wope::Vec2 p0_pad = tank_u_3d::player_spawn_pos(0U);
+    tank_u_3d::TankComponent parked_enemy{
+        .sim_id = tank_u_3d::alloc_sim_id(state),
+        .kind = tank_u_3d::TankKind::Basic,
+        .facing = tank_u_3d::Direction::Down,
+        .move_speed = 38.0F,
+        .hp = 1,
+        .max_hp = 1,
+        .is_player = false,
+        .alive = true,
+    };
+    const entt::entity parked_enemy_e = tank_u_3d::create_tank_entity(
+        reg, state, parked_enemy, {p0_pad.x, p0_pad.y, 0.0F}, nullptr, nullptr);
+
+    const tank_u_3d::SpawnEffectComponent player_sp{
+        .sim_id = tank_u_3d::alloc_sim_id(state),
+        .kind = tank_u_3d::TankKind::Player,
+        .player_index = 0U,
+        .is_player = true,
+        .is_bonus = false,
+        .timer = 0.0F,
+        .duration = 0.70F,
+        .frame = 0U,
+    };
+    (void)tank_u_3d::create_spawn_effect_entity(reg, player_sp, {p0_pad.x, p0_pad.y, 0.0F});
+
+    for (wope::u32 tick = 100U; tick < 240U; ++tick) {
+        sim.advance_tick(tick, idle_input);
+        (void)sim.drain_sim_events();
+    }
+    const entt::entity respawned_p0 = state.player_entities[0];
+    if (respawned_p0 == entt::null || !reg.valid(respawned_p0)) {
+        std::fprintf(stderr, "3D player failed to spawn after max wait cap on occupied pad\n");
+        return 173;
+    }
+
+    wope::PlayerInputFrame move_up{};
+    move_up.move_y = -127;
+    const std::array<wope::PlayerInputFrame, 1> up_input{move_up};
+    for (wope::u32 tick = 240U; tick < 275U; ++tick) {
+        sim.advance_tick(tick, up_input);
+        (void)sim.drain_sim_events();
+    }
+    const wope::Vec3 p0_escaped = reg.get<wope::components::TransformComponent>(respawned_p0).position;
+    if (p0_escaped.y > p0_pad.y - 16.0F) {
+        std::fprintf(stderr, "3D respawned player stayed stuck on overlapping enemy (y=%.2f vs pad=%.2f)\n",
+                     p0_escaped.y, p0_pad.y);
+        return 174;
+    }
+
+    for (wope::u32 tick = 275U; tick < 330U; ++tick) {
+        sim.advance_tick(tick, down_input);
+        (void)sim.drain_sim_events();
+    }
+    const wope::Vec3 p0_blocked = reg.get<wope::components::TransformComponent>(respawned_p0).position;
+    const wope::Vec3 enemy_pos = reg.get<wope::components::TransformComponent>(parked_enemy_e).position;
+    const wope::RectF p0_box{p0_blocked.x + 1.0F, p0_blocked.y + 1.0F, 14.0F, 14.0F};
+    const wope::RectF enemy_box{enemy_pos.x + 1.0F, enemy_pos.y + 1.0F, 14.0F, 14.0F};
+    if (wope::components::rects_overlap(p0_box, enemy_box)) {
+        std::fprintf(stderr, "3D separated tanks overlapped when driving back together\n");
+        return 175;
+    }
+
+    // --- Part 3: Head-on fast approach must never step into overlap or lock ---
+    state.freeze_timer = 0.0F;
+    reg.get<wope::components::TransformComponent>(respawned_p0).position = {64.0F, 96.0F, 0.0F};
+    reg.get<tank_u_3d::TankComponent>(respawned_p0).facing = tank_u_3d::Direction::Right;
+    reg.get<wope::components::TransformComponent>(parked_enemy_e).position = {79.2F, 96.0F, 0.0F};
+    reg.get<tank_u_3d::TankComponent>(parked_enemy_e).facing = tank_u_3d::Direction::Left;
+    reg.get<tank_u_3d::TankComponent>(parked_enemy_e).move_speed = 62.0F;
+    reg.get<tank_u_3d::EnemyTankComponent>(parked_enemy_e).ai_turn_timer = 5.0F;
+    reg.get<tank_u_3d::EnemyTankComponent>(parked_enemy_e).ai_fire_timer = 5.0F;
+
+    wope::PlayerInputFrame move_right{};
+    move_right.move_x = 127;
+    const std::array<wope::PlayerInputFrame, 1> right_input{move_right};
+    for (wope::u32 tick = 330U; tick < 350U; ++tick) {
+        sim.advance_tick(tick, right_input);
+        (void)sim.drain_sim_events();
+        const auto& ptf = reg.get<wope::components::TransformComponent>(respawned_p0);
+        const auto& etf = reg.get<wope::components::TransformComponent>(parked_enemy_e);
+        const wope::RectF pb{ptf.position.x + 1.0F, ptf.position.y + 1.0F, 14.0F, 14.0F};
+        const wope::RectF eb{etf.position.x + 1.0F, etf.position.y + 1.0F, 14.0F, 14.0F};
+        if (wope::components::rects_overlap(pb, eb)) {
+            std::fprintf(stderr, "3D head-on moving tanks stepped into overlap on tick %u\n", tick);
+            return 176;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
@@ -1794,6 +1985,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_same_stage_restart_fx_and_corrupt_snapshot_rejection(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_spawn_overlap_wait_and_escape(); rc != 0) {
         return rc;
     }
     return 0;
