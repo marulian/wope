@@ -205,8 +205,16 @@ void test_asset_library_and_all_12_circuits() {
 }
 
 void test_3d_rendering_perspective_and_cameras() {
+    CHECK(f1_racer_3d::kScreenWidth == 640U);
+    CHECK(f1_racer_3d::kScreenHeight == 480U);
+    CHECK(f1_racer_3d::kWindowScale == 2U);
+    CHECK(f1_racer_3d::kViewportWidth == 640U);
+    CHECK(f1_racer_3d::kViewportHeight == 456U);
+
     f1_racer_3d::F1Racer3DRenderer ren{};
     ren.initialize(f1_racer_3d::kViewportWidth, f1_racer_3d::kViewportHeight);
+    CHECK(ren.rasterizer().color_buffer().width() == f1_racer_3d::kViewportWidth);
+    CHECK(ren.rasterizer().color_buffer().height() == f1_racer_3d::kViewportHeight);
 
     const std::array<f1_racer::CircuitId, 5> sample_circuits = {
         f1_racer::CircuitId::Monza,   f1_racer::CircuitId::Monaco,

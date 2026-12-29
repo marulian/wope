@@ -590,10 +590,10 @@ protected:
                 ? time().interpolation_alpha
                 : (state.phase == f1_racer::RacePhase::Paused ? paused_render_alpha_ : 1.0F);
 
-        // Pass 1: CPU 3D software rasterization into 480x336 viewport buffer.
+        // Pass 1: CPU 3D software rasterization into 640x456 viewport buffer.
         renderer3d_.render(reg, track_, state, player_entity_, render_alpha);
 
-        // Pass 2: Composite onto 480x360 pixel-art canvas (HUD + 3D viewport + overlays).
+        // Pass 2: Composite onto 640x480 pixel-art canvas (HUD + 3D viewport + overlays).
         renderer().set_render_target(screen_canvas_);
         renderer().clear(kBgDark);
 
@@ -627,7 +627,7 @@ protected:
             }
         }
 
-        // Top 480x24 broadcast F1 telemetry HUD bar.
+        // Top 640x24 broadcast F1 telemetry HUD bar.
         render_hud(reg, state);
 
         // In-race HUD widgets (weather badge, FPS/pacing badge, minimap, lap feed, countdown/GO lights, warnings, banners).
@@ -709,7 +709,7 @@ protected:
                 4.0F, fcol);
         }
 
-        // Present 480x360 pixel-art canvas aspect-fit to the window.
+        // Present 640x480 pixel-art canvas aspect-fit to the window.
         renderer().set_render_target({});
         renderer().clear({6U, 8U, 12U, 255U});
         const wope::RectF dst = wope::compute_letterboxed_frame(
@@ -1083,7 +1083,7 @@ private:
         cup_state_.record_race(state.standings, finished_flags, state.overall_best_car);
     }
 
-    // --- UI Rendering (480x360 Broadcast Pixel Layout) ---
+    // --- UI Rendering (640x480 Broadcast Pixel Layout) ---
 
     void render_weather_overlay(const f1_racer::RaceStateComponent& state) {
         if (state.weather == f1_racer::WeatherType::Rain) {
@@ -1093,7 +1093,7 @@ private:
                 static_cast<wope::f32>(kViewportWidth),
                 static_cast<wope::f32>(kViewportHeight),
             };
-            wope::fx::draw_screen_rain(renderer(), viewport_area, state.visual_clock, 64U, 1.0F,
+            wope::fx::draw_screen_rain(renderer(), viewport_area, state.visual_clock, 84U, 1.0F,
                                        wope::Color{176U, 214U, 246U, 255U},
                                        wope::Color{124U, 168U, 214U, 255U});
         }
@@ -1129,8 +1129,8 @@ private:
             kF1Red);
 
         // Red F1 3D badge.
-        renderer().draw_rect_filled({4.0F, 3.0F, 36.0F, 16.0F}, kF1Red);
-        wope::draw_pixel_text(renderer(), {8.0F, 8.0F}, "F1 3D", kTextWhite, 1);
+        renderer().draw_rect_filled({6.0F, 3.0F, 40.0F, 16.0F}, kF1Red);
+        wope::draw_pixel_text(renderer(), {11.0F, 8.0F}, "F1 3D", kTextWhite, 1);
 
         if (player_entity_ == entt::null || !reg.valid(player_entity_)) {
             return;
@@ -1141,23 +1141,23 @@ private:
         // Position & Lap.
         char pos_buf[24]{};
         std::snprintf(pos_buf, sizeof(pos_buf), "P%u/%u", timing.position, f1_racer::kCarCount);
-        wope::draw_pixel_text(renderer(), {46.0F, 8.0F}, pos_buf,
+        wope::draw_pixel_text(renderer(), {56.0F, 8.0F}, pos_buf,
                               timing.position == 1U ? kGold : kTextWhite, 1);
 
         const wope::u32 lap_disp =
             std::min<wope::u32>(timing.laps_completed + 1U, f1_racer::kTotalLaps);
         char lap_buf[24]{};
         std::snprintf(lap_buf, sizeof(lap_buf), "L%u/%u", lap_disp, f1_racer::kTotalLaps);
-        wope::draw_pixel_text(renderer(), {80.0F, 8.0F}, lap_buf, kCyan, 1);
+        wope::draw_pixel_text(renderer(), {98.0F, 8.0F}, lap_buf, kCyan, 1);
 
         // Live lap timer, PB, FL.
-        wope::draw_pixel_text(renderer(), {114.0F, 8.0F},
+        wope::draw_pixel_text(renderer(), {142.0F, 8.0F},
                               f1_racer::format_lap_time(timing.current_lap_time), kTextWhite, 1);
-        wope::draw_pixel_text(renderer(), {164.0F, 8.0F}, "PB", kGreen, 1);
-        wope::draw_pixel_text(renderer(), {178.0F, 8.0F},
+        wope::draw_pixel_text(renderer(), {204.0F, 8.0F}, "PB", kGreen, 1);
+        wope::draw_pixel_text(renderer(), {220.0F, 8.0F},
                               f1_racer::format_lap_time(timing.best_lap_time), kGreen, 1);
-        wope::draw_pixel_text(renderer(), {228.0F, 8.0F}, "FL", kPurple, 1);
-        wope::draw_pixel_text(renderer(), {242.0F, 8.0F},
+        wope::draw_pixel_text(renderer(), {282.0F, 8.0F}, "FL", kPurple, 1);
+        wope::draw_pixel_text(renderer(), {298.0F, 8.0F},
                               f1_racer::format_lap_time(state.overall_best_lap), kPurple, 1);
 
         // Speed km/h.
@@ -1165,7 +1165,7 @@ private:
             std::max(0, static_cast<int>(std::lround(std::abs(phys.forward_speed) * 1.72F)));
         char spd_buf[20]{};
         std::snprintf(spd_buf, sizeof(spd_buf), "%3dKMH", kmh);
-        wope::draw_pixel_text(renderer(), {294.0F, 8.0F}, spd_buf,
+        wope::draw_pixel_text(renderer(), {364.0F, 8.0F}, spd_buf,
                               phys.ers_active ? kCyan : kGold, 1);
 
         // Health bar.
@@ -1173,25 +1173,25 @@ private:
             phys.max_health > 0.0F ? std::clamp(phys.health / phys.max_health, 0.0F, 1.0F) : 0.0F;
         const wope::Color hp_col =
             hp_ratio > 0.5F ? kGreen : (hp_ratio > 0.25F ? kGold : kF1Red);
-        wope::draw_pixel_text(renderer(), {340.0F, 4.0F}, "HP", kTextMuted, 1);
-        wope::ui::draw_progress_bar(renderer(), {355.0F, 4.0F, 48.0F, 6.0F}, hp_ratio, hp_col,
+        wope::draw_pixel_text(renderer(), {424.0F, 4.0F}, "HP", kTextMuted, 1);
+        wope::ui::draw_progress_bar(renderer(), {442.0F, 4.0F, 72.0F, 6.0F}, hp_ratio, hp_col,
                                     kPanelAlt, kPanelBorder);
 
         // ERS bar.
         const wope::f32 ers_ratio = std::clamp(phys.ers_energy, 0.0F, 1.0F);
-        wope::draw_pixel_text(renderer(), {340.0F, 13.0F}, "ERS", kTextMuted, 1);
-        wope::ui::draw_progress_bar(renderer(), {360.0F, 13.0F, 43.0F, 6.0F}, ers_ratio,
+        wope::draw_pixel_text(renderer(), {424.0F, 13.0F}, "ERS", kTextMuted, 1);
+        wope::ui::draw_progress_bar(renderer(), {447.0F, 13.0F, 67.0F, 6.0F}, ers_ratio,
                                     phys.ers_active ? kGold : kCyan, kPanelAlt, kPanelBorder);
 
         // Circuit + 3D Camera indicator.
-        wope::draw_pixel_text(renderer(), {410.0F, 4.0F}, track_.short_name, kGold, 1);
+        wope::draw_pixel_text(renderer(), {532.0F, 4.0F}, track_.short_name, kGold, 1);
         const char* cam_short =
             renderer3d_.camera_preset() == f1_racer_3d::CameraViewPreset3D::BroadcastTilt
                 ? "F:TILT"
                 : (renderer3d_.camera_preset() == f1_racer_3d::CameraViewPreset3D::TacticalHigh
                        ? "F:HIGH"
                        : "F:LOW");
-        wope::draw_pixel_text(renderer(), {410.0F, 13.0F}, cam_short, kCyan, 1);
+        wope::draw_pixel_text(renderer(), {532.0F, 13.0F}, cam_short, kCyan, 1);
     }
 
     void render_weather_badge(const f1_racer::RaceStateComponent& state) {
@@ -1235,8 +1235,8 @@ private:
         if (track_.samples.empty()) {
             return;
         }
-        const wope::f32 mw = 88.0F;
-        const wope::f32 mh = 66.0F;
+        const wope::f32 mw = 112.0F;
+        const wope::f32 mh = 84.0F;
         const wope::f32 mx = static_cast<wope::f32>(kScreenWidth) - mw - 6.0F;
         const wope::f32 my = static_cast<wope::f32>(kScreenHeight) - mh - 6.0F;
         draw_panel(renderer(), {mx, my, mw, mh}, kPanelBg, kPanelBorder);
@@ -1336,62 +1336,74 @@ private:
         const auto cur_cup = f1_racer::cup_of_circuit(state.circuit_id);
         const auto cup_info = f1_racer::get_cup_info(cur_cup);
         const wope::f32 cx = static_cast<wope::f32>(kScreenWidth) * 0.5F;
+        constexpr wope::f32 kPanelW = 500.0F;
+        const wope::f32 px = cx - kPanelW * 0.5F;
+        const wope::f32 top_y = static_cast<wope::f32>(kHudHeight) + 12.0F;
 
         // Top compact banner leaving the live rotating 3D circuit clearly visible behind!
-        draw_panel(renderer(), {28.0F, 34.0F, 424.0F, 44.0F}, kPanelBg, cup_info.accent_color);
-        renderer().draw_rect_filled({29.0F, 35.0F, 422.0F, 18.0F}, kF1Red);
-        draw_centered_shadowed_text(renderer(), cx, 40.0F, "WOPE F1 RACER 3D - GRAND PRIX SELECT",
-                                    kTextWhite, kBgDark, 1);
+        draw_panel(renderer(), {px, top_y, kPanelW, 46.0F}, kPanelBg, cup_info.accent_color);
+        renderer().draw_rect_filled({px + 1.0F, top_y + 1.0F, kPanelW - 2.0F, 18.0F}, kF1Red);
+        draw_centered_shadowed_text(renderer(), cx, top_y + 6.0F,
+                                    "WOPE F1 RACER 3D - GRAND PRIX SELECT", kTextWhite, kBgDark, 1);
 
         // 3 Cup selector tabs.
+        constexpr wope::f32 kTabW = 156.0F;
+        constexpr wope::f32 kTabGap = 8.0F;
         for (wope::u32 c = 0U; c < f1_racer::kCupCount; ++c) {
             const auto ci = f1_racer::get_cup_info(static_cast<f1_racer::CupId>(c));
             const bool active = (static_cast<f1_racer::CupId>(c) == cur_cup);
-            const wope::f32 tx = 36.0F + static_cast<wope::f32>(c) * 138.0F;
-            draw_panel(renderer(), {tx, 57.0F, 132.0F, 16.0F}, active ? kPanelAlt : kBgDark,
+            const wope::f32 tx = px + 8.0F + static_cast<wope::f32>(c) * (kTabW + kTabGap);
+            draw_panel(renderer(), {tx, top_y + 23.0F, kTabW, 16.0F}, active ? kPanelAlt : kBgDark,
                        active ? ci.accent_color : kPanelBorder);
-            draw_centered_text(renderer(), tx + 66.0F, 62.0F, ci.name,
+            draw_centered_text(renderer(), tx + kTabW * 0.5F, top_y + 28.0F, ci.name,
                                active ? ci.accent_color : kTextMuted, 1);
         }
 
         // Bottom dock panel for 4 circuits in active cup + mode toggle.
-        draw_panel(renderer(), {28.0F, 240.0F, 424.0F, 108.0F}, kPanelBg, cup_info.accent_color);
+        const wope::f32 dock_y = static_cast<wope::f32>(kScreenHeight) - 122.0F;
+        draw_panel(renderer(), {px, dock_y, kPanelW, 110.0F}, kPanelBg, cup_info.accent_color);
 
         // Mode pill (Single Race vs 4-Race Cup Championship).
         const char* mode_label = cup_mode_selected_
                                      ? "MODE: 4-RACE CUP CHAMPIONSHIP (C TO SWITCH)"
                                      : "MODE: SINGLE GRAND PRIX (C FOR CUP MODE)";
-        draw_centered_text(renderer(), cx, 248.0F, mode_label,
+        draw_centered_text(renderer(), cx, dock_y + 8.0F, mode_label,
                            cup_mode_selected_ ? cup_info.accent_color : kCyan, 1);
 
         // 4 circuit cards in the active cup.
+        constexpr wope::f32 kCardW = 115.0F;
+        constexpr wope::f32 kCardGap = 8.0F;
         for (wope::u32 slot = 0U; slot < f1_racer::kTracksPerCup; ++slot) {
             const auto cid = cup_info.circuits[slot];
             const auto sum = f1_racer::get_circuit_summary(cid);
             const bool selected = (cid == state.circuit_id);
-            const wope::f32 card_x = 36.0F + static_cast<wope::f32>(slot) * 103.0F;
-            draw_panel(renderer(), {card_x, 262.0F, 97.0F, 40.0F},
+            const wope::f32 card_x = px + 8.0F + static_cast<wope::f32>(slot) * (kCardW + kCardGap);
+            draw_panel(renderer(), {card_x, dock_y + 22.0F, kCardW, 42.0F},
                        selected ? kPanelAlt : kBgDark, selected ? kGold : kPanelBorder);
             char num[8]{};
             std::snprintf(num, sizeof(num), "[%u]", slot + 1U);
-            wope::draw_pixel_text(renderer(), {card_x + 5.0F, 267.0F}, num,
+            wope::draw_pixel_text(renderer(), {card_x + 5.0F, dock_y + 27.0F}, num,
                                   selected ? kGold : kTextMuted, 1);
-            draw_centered_text(renderer(), card_x + 48.0F, 276.0F, sum.short_name,
+            draw_centered_text(renderer(), card_x + kCardW * 0.5F, dock_y + 37.0F, sum.short_name,
                                selected ? kTextWhite : kSilver, 1);
-            draw_centered_text(renderer(), card_x + 48.0F, 289.0F, sum.tag, sum.tag_color, 1);
+            draw_centered_text(renderer(), card_x + kCardW * 0.5F, dock_y + 50.0F, sum.tag,
+                               sum.tag_color, 1);
         }
 
         // Selected circuit full title + controls footer.
-        draw_centered_text(renderer(), cx, 310.0F, track_.name, kGold, 1);
-        draw_centered_text(renderer(), cx, 323.0F,
+        draw_centered_text(renderer(), cx, dock_y + 72.0F, track_.name, kGold, 1);
+        draw_centered_text(renderer(), cx, dock_y + 85.0F,
                            "ARROWS/WASD: SELECT   C: CUP MODE   F: 3D CAM   ENTER/SPACE: RACE",
                            kTextWhite, 1);
-        draw_centered_text(renderer(), cx, 334.0F,
+        draw_centered_text(renderer(), cx, dock_y + 96.0F,
                            "DRIVE: WASD/ARROWS   ERS: SHIFT/SPACE   M: MAP   TAB: LAP LOG",
                            kTextMuted, 1);
     }
 
     void render_multiplayer_lobby() {
+        const wope::f32 cx = static_cast<wope::f32>(kScreenWidth) * 0.5F;
+        const wope::f32 cy =
+            static_cast<wope::f32>(kHudHeight) + static_cast<wope::f32>(kViewportHeight) * 0.5F;
         const auto& roster = f1_racer::get_driver_roster();
         std::array<wope::Color, f1_racer::kCarCount> accents{};
         for (wope::u32 i = 0U; i < f1_racer::kCarCount; ++i) {
@@ -1404,7 +1416,7 @@ private:
         wope::ui::draw_multiplayer_lobby(
             renderer(), online_,
             wope::ui::LobbyOverlayConfig{
-                .panel_rect = {74.0F, 52.0F, 332.0F, 246.0F},
+                .panel_rect = {cx - 190.0F, cy - 134.0F, 380.0F, 268.0F},
                 .title = "F1 RACER 3D - MULTIPLAYER LOBBY",
                 .subtitle = subtitle,
                 .slot_count = f1_racer::kCarCount,
@@ -1439,13 +1451,21 @@ private:
     void render_pause_overlay(const f1_racer::RaceStateComponent& state) {
         (void)state;
         const wope::f32 cx = static_cast<wope::f32>(kScreenWidth) * 0.5F;
-        draw_panel(renderer(), {104.0F, 112.0F, 272.0F, 126.0F}, kPanelBg, kGold);
-        renderer().draw_rect_filled({105.0F, 113.0F, 270.0F, 18.0F}, kF1Red);
-        draw_centered_text(renderer(), cx, 119.0F, "RACE PAUSED", kTextWhite, 1);
-        draw_centered_text(renderer(), cx, 142.0F, track_.name, kGold, 1);
-        draw_centered_text(renderer(), cx, 160.0F, "P / ENTER: RESUME RACE", kGreen, 1);
-        draw_centered_text(renderer(), cx, 174.0F, "F: SWITCH 3D CAMERA   R: RESTART", kCyan, 1);
-        draw_centered_text(renderer(), cx, 188.0F, "C: CIRCUIT SELECT   K: MUTE", kTextWhite, 1);
+        const wope::f32 cy =
+            static_cast<wope::f32>(kHudHeight) + static_cast<wope::f32>(kViewportHeight) * 0.5F;
+        constexpr wope::f32 kPanelW = 300.0F;
+        constexpr wope::f32 kPanelH = 132.0F;
+        const wope::f32 px = cx - kPanelW * 0.5F;
+        const wope::f32 py = cy - kPanelH * 0.5F;
+        draw_panel(renderer(), {px, py, kPanelW, kPanelH}, kPanelBg, kGold);
+        renderer().draw_rect_filled({px + 1.0F, py + 1.0F, kPanelW - 2.0F, 18.0F}, kF1Red);
+        draw_centered_text(renderer(), cx, py + 7.0F, "RACE PAUSED", kTextWhite, 1);
+        draw_centered_text(renderer(), cx, py + 30.0F, track_.name, kGold, 1);
+        draw_centered_text(renderer(), cx, py + 48.0F, "P / ENTER: RESUME RACE", kGreen, 1);
+        draw_centered_text(renderer(), cx, py + 62.0F, "F: SWITCH 3D CAMERA   R: RESTART", kCyan,
+                           1);
+        draw_centered_text(renderer(), cx, py + 76.0F, "C: CIRCUIT SELECT   K: MUTE", kTextWhite,
+                           1);
         char pace_buf[48]{};
         if (time().fps > 0U) {
             std::snprintf(pace_buf, sizeof(pace_buf), "F7: PACING [%s] (%u FPS)",
@@ -1454,16 +1474,22 @@ private:
             std::snprintf(pace_buf, sizeof(pace_buf), "F7: PACING [%s]",
                           wope::frame_pacing_label(frame_pacing_preset()));
         }
-        draw_centered_text(renderer(), cx, 202.0F, pace_buf, kCyan, 1);
-        draw_centered_text(renderer(), cx, 218.0F, "ESC: QUIT", kTextMuted, 1);
+        draw_centered_text(renderer(), cx, py + 90.0F, pace_buf, kCyan, 1);
+        draw_centered_text(renderer(), cx, py + 108.0F, "ESC: QUIT", kTextMuted, 1);
     }
 
     void render_checkered_banner(const entt::registry& reg,
                                  const f1_racer::RaceStateComponent& state) {
         const wope::f32 cx = static_cast<wope::f32>(kScreenWidth) * 0.5F;
-        draw_panel(renderer(), {96.0F, 134.0F, 288.0F, 68.0F}, kPanelBg, kGold);
-        renderer().draw_rect_filled({97.0F, 135.0F, 286.0F, 18.0F}, kF1Red);
-        draw_centered_text(renderer(), cx, 141.0F, "CHECKERED FLAG!", kTextWhite, 1);
+        const wope::f32 cy =
+            static_cast<wope::f32>(kHudHeight) + static_cast<wope::f32>(kViewportHeight) * 0.5F;
+        constexpr wope::f32 kPanelW = 312.0F;
+        constexpr wope::f32 kPanelH = 72.0F;
+        const wope::f32 px = cx - kPanelW * 0.5F;
+        const wope::f32 py = cy - kPanelH * 0.5F;
+        draw_panel(renderer(), {px, py, kPanelW, kPanelH}, kPanelBg, kGold);
+        renderer().draw_rect_filled({px + 1.0F, py + 1.0F, kPanelW - 2.0F, 18.0F}, kF1Red);
+        draw_centered_text(renderer(), cx, py + 7.0F, "CHECKERED FLAG!", kTextWhite, 1);
         if (player_entity_ != entt::null && reg.valid(player_entity_)) {
             const auto& timing = reg.get<f1_racer::RacerTimingComponent>(player_entity_);
             char buf[64]{};
@@ -1473,9 +1499,9 @@ private:
                 std::snprintf(buf, sizeof(buf), "FINISHED P%u  TIME: %s", timing.position,
                               f1_racer::format_lap_time(timing.finish_time).c_str());
             }
-            draw_centered_text(renderer(), cx, 162.0F, buf, timing.dnf ? kF1Red : kGold, 1);
+            draw_centered_text(renderer(), cx, py + 30.0F, buf, timing.dnf ? kF1Red : kGold, 1);
         }
-        draw_centered_text(renderer(), cx, 182.0F,
+        draw_centered_text(renderer(), cx, py + 50.0F,
                            state.is_multiplayer ? "FINALIZING STANDINGS..."
                                                 : "PRESS ENTER OR SPACE FOR RESULTS",
                            kCyan, 1);
@@ -1487,10 +1513,16 @@ private:
         const auto cup_info = f1_racer::get_cup_info(
             show_cup ? cup_state_.cup_id : f1_racer::cup_of_circuit(state.circuit_id));
         const wope::f32 cx = static_cast<wope::f32>(kScreenWidth) * 0.5F;
+        const wope::f32 cy =
+            static_cast<wope::f32>(kHudHeight) + static_cast<wope::f32>(kViewportHeight) * 0.5F;
+        constexpr wope::f32 kPanelW = 432.0F;
+        constexpr wope::f32 kPanelH = 304.0F;
+        const wope::f32 ox = cx - kPanelW * 0.5F;
+        const wope::f32 oy = cy - kPanelH * 0.5F;
 
-        draw_panel(renderer(), {24.0F, 38.0F, 432.0F, 304.0F}, kPanelBg,
+        draw_panel(renderer(), {ox, oy, kPanelW, kPanelH}, kPanelBg,
                    show_cup ? cup_info.accent_color : kPanelBorder);
-        renderer().draw_rect_filled({25.0F, 39.0F, 430.0F, 22.0F}, kF1Red);
+        renderer().draw_rect_filled({ox + 1.0F, oy + 1.0F, kPanelW - 2.0F, 22.0F}, kF1Red);
 
         const char* title = "RACE CLASSIFICATION";
         if (state.results_tab == f1_racer::ResultsTab::LapLog) {
@@ -1499,7 +1531,7 @@ private:
             title = cup_state_.completed ? "CUP FINAL PODIUM" : "CUP STANDINGS";
         }
         const auto wp = f1_racer::get_weather_params(state.weather);
-        wope::draw_pixel_text(renderer(), {34.0F, 47.0F}, title, kTextWhite, 1);
+        wope::draw_pixel_text(renderer(), {ox + 10.0F, oy + 9.0F}, title, kTextWhite, 1);
 
         char header_track[40]{};
         if (show_cup) {
@@ -1508,10 +1540,11 @@ private:
         } else {
             std::snprintf(header_track, sizeof(header_track), "%s", track_.short_name);
         }
-        wope::draw_pixel_text(renderer(), {240.0F, 47.0F}, header_track, kGold, 1);
-        draw_panel(renderer(), {374.0F, 43.0F, 72.0F, 14.0F}, kPanelBg, wp.badge_color);
-        draw_weather_icon(379.0F, 45.0F, state.weather, state.visual_clock);
-        wope::draw_pixel_text(renderer(), {392.0F, 47.0F}, wp.short_name, wp.badge_color, 1);
+        wope::draw_pixel_text(renderer(), {ox + 216.0F, oy + 9.0F}, header_track, kGold, 1);
+        draw_panel(renderer(), {ox + 350.0F, oy + 5.0F, 72.0F, 14.0F}, kPanelBg, wp.badge_color);
+        draw_weather_icon(ox + 355.0F, oy + 7.0F, state.weather, state.visual_clock);
+        wope::draw_pixel_text(renderer(), {ox + 368.0F, oy + 9.0F}, wp.short_name, wp.badge_color,
+                              1);
 
         // Tabs.
         const bool lb_active = (state.results_tab == f1_racer::ResultsTab::Leaderboard);
@@ -1519,83 +1552,85 @@ private:
         const bool cup_active =
             (state.results_tab == f1_racer::ResultsTab::CupStandings && show_cup);
 
-        draw_panel(renderer(), {34.0F, 68.0F, 92.0F, 16.0F}, lb_active ? kPanelAlt : kBgDark,
-                   lb_active ? kGold : kPanelBorder);
-        draw_centered_text(renderer(), 80.0F, 73.0F, "RACE", lb_active ? kGold : kTextMuted, 1);
+        draw_panel(renderer(), {ox + 10.0F, oy + 30.0F, 92.0F, 16.0F},
+                   lb_active ? kPanelAlt : kBgDark, lb_active ? kGold : kPanelBorder);
+        draw_centered_text(renderer(), ox + 56.0F, oy + 35.0F, "RACE",
+                           lb_active ? kGold : kTextMuted, 1);
 
-        draw_panel(renderer(), {132.0F, 68.0F, 92.0F, 16.0F}, log_active ? kPanelAlt : kBgDark,
-                   log_active ? kGold : kPanelBorder);
-        draw_centered_text(renderer(), 178.0F, 73.0F, "LAP LOG", log_active ? kGold : kTextMuted,
-                           1);
+        draw_panel(renderer(), {ox + 108.0F, oy + 30.0F, 92.0F, 16.0F},
+                   log_active ? kPanelAlt : kBgDark, log_active ? kGold : kPanelBorder);
+        draw_centered_text(renderer(), ox + 154.0F, oy + 35.0F, "LAP LOG",
+                           log_active ? kGold : kTextMuted, 1);
 
         if (show_cup) {
-            draw_panel(renderer(), {230.0F, 68.0F, 92.0F, 16.0F},
+            draw_panel(renderer(), {ox + 206.0F, oy + 30.0F, 92.0F, 16.0F},
                        cup_active ? kPanelAlt : kBgDark,
                        cup_active ? cup_info.accent_color : kPanelBorder);
-            draw_centered_text(renderer(), 276.0F, 73.0F, "CUP PTS",
+            draw_centered_text(renderer(), ox + 252.0F, oy + 35.0F, "CUP PTS",
                                cup_active ? cup_info.accent_color : kTextMuted, 1);
         }
 
         char laps_tag[32]{};
         std::snprintf(laps_tag, sizeof(laps_tag), "%u LAPS LOGGED",
                       static_cast<wope::u32>(state.lap_log.size()));
-        wope::draw_pixel_text(renderer(), {352.0F, 73.0F}, laps_tag, kTextMuted, 1);
+        wope::draw_pixel_text(renderer(), {ox + 328.0F, oy + 35.0F}, laps_tag, kTextMuted, 1);
 
         const auto& roster = f1_racer::get_driver_roster();
 
         if (cup_active) {
-            renderer().draw_rect_filled({34.0F, 92.0F, 412.0F, 14.0F}, kBgDark);
-            wope::draw_pixel_text(renderer(), {40.0F, 96.0F}, "POS", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {76.0F, 96.0F}, "DRIVER", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {224.0F, 96.0F}, "WINS", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {272.0F, 96.0F}, "FL", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {312.0F, 96.0F}, "RACE", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {380.0F, 96.0F}, "TOTAL", kTextMuted, 1);
+            renderer().draw_rect_filled({ox + 10.0F, oy + 54.0F, 412.0F, 14.0F}, kBgDark);
+            wope::draw_pixel_text(renderer(), {ox + 16.0F, oy + 58.0F}, "POS", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 52.0F, oy + 58.0F}, "DRIVER", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 200.0F, oy + 58.0F}, "WINS", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 248.0F, oy + 58.0F}, "FL", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 288.0F, oy + 58.0F}, "RACE", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 356.0F, oy + 58.0F}, "TOTAL", kTextMuted, 1);
 
             for (wope::u32 slot = 0U; slot < f1_racer::kCarCount; ++slot) {
                 const wope::u32 ci = cup_state_.standings[slot];
                 const auto& prof = roster[ci];
                 const bool is_local = prof.is_player;
-                const wope::f32 ry = 112.0F + static_cast<wope::f32>(slot) * 24.0F;
-                renderer().draw_rect_filled({34.0F, ry, 412.0F, 20.0F},
+                const wope::f32 ry = oy + 74.0F + static_cast<wope::f32>(slot) * 24.0F;
+                renderer().draw_rect_filled({ox + 10.0F, ry, 412.0F, 20.0F},
                                             is_local ? wope::Color{24U, 44U, 62U, 255U}
                                                      : ((slot & 1U) == 0U ? kPanelAlt : kPanelBg));
                 if (is_local) {
-                    renderer().draw_rect_outline({34.0F, ry, 412.0F, 20.0F}, kCyan);
+                    renderer().draw_rect_outline({ox + 10.0F, ry, 412.0F, 20.0F}, kCyan);
                 }
                 const wope::Color pcol =
                     slot == 0U ? kGold : (slot == 1U ? kSilver : (slot == 2U ? kBronze : kTextWhite));
                 char pbuf[8]{};
                 std::snprintf(pbuf, sizeof(pbuf), "P%u", slot + 1U);
-                wope::draw_pixel_text(renderer(), {40.0F, ry + 6.0F}, pbuf, pcol, 1);
-                renderer().draw_rect_filled({64.0F, ry + 5.0F, 5.0F, 10.0F}, prof.primary_color);
-                wope::draw_pixel_text(renderer(), {76.0F, ry + 6.0F}, prof.name,
+                wope::draw_pixel_text(renderer(), {ox + 16.0F, ry + 6.0F}, pbuf, pcol, 1);
+                renderer().draw_rect_filled({ox + 40.0F, ry + 5.0F, 5.0F, 10.0F},
+                                            prof.primary_color);
+                wope::draw_pixel_text(renderer(), {ox + 52.0F, ry + 6.0F}, prof.name,
                                       is_local ? kCyan : kTextWhite, 1);
 
                 char wbuf[12]{};
                 std::snprintf(wbuf, sizeof(wbuf), "%u", cup_state_.wins[ci]);
-                wope::draw_pixel_text(renderer(), {232.0F, ry + 6.0F}, wbuf, kGold, 1);
+                wope::draw_pixel_text(renderer(), {ox + 208.0F, ry + 6.0F}, wbuf, kGold, 1);
                 char fbuf[12]{};
                 std::snprintf(fbuf, sizeof(fbuf), "%u", cup_state_.fastest_laps[ci]);
-                wope::draw_pixel_text(renderer(), {276.0F, ry + 6.0F}, fbuf, kPurple, 1);
+                wope::draw_pixel_text(renderer(), {ox + 252.0F, ry + 6.0F}, fbuf, kPurple, 1);
                 char rbuf[16]{};
                 std::snprintf(rbuf, sizeof(rbuf), "+%u PTS", cup_state_.last_race_points[ci]);
-                wope::draw_pixel_text(renderer(), {312.0F, ry + 6.0F}, rbuf, kGreen, 1);
+                wope::draw_pixel_text(renderer(), {ox + 288.0F, ry + 6.0F}, rbuf, kGreen, 1);
                 char tbuf[16]{};
                 std::snprintf(tbuf, sizeof(tbuf), "%u PTS", cup_state_.total_points[ci]);
-                wope::draw_pixel_text(renderer(), {380.0F, ry + 6.0F}, tbuf,
+                wope::draw_pixel_text(renderer(), {ox + 356.0F, ry + 6.0F}, tbuf,
                                       slot == 0U ? kGold : kTextWhite, 1);
             }
         } else if (lb_active) {
-            renderer().draw_rect_filled({34.0F, 92.0F, 412.0F, 14.0F}, kBgDark);
-            wope::draw_pixel_text(renderer(), {40.0F, 96.0F}, "POS", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {70.0F, 96.0F}, "DRV", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {106.0F, 96.0F}, "L1", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {158.0F, 96.0F}, "L2", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {210.0F, 96.0F}, "L3", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {264.0F, 96.0F}, "BEST", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {320.0F, 96.0F}, "TOTAL", kTextMuted, 1);
-            wope::draw_pixel_text(renderer(), {378.0F, 96.0F}, "GAP", kTextMuted, 1);
+            renderer().draw_rect_filled({ox + 10.0F, oy + 54.0F, 412.0F, 14.0F}, kBgDark);
+            wope::draw_pixel_text(renderer(), {ox + 16.0F, oy + 58.0F}, "POS", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 46.0F, oy + 58.0F}, "DRV", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 82.0F, oy + 58.0F}, "L1", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 134.0F, oy + 58.0F}, "L2", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 186.0F, oy + 58.0F}, "L3", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 240.0F, oy + 58.0F}, "BEST", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 296.0F, oy + 58.0F}, "TOTAL", kTextMuted, 1);
+            wope::draw_pixel_text(renderer(), {ox + 354.0F, oy + 58.0F}, "GAP", kTextMuted, 1);
 
             wope::f32 leader_time = 0.0F;
             for (wope::u32 slot = 0U; slot < f1_racer::kCarCount; ++slot) {
@@ -1612,19 +1647,20 @@ private:
                 if (slot == 0U && timing.finished) {
                     leader_time = timing.finish_time;
                 }
-                const wope::f32 ry = 112.0F + static_cast<wope::f32>(slot) * 24.0F;
-                renderer().draw_rect_filled({34.0F, ry, 412.0F, 20.0F},
+                const wope::f32 ry = oy + 74.0F + static_cast<wope::f32>(slot) * 24.0F;
+                renderer().draw_rect_filled({ox + 10.0F, ry, 412.0F, 20.0F},
                                             is_local ? wope::Color{24U, 44U, 62U, 255U}
                                                      : ((slot & 1U) == 0U ? kPanelAlt : kPanelBg));
                 if (is_local) {
-                    renderer().draw_rect_outline({34.0F, ry, 412.0F, 20.0F}, kCyan);
+                    renderer().draw_rect_outline({ox + 10.0F, ry, 412.0F, 20.0F}, kCyan);
                 }
                 const wope::Color pcol =
                     slot == 0U ? kGold : (slot == 1U ? kSilver : (slot == 2U ? kBronze : kTextWhite));
                 char pbuf[8]{};
                 std::snprintf(pbuf, sizeof(pbuf), "P%u", slot + 1U);
-                wope::draw_pixel_text(renderer(), {40.0F, ry + 6.0F}, pbuf, pcol, 1);
-                renderer().draw_rect_filled({60.0F, ry + 5.0F, 5.0F, 10.0F}, prof.primary_color);
+                wope::draw_pixel_text(renderer(), {ox + 16.0F, ry + 6.0F}, pbuf, pcol, 1);
+                renderer().draw_rect_filled({ox + 36.0F, ry + 5.0F, 5.0F, 10.0F},
+                                            prof.primary_color);
 
                 char dbuf[8]{};
                 if (state.is_multiplayer && id.is_human) {
@@ -1632,11 +1668,11 @@ private:
                 } else {
                     std::snprintf(dbuf, sizeof(dbuf), "%s", prof.code);
                 }
-                wope::draw_pixel_text(renderer(), {70.0F, ry + 6.0F}, dbuf,
+                wope::draw_pixel_text(renderer(), {ox + 46.0F, ry + 6.0F}, dbuf,
                                       is_local ? kCyan : kTextWhite, 1);
 
                 for (wope::usize li = 0U; li < 3U; ++li) {
-                    const wope::f32 lx = 106.0F + static_cast<wope::f32>(li) * 52.0F;
+                    const wope::f32 lx = ox + 82.0F + static_cast<wope::f32>(li) * 52.0F;
                     const wope::f32 lt = li < timing.lap_times.size() ? timing.lap_times[li] : 0.0F;
                     const bool is_pb =
                         (lt > 0.0F && std::abs(lt - timing.best_lap_time) < 0.001F);
@@ -1649,11 +1685,11 @@ private:
 
                 const bool has_fl =
                     (ci == state.overall_best_car && state.overall_best_lap > 0.0F);
-                wope::draw_pixel_text(renderer(), {264.0F, ry + 6.0F},
+                wope::draw_pixel_text(renderer(), {ox + 240.0F, ry + 6.0F},
                                       f1_racer::format_lap_time(timing.best_lap_time),
                                       has_fl ? kPurple : kGreen, 1);
                 wope::draw_pixel_text(
-                    renderer(), {320.0F, ry + 6.0F},
+                    renderer(), {ox + 296.0F, ry + 6.0F},
                     timing.finished ? f1_racer::format_lap_time(timing.finish_time) : "DNF",
                     kTextWhite, 1);
                 const std::string gap =
@@ -1663,10 +1699,10 @@ private:
                                ? f1_racer::format_gap_time(
                                      std::max(0.0F, timing.finish_time - leader_time))
                                : std::string("DNF"));
-                wope::draw_pixel_text(renderer(), {378.0F, ry + 6.0F}, gap,
+                wope::draw_pixel_text(renderer(), {ox + 354.0F, ry + 6.0F}, gap,
                                       slot == 0U ? kGold : kTextMuted, 1);
                 if (has_fl) {
-                    wope::draw_pixel_text(renderer(), {428.0F, ry + 6.0F}, "FL", kPurple, 1);
+                    wope::draw_pixel_text(renderer(), {ox + 404.0F, ry + 6.0F}, "FL", kPurple, 1);
                 }
             }
         } else {
@@ -1677,8 +1713,8 @@ private:
                 const auto& entry = state.lap_log[start_idx + i];
                 const wope::usize col = i / 9U;
                 const wope::usize row = i % 9U;
-                const wope::f32 lx = 36.0F + static_cast<wope::f32>(col) * 206.0F;
-                const wope::f32 ry = 96.0F + static_cast<wope::f32>(row) * 18.0F;
+                const wope::f32 lx = ox + 12.0F + static_cast<wope::f32>(col) * 206.0F;
+                const wope::f32 ry = oy + 58.0F + static_cast<wope::f32>(row) * 18.0F;
                 renderer().draw_rect_filled(
                     {lx, ry, 198.0F, 15.0F},
                     entry.is_player ? wope::Color{24U, 44U, 62U, 255U}
@@ -1703,19 +1739,19 @@ private:
         // Bottom highlight banner.
         if (cup_active && cup_state_.completed) {
             const wope::u32 champ = cup_state_.standings[0];
-            draw_panel(renderer(), {34.0F, 268.0F, 412.0F, 24.0F}, kBgDark, kGold);
+            draw_panel(renderer(), {ox + 10.0F, oy + 230.0F, 412.0F, 24.0F}, kBgDark, kGold);
             char cbuf[96]{};
             std::snprintf(cbuf, sizeof(cbuf), "%s CHAMPION: %s (%u PTS)", cup_info.name,
                           roster[champ].name, cup_state_.total_points[champ]);
-            draw_centered_text(renderer(), cx, 277.0F, cbuf, kGold, 1);
+            draw_centered_text(renderer(), cx, oy + 239.0F, cbuf, kGold, 1);
         } else {
-            draw_panel(renderer(), {34.0F, 268.0F, 412.0F, 24.0F}, kBgDark, kPurple);
+            draw_panel(renderer(), {ox + 10.0F, oy + 230.0F, 412.0F, 24.0F}, kBgDark, kPurple);
             if (state.overall_best_lap > 0.0F && state.overall_best_car < f1_racer::kCarCount) {
                 char fl_buf[96]{};
                 std::snprintf(fl_buf, sizeof(fl_buf), "FASTEST LAP: %s L%u %s",
                               roster[state.overall_best_car].code, state.overall_best_lap_num,
                               f1_racer::format_lap_time(state.overall_best_lap).c_str());
-                draw_centered_text(renderer(), cx, 277.0F, fl_buf, kPurple, 1);
+                draw_centered_text(renderer(), cx, oy + 239.0F, fl_buf, kPurple, 1);
             }
         }
 
@@ -1728,7 +1764,7 @@ private:
                          ? "TAB: VIEWS   ENTER: NEXT CUP   R: REPLAY CUP"
                          : "TAB: VIEWS   ENTER: NEXT CUP RACE   C: MENU";
         }
-        draw_centered_text(renderer(), cx, 312.0F, footer, kGold, 1);
+        draw_centered_text(renderer(), cx, oy + 274.0F, footer, kGold, 1);
     }
 
     [[nodiscard]] bool is_sim_stepping_phase(
