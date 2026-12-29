@@ -197,13 +197,14 @@ void create_tank_from_spawn(entt::registry& registry, TankU3DStateComponent& sta
 
 [[nodiscard]] bool is_rect_occupied_by_tank(entt::registry& registry,
                                             const wope::RectF& box) {
+    constexpr wope::f32 kTankFootprint = static_cast<wope::f32>(kTankSize);
     auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
     for (auto e : tank_view) {
         if (!tank_view.get<TankComponent>(e).alive) {
             continue;
         }
         const auto& tf = tank_view.get<wope::components::TransformComponent>(e);
-        const wope::RectF r{tf.position.x, tf.position.y, 16.0F, 16.0F};
+        const wope::RectF r{tf.position.x, tf.position.y, kTankFootprint, kTankFootprint};
         if (wope::components::rects_overlap(box, r)) {
             return true;
         }
@@ -216,11 +217,28 @@ void create_tank_from_spawn(entt::registry& registry, TankU3DStateComponent& sta
     if (is_rect_occupied_by_tank(registry, box)) {
         return true;
     }
+    constexpr wope::f32 kTankFootprint = static_cast<wope::f32>(kTankSize);
     auto sp_view = registry.view<SpawnEffectComponent, wope::components::TransformComponent>();
     for (auto e : sp_view) {
         const auto& tf = sp_view.get<wope::components::TransformComponent>(e);
-        const wope::RectF r{tf.position.x, tf.position.y, 16.0F, 16.0F};
+        const wope::RectF r{tf.position.x, tf.position.y, kTankFootprint, kTankFootprint};
         if (wope::components::rects_overlap(box, r)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool would_tank_box_overlap_other_tank(entt::registry& registry, entt::entity self,
+                                                     const wope::RectF& candidate_box) {
+    auto tank_view = registry.view<TankComponent, wope::components::TransformComponent>();
+    for (auto e : tank_view) {
+        if (e == self || !tank_view.get<TankComponent>(e).alive) {
+            continue;
+        }
+        const auto& tf = tank_view.get<wope::components::TransformComponent>(e);
+        const wope::RectF other_box{tf.position.x + 1.0F, tf.position.y + 1.0F, 14.0F, 14.0F};
+        if (wope::components::rects_overlap(candidate_box, other_box)) {
             return true;
         }
     }
@@ -1099,7 +1117,9 @@ void SpawnAndEffectsSystem::update(entt::registry& registry, wope::f32 dt) {
             const wope::Vec2 pad = kSpawnPads[state->next_spawn_slot % 3U];
             state->next_spawn_slot = (state->next_spawn_slot + 1U) % 3U;
 
-            if (!is_rect_occupied_by_tank_or_spawn(registry, {pad.x, pad.y, 16.0F, 16.0F})) {
+            const wope::RectF pad_rect{pad.x, pad.y, static_cast<wope::f32>(kTankSize),
+                                       static_cast<wope::f32>(kTankSize)};
+            if (!is_rect_occupied_by_tank_or_spawn(registry, pad_rect)) {
                 const wope::usize wave_idx = state->enemies_spawned_count;
                 const TankKind kind =
                     (wave_idx < wave_queue_.size()) ? wave_queue_[wave_idx] : TankKind::Basic;
@@ -1230,15 +1250,25 @@ void PlayerTankSystem::update(entt::registry& registry, wope::f32 dt) {
 
         if (moving) {
             if (desired != tank.facing) {
+                // Subtle grid-rail snap on perpendicular axis when turning into 16px corridors,
+                // skipped if snapping would push the tank into another alive tank.
                 if (desired == Direction::Up || desired == Direction::Down) {
                     const wope::f32 snapped_x = std::round(tf.position.x / 8.0F) * 8.0F;
                     if (std::abs(snapped_x - tf.position.x) <= 4.0F) {
-                        tf.position.x = snapped_x;
+                        const wope::RectF snapped_box{snapped_x + 1.0F, tf.position.y + 1.0F, 14.0F,
+                                                      14.0F};
+                        if (!would_tank_box_overlap_other_tank(registry, entity, snapped_box)) {
+                            tf.position.x = snapped_x;
+                        }
                     }
                 } else {
                     const wope::f32 snapped_y = std::round(tf.position.y / 8.0F) * 8.0F;
                     if (std::abs(snapped_y - tf.position.y) <= 4.0F) {
-                        tf.position.y = snapped_y;
+                        const wope::RectF snapped_box{tf.position.x + 1.0F, snapped_y + 1.0F, 14.0F,
+                                                      14.0F};
+                        if (!would_tank_box_overlap_other_tank(registry, entity, snapped_box)) {
+                            tf.position.y = snapped_y;
+                        }
                     }
                 }
                 tank.facing = desired;
