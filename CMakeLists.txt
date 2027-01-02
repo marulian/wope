@@ -30,6 +30,7 @@ option(WOPE_BUILD_METAL_GEAR "Build the WOPE Metal Gear Solid Game Boy stealth a
 option(WOPE_BUILD_F1_RACER "Build the WOPE F1 top-down racing game application" ON)
 option(WOPE_BUILD_F1_RACER_3D "Build the WOPE F1 Racer 3D top-down perspective racing application" ON)
 option(WOPE_BUILD_CRIMSON_SURVIVOR "Build the WOPE Crimson Survivor vampire survival application" ON)
+option(WOPE_BUILD_FLORIDA_PHONE_CALL "Build the WOPE Florida Phone Call top-down shooter application" ON)
 option(WOPE_BUILD_TESTS "Build WOPE unit and smoke tests" ON)
 option(WOPE_ENABLE_WARNINGS "Enable strict compiler warnings on WOPE targets" ON)
 option(WOPE_FETCH_DEPS "Fetch missing dependencies via FetchContent if not found" ON)
@@ -65,6 +66,10 @@ endif()
 
 if(WOPE_BUILD_CRIMSON_SURVIVOR)
     add_subdirectory(apps/crimson_survivor)
+endif()
+
+if(WOPE_BUILD_FLORIDA_PHONE_CALL)
+    add_subdirectory(apps/florida_phone_call)
 endif()
 
 if(WOPE_BUILD_TESTS)

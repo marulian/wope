@@ -146,3 +146,28 @@ if(WOPE_BUILD_CRIMSON_SURVIVOR)
 
     add_test(NAME wope_crimson_survivor_test COMMAND wope_crimson_survivor_test)
 endif()
+
+if(WOPE_BUILD_FLORIDA_PHONE_CALL)
+    add_executable(wope_florida_phone_call_test
+        florida_phone_call_test.cpp
+    )
+
+    target_link_libraries(wope_florida_phone_call_test
+        PRIVATE
+            wope_florida_phone_call_core
+            wope::engine
+            wope_project_options
+    )
+
+    if(WIN32)
+        add_custom_command(TARGET wope_florida_phone_call_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E $<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:wope_florida_phone_call_test>>,copy_if_different,true>
+                $<TARGET_RUNTIME_DLLS:wope_florida_phone_call_test>
+                $<TARGET_FILE_DIR:wope_florida_phone_call_test>
+            COMMAND_EXPAND_LISTS
+            COMMENT "Copying runtime DLLs for wope_florida_phone_call_test if present"
+        )
+    endif()
+
+    add_test(NAME wope_florida_phone_call_test COMMAND wope_florida_phone_call_test)
+endif()
