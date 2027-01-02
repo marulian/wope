@@ -71,6 +71,8 @@ namespace {
             return KeyCode::E;
         case SDL_SCANCODE_Q:
             return KeyCode::Q;
+        case SDL_SCANCODE_G:
+            return KeyCode::G;
         case SDL_SCANCODE_F:
             return KeyCode::F;
         case SDL_SCANCODE_K:
@@ -99,6 +101,22 @@ namespace {
             return KeyCode::Num4;
         default:
             return KeyCode::Unknown;
+    }
+}
+
+[[nodiscard]] bool translate_mouse_button(Uint8 sdl_button, MouseButton& out_button) noexcept {
+    switch (sdl_button) {
+        case SDL_BUTTON_LEFT:
+            out_button = MouseButton::Left;
+            return true;
+        case SDL_BUTTON_MIDDLE:
+            out_button = MouseButton::Middle;
+            return true;
+        case SDL_BUTTON_RIGHT:
+            out_button = MouseButton::Right;
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -214,6 +232,24 @@ struct Window::Impl {
             gamepad_ids[slot] = 0;
         }
         return slot;
+    }
+
+    [[nodiscard]] Vec2 window_to_pixel_coords(f32 x, f32 y) const noexcept {
+        if (window == nullptr) {
+            return Vec2{x, y};
+        }
+        int win_w = 0;
+        int win_h = 0;
+        int pix_w = 0;
+        int pix_h = 0;
+        if (SDL_GetWindowSize(window, &win_w, &win_h) &&
+            SDL_GetWindowSizeInPixels(window, &pix_w, &pix_h) &&
+            win_w > 0 && win_h > 0 && pix_w > 0 && pix_h > 0) {
+            const f32 sx = static_cast<f32>(pix_w) / static_cast<f32>(win_w);
+            const f32 sy = static_cast<f32>(pix_h) / static_cast<f32>(win_h);
+            return Vec2{x * sx, y * sy};
+        }
+        return Vec2{x, y};
     }
 };
 
@@ -345,6 +381,27 @@ void Window::poll_events(Input& input, EventBus* events) {
             case SDL_EVENT_KEY_UP:
                 input.set_key_state(translate_scancode(event.key.scancode), false);
                 break;
+
+            case SDL_EVENT_MOUSE_MOTION: {
+                const Vec2 pos = impl_ != nullptr
+                                     ? impl_->window_to_pixel_coords(event.motion.x, event.motion.y)
+                                     : Vec2{event.motion.x, event.motion.y};
+                input.set_mouse_position(pos);
+                break;
+            }
+
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_UP: {
+                const Vec2 pos = impl_ != nullptr
+                                     ? impl_->window_to_pixel_coords(event.button.x, event.button.y)
+                                     : Vec2{event.button.x, event.button.y};
+                input.set_mouse_position(pos);
+                MouseButton button{};
+                if (translate_mouse_button(event.button.button, button)) {
+                    input.set_mouse_button(button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+                }
+                break;
+            }
 
             case SDL_EVENT_MOUSE_WHEEL: {
                 const f32 wheel_y = (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)

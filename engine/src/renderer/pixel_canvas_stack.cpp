@@ -159,4 +159,13 @@ void PixelCanvasStack::present_letterboxed(Renderer& renderer, Color letterbox_c
     renderer.draw_texture(screen_canvas_, RectF{0.0F, 0.0F, sw, sh}, dst);
 }
 
+Vec2 PixelCanvasStack::map_output_to_screen(Vec2 output_point, Vec2 output_size,
+                                            bool integer_scale,
+                                            bool clamp_to_frame) const noexcept {
+    return map_output_to_letterboxed_canvas(
+        output_point, output_size,
+        Vec2{static_cast<f32>(config_.screen_width), static_cast<f32>(config_.screen_height)},
+        integer_scale, clamp_to_frame);
+}
+
 }  // namespace wope

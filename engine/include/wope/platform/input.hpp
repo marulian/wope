@@ -2,7 +2,7 @@
 
 /**
  * @file input.hpp
- * @brief Input state query boundary over SDL3 keyboard, mouse wheel, and 4-slot gamepad events.
+ * @brief Input state query boundary over SDL3 keyboard, mouse, and 4-slot gamepad events.
  */
 
 #include <array>
@@ -54,6 +54,14 @@ enum class KeyCode : u16 {
     Num3,
     Num4,
     F7,
+    G,
+    Count
+};
+
+enum class MouseButton : u8 {
+    Left = 0,
+    Middle,
+    Right,
     Count
 };
 
@@ -102,6 +110,7 @@ public:
 
     void begin_frame();
     void consume_fixed_tick() noexcept;
+    void clear() noexcept;
 
     // Keyboard & scroll state
     void set_key_state(KeyCode key, bool down) noexcept;
@@ -114,6 +123,20 @@ public:
     [[nodiscard]] bool is_key_released_fixed(KeyCode key) const noexcept;
     [[nodiscard]] f32 scroll_delta() const noexcept { return scroll_delta_; }
     [[nodiscard]] f32 scroll_delta_fixed() const noexcept { return fixed_scroll_delta_; }
+
+    // Mouse state (coordinates in render output pixel space matching Renderer::output_size())
+    void set_mouse_position(Vec2 position) noexcept;
+    void set_mouse_button(MouseButton button, bool down) noexcept;
+
+    [[nodiscard]] Vec2 mouse_position() const noexcept { return mouse_position_; }
+    [[nodiscard]] f32 mouse_x() const noexcept { return mouse_position_.x; }
+    [[nodiscard]] f32 mouse_y() const noexcept { return mouse_position_.y; }
+    [[nodiscard]] bool has_mouse_position() const noexcept { return has_mouse_position_; }
+    [[nodiscard]] bool is_mouse_down(MouseButton button) const noexcept;
+    [[nodiscard]] bool is_mouse_pressed(MouseButton button) const noexcept;
+    [[nodiscard]] bool is_mouse_released(MouseButton button) const noexcept;
+    [[nodiscard]] bool is_mouse_pressed_fixed(MouseButton button) const noexcept;
+    [[nodiscard]] bool is_mouse_released_fixed(MouseButton button) const noexcept;
 
     // 4-slot gamepad state
     void set_gamepad_connected(u32 slot, bool connected) noexcept;
@@ -134,6 +157,7 @@ public:
 
 private:
     static constexpr usize kKeyCount = static_cast<usize>(KeyCode::Count);
+    static constexpr usize kMouseButtonCount = static_cast<usize>(MouseButton::Count);
     static constexpr usize kGamepadButtonCount = static_cast<usize>(GamepadButton::Count);
     static constexpr usize kGamepadAxisCount = static_cast<usize>(GamepadAxis::Count);
 
@@ -150,6 +174,12 @@ private:
     std::array<bool, kKeyCount> previous_{};
     std::array<bool, kKeyCount> fixed_pressed_{};
     std::array<bool, kKeyCount> fixed_released_{};
+    std::array<bool, kMouseButtonCount> mouse_current_{};
+    std::array<bool, kMouseButtonCount> mouse_previous_{};
+    std::array<bool, kMouseButtonCount> mouse_fixed_pressed_{};
+    std::array<bool, kMouseButtonCount> mouse_fixed_released_{};
+    Vec2 mouse_position_{0.0F, 0.0F};
+    bool has_mouse_position_{false};
     f32 scroll_delta_{0.0F};
     f32 fixed_scroll_delta_{0.0F};
     std::array<GamepadState, kMaxGamepads> gamepads_{};
