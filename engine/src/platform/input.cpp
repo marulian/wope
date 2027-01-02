@@ -68,6 +68,7 @@ void Input::clear() noexcept {
     mouse_fixed_released_.fill(false);
     mouse_position_ = Vec2{0.0F, 0.0F};
     has_mouse_position_ = false;
+    virtual_left_stick_ = Vec2{0.0F, 0.0F};
     scroll_delta_ = 0.0F;
     fixed_scroll_delta_ = 0.0F;
     for (auto& pad : gamepads_) {
@@ -273,15 +274,35 @@ f32 Input::gamepad_axis_raw(u32 slot, GamepadAxis axis) const noexcept {
     return gamepads_[slot].axes[gamepad_axis_index(axis)];
 }
 
-Vec2 Input::gamepad_left_stick(u32 slot, f32 deadzone) const noexcept {
-    if (slot >= kMaxGamepads || !gamepads_[slot].connected) {
-        return Vec2{0.0F, 0.0F};
+void Input::set_virtual_left_stick(Vec2 stick) noexcept {
+    if (!std::isfinite(stick.x) || !std::isfinite(stick.y)) {
+        virtual_left_stick_ = Vec2{0.0F, 0.0F};
+        return;
     }
-    const auto& axes = gamepads_[slot].axes;
-    return apply_radial_deadzone(
-        Vec2{axes[gamepad_axis_index(GamepadAxis::LeftX)],
-             axes[gamepad_axis_index(GamepadAxis::LeftY)]},
-        deadzone);
+    const f32 len_sq = stick.x * stick.x + stick.y * stick.y;
+    if (len_sq > 1.0F) {
+        const f32 inv_len = 1.0F / std::sqrt(len_sq);
+        virtual_left_stick_ = Vec2{stick.x * inv_len, stick.y * inv_len};
+    } else {
+        virtual_left_stick_ = stick;
+    }
+}
+
+Vec2 Input::gamepad_left_stick(u32 slot, f32 deadzone) const noexcept {
+    if (slot < kMaxGamepads && gamepads_[slot].connected) {
+        const auto& axes = gamepads_[slot].axes;
+        const Vec2 physical = apply_radial_deadzone(
+            Vec2{axes[gamepad_axis_index(GamepadAxis::LeftX)],
+                 axes[gamepad_axis_index(GamepadAxis::LeftY)]},
+            deadzone);
+        if (physical.x != 0.0F || physical.y != 0.0F) {
+            return physical;
+        }
+    }
+    if (slot == 0U) {
+        return virtual_left_stick_;
+    }
+    return Vec2{0.0F, 0.0F};
 }
 
 Vec2 Input::gamepad_right_stick(u32 slot, f32 deadzone) const noexcept {

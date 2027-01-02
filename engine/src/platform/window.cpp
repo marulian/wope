@@ -11,9 +11,29 @@
 #include "wope/core/log.hpp"
 #include "wope/platform/input.hpp"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 namespace wope {
 
 namespace {
+
+#ifdef __EMSCRIPTEN__
+EM_JS(double, wope_touch_stick_x, (), {
+    return (window.__wopeTouchStick && window.__wopeTouchStick.active &&
+            Number.isFinite(window.__wopeTouchStick.x))
+               ? window.__wopeTouchStick.x
+               : 0;
+});
+
+EM_JS(double, wope_touch_stick_y, (), {
+    return (window.__wopeTouchStick && window.__wopeTouchStick.active &&
+            Number.isFinite(window.__wopeTouchStick.y))
+               ? window.__wopeTouchStick.y
+               : 0;
+});
+#endif
 
 [[nodiscard]] KeyCode translate_scancode(SDL_Scancode scancode) noexcept {
     switch (scancode) {
@@ -467,6 +487,11 @@ void Window::poll_events(Input& input, EventBus* events) {
                 break;
         }
     }
+
+#ifdef __EMSCRIPTEN__
+    input.set_virtual_left_stick(Vec2{static_cast<f32>(wope_touch_stick_x()),
+                                      static_cast<f32>(wope_touch_stick_y())});
+#endif
 }
 
 bool Window::rumble_gamepad(u32 slot, f32 low_frequency, f32 high_frequency, u32 duration_ms) {

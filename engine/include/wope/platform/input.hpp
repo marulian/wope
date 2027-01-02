@@ -155,6 +155,10 @@ public:
     [[nodiscard]] Vec2 gamepad_right_stick(u32 slot, f32 deadzone = 0.20F) const noexcept;
     [[nodiscard]] f32 gamepad_trigger(u32 slot, bool right, f32 deadzone = 0.05F) const noexcept;
 
+    // Virtual analog stick (e.g., web touch relative stick, pre-deadzoned in [-1, 1])
+    void set_virtual_left_stick(Vec2 stick) noexcept;
+    [[nodiscard]] Vec2 virtual_left_stick() const noexcept { return virtual_left_stick_; }
+
 private:
     static constexpr usize kKeyCount = static_cast<usize>(KeyCode::Count);
     static constexpr usize kMouseButtonCount = static_cast<usize>(MouseButton::Count);
@@ -180,6 +184,7 @@ private:
     std::array<bool, kMouseButtonCount> mouse_fixed_released_{};
     Vec2 mouse_position_{0.0F, 0.0F};
     bool has_mouse_position_{false};
+    Vec2 virtual_left_stick_{0.0F, 0.0F};
     f32 scroll_delta_{0.0F};
     f32 fixed_scroll_delta_{0.0F};
     std::array<GamepadState, kMaxGamepads> gamepads_{};

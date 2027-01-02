@@ -205,104 +205,146 @@ body.mobile-mode #canvas {
   -webkit-touch-callout: none;
 }
 
-/* Tactile cross-shaped D-pad */
+/* Relative floating analog thumbstick inside touch zone (.wope-dpad preserved for layout/tests) */
 .wope-dpad {
   position: relative;
-  width: clamp(118px, 32vw, 152px);
-  height: clamp(118px, 32vw, 152px);
+  width: clamp(128px, 34vw, 162px);
+  height: clamp(128px, 34vw, 162px);
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.01) 70%, transparent 100%);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.03) 0%, rgba(255, 255, 255, 0.01) 66%, transparent 100%);
 }
 
-.wope-dpad-arm {
-  position: absolute;
+.wope-stick-base {
+  position: relative;
+  width: 74%;
+  height: 74%;
+  border-radius: 50%;
+  border: 2px solid var(--wope-border);
+  background: radial-gradient(
+    circle at 50% 45%,
+    color-mix(in srgb, var(--wope-surface) 88%, #000) 0%,
+    color-mix(in srgb, var(--wope-surface) 64%, #000) 72%,
+    rgba(0, 0, 0, 0.35) 100%
+  );
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04);
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--wope-surface);
-  border: 1px solid var(--wope-border);
-  color: var(--wope-muted);
-  font-size: 13px;
-  font-weight: 700;
   pointer-events: none;
-  transition: background-color 60ms ease, border-color 60ms ease, color 60ms ease;
+  will-change: transform;
+  transition: transform 120ms ease-out, border-color 80ms ease, box-shadow 80ms ease;
 }
 
-.wope-dpad-arm[data-dir="up"] {
-  top: 4%;
-  left: 33%;
-  width: 34%;
-  height: 36%;
-  border-bottom: none;
-  border-radius: 10px 10px 0 0;
-  align-items: flex-start;
-  padding-top: 6px;
+.wope-dpad.active .wope-stick-base {
+  transition: border-color 80ms ease, box-shadow 80ms ease;
+  border-color: var(--wope-accent);
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.55),
+    0 0 14px color-mix(in srgb, var(--wope-accent) 32%, transparent);
 }
 
-.wope-dpad-arm[data-dir="down"] {
-  bottom: 4%;
-  left: 33%;
-  width: 34%;
-  height: 36%;
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-  align-items: flex-end;
-  padding-bottom: 6px;
-}
-
-.wope-dpad-arm[data-dir="left"] {
-  left: 4%;
-  top: 33%;
-  width: 36%;
-  height: 34%;
-  border-right: none;
-  border-radius: 10px 0 0 10px;
-  justify-content: flex-start;
-  padding-left: 7px;
-}
-
-.wope-dpad-arm[data-dir="right"] {
-  right: 4%;
-  top: 33%;
-  width: 36%;
-  height: 34%;
-  border-left: none;
-  border-radius: 0 10px 10px 0;
-  justify-content: flex-end;
-  padding-right: 7px;
-}
-
-.wope-dpad-hub {
+.wope-stick-pip {
   position: absolute;
-  top: 33%;
-  left: 33%;
-  width: 34%;
-  height: 34%;
-  background: var(--wope-surface);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--wope-border);
+  opacity: 0.7;
   pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  transition: background-color 60ms ease, transform 60ms ease, opacity 60ms ease;
 }
 
-.wope-dpad-hub::after {
-  content: "";
+.wope-stick-pip[data-dir="up"] {
+  top: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.wope-stick-pip[data-dir="down"] {
+  bottom: 7px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.wope-stick-pip[data-dir="left"] {
+  left: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.wope-stick-pip[data-dir="right"] {
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.wope-stick-pip.active {
+  background: var(--wope-accent-strong);
+  opacity: 1;
+  box-shadow: 0 0 6px var(--wope-accent-strong);
+}
+
+.wope-stick-stem {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--wope-accent) 35%, transparent), var(--wope-accent-strong));
+  transform-origin: 0 50%;
+  transform: translateY(-50%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.wope-stick-knob {
+  position: relative;
   width: 44%;
   height: 44%;
   border-radius: 50%;
-  border: 1px solid var(--wope-border);
-  background: rgba(0, 0, 0, 0.25);
+  border: 2px solid var(--wope-border);
+  background: radial-gradient(
+    circle at 38% 34%,
+    color-mix(in srgb, var(--wope-accent) 24%, var(--wope-surface)) 0%,
+    var(--wope-surface) 68%,
+    color-mix(in srgb, var(--wope-surface) 70%, #000) 100%
+  );
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.5), inset 0 1px 1px rgba(255, 255, 255, 0.16);
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 110ms ease-out, border-color 80ms ease, background 80ms ease, box-shadow 80ms ease;
 }
 
-.wope-dpad-arm.active {
-  background: color-mix(in srgb, var(--wope-accent) 30%, var(--wope-surface));
+.wope-stick-knob::after {
+  content: "";
+  position: absolute;
+  inset: 26%;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--wope-muted) 45%, transparent);
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.wope-dpad.active .wope-stick-knob {
+  transition: border-color 60ms ease, box-shadow 60ms ease;
   border-color: var(--wope-accent-strong);
-  color: var(--wope-accent-strong);
+  background: radial-gradient(
+    circle at 38% 34%,
+    color-mix(in srgb, var(--wope-accent-strong) 42%, var(--wope-surface)) 0%,
+    color-mix(in srgb, var(--wope-accent) 24%, var(--wope-surface)) 70%,
+    var(--wope-surface) 100%
+  );
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.55),
+    0 0 12px color-mix(in srgb, var(--wope-accent) 48%, transparent);
 }
 
 /* Angled A/B retro action button cluster */

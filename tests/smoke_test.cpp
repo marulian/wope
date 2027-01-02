@@ -5554,6 +5554,46 @@ int main() {
         }
     }
 
+    // 128. Virtual left stick (relative web touch analog stick) fallback & precedence.
+    {
+        wope::Input in{};
+        in.set_virtual_left_stick(wope::Vec2{0.6F, -0.4F});
+        const wope::Vec2 v0 = in.gamepad_left_stick(0U, 0.20F);
+        const wope::Vec2 v1 = in.gamepad_left_stick(1U, 0.20F);
+        if (std::abs(v0.x - 0.6F) > 1e-4F || std::abs(v0.y - (-0.4F)) > 1e-4F ||
+            v1.x != 0.0F || v1.y != 0.0F) {
+            return 128;
+        }
+
+        // Clamps vectors outside the unit circle to unit length.
+        in.set_virtual_left_stick(wope::Vec2{3.0F, 4.0F});
+        const wope::Vec2 clamped = in.virtual_left_stick();
+        if (std::abs(clamped.x - 0.6F) > 1e-4F || std::abs(clamped.y - 0.8F) > 1e-4F) {
+            return 128;
+        }
+
+        // Physical gamepad on slot 0 takes precedence when deflected past deadzone.
+        in.set_gamepad_connected(0U, true);
+        in.set_gamepad_axis(0U, wope::GamepadAxis::LeftX, -1.0F);
+        in.set_gamepad_axis(0U, wope::GamepadAxis::LeftY, 0.0F);
+        const wope::Vec2 phys = in.gamepad_left_stick(0U, 0.20F);
+        if (std::abs(phys.x - (-1.0F)) > 1e-4F || std::abs(phys.y) > 1e-4F) {
+            return 128;
+        }
+
+        // Non-finite input resets virtual stick cleanly, and clear() zeroes it.
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        in.set_virtual_left_stick(wope::Vec2{kNaN, 0.5F});
+        if (in.virtual_left_stick().x != 0.0F || in.virtual_left_stick().y != 0.0F) {
+            return 128;
+        }
+        in.set_virtual_left_stick(wope::Vec2{0.5F, 0.5F});
+        in.clear();
+        if (in.virtual_left_stick().x != 0.0F || in.virtual_left_stick().y != 0.0F) {
+            return 128;
+        }
+    }
+
     run_promo_2d_ecs_tests();
 
     return 0;

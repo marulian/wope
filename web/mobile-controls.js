@@ -281,148 +281,237 @@
     return bar;
   }
 
-  function buildDpad(mode, keys) {
-    var dpad = document.createElement('div');
-    dpad.className = 'wope-dpad';
-    dpad.setAttribute('role', 'group');
-    dpad.setAttribute('aria-label', 'Directional pad');
+  function publishTouchStick(active, x, y, mode) {
+    window.__wopeTouchStick = {
+      active: Boolean(active),
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0,
+      mode: mode || '8way'
+    };
+  }
 
-    var arms = {};
-    var armDefs = [
-      { dir: 'up', glyph: '\u25B2', code: 'ArrowUp' },
-      { dir: 'down', glyph: '\u25BC', code: 'ArrowDown' },
-      { dir: 'left', glyph: '\u25C0', code: 'ArrowLeft' },
-      { dir: 'right', glyph: '\u25B6', code: 'ArrowRight' }
+  function buildAnalogStick(mode, keys) {
+    var stickMode = mode || '8way';
+    var zone = document.createElement('div');
+    zone.className = 'wope-dpad wope-stick';
+    zone.setAttribute('role', 'group');
+    zone.setAttribute('aria-label', 'Relative analog stick');
+
+    var base = document.createElement('div');
+    base.className = 'wope-stick-base';
+    zone.appendChild(base);
+
+    var pips = {};
+    var pipDefs = [
+      { dir: 'up', code: 'ArrowUp' },
+      { dir: 'down', code: 'ArrowDown' },
+      { dir: 'left', code: 'ArrowLeft' },
+      { dir: 'right', code: 'ArrowRight' }
     ];
-
-    armDefs.forEach(function (def) {
-      var arm = document.createElement('div');
-      arm.className = 'wope-dpad-arm';
-      arm.setAttribute('data-dir', def.dir);
-      arm.textContent = def.glyph;
-      dpad.appendChild(arm);
-      arms[def.code] = arm;
+    pipDefs.forEach(function (def) {
+      var pip = document.createElement('div');
+      pip.className = 'wope-stick-pip';
+      pip.setAttribute('data-dir', def.dir);
+      base.appendChild(pip);
+      pips[def.code] = pip;
     });
 
-    var hub = document.createElement('div');
-    hub.className = 'wope-dpad-hub';
-    dpad.appendChild(hub);
+    var stem = document.createElement('div');
+    stem.className = 'wope-stick-stem';
+    base.appendChild(stem);
 
-    var pointerDirs = new Map();
-    var activeDirCounts = {
-      ArrowUp: 0,
-      ArrowDown: 0,
-      ArrowLeft: 0,
-      ArrowRight: 0
-    };
+    var knob = document.createElement('div');
+    knob.className = 'wope-stick-knob';
+    base.appendChild(knob);
 
-    function refreshArmVisuals() {
-      Object.keys(arms).forEach(function (code) {
-        arms[code].classList.toggle('active', activeDirCounts[code] > 0);
+    var activePointerId = null;
+    var originX = 0;
+    var originY = 0;
+    var maxRadius = 46;
+    var deadzone = 8;
+    var activeDirs = [];
+    var stickVec = { active: false, x: 0, y: 0 };
+
+    publishTouchStick(false, 0, 0, stickMode);
+
+    function refreshPipVisuals() {
+      Object.keys(pips).forEach(function (code) {
+        pips[code].classList.toggle('active', activeDirs.indexOf(code) !== -1);
       });
     }
 
-    function computeDirs(clientX, clientY) {
-      var rect = dpad.getBoundingClientRect();
-      var cx = rect.left + rect.width * 0.5;
-      var cy = rect.top + rect.height * 0.5;
-      var radius = Math.min(rect.width, rect.height) * 0.5;
-      var dx = clientX - cx;
-      var dy = clientY - cy;
-      var dist = Math.hypot(dx, dy);
-      var dirs = [];
-
-      if (radius <= 0 || dist < radius * 0.18) {
-        return dirs;
-      }
-
-      if (mode === '4way') {
-        if (Math.abs(dx) > Math.abs(dy)) {
-          dirs.push(dx < 0 ? 'ArrowLeft' : 'ArrowRight');
-        } else {
-          dirs.push(dy < 0 ? 'ArrowUp' : 'ArrowDown');
-        }
+    function setVisualTransforms(baseX, baseY, knobX, knobY) {
+      base.style.transform = 'translate3d(' + baseX.toFixed(1) + 'px, ' + baseY.toFixed(1) + 'px, 0)';
+      knob.style.transform = 'translate3d(' + knobX.toFixed(1) + 'px, ' + knobY.toFixed(1) + 'px, 0)';
+      var len = Math.hypot(knobX, knobY);
+      if (len > 1) {
+        var angleDeg = Math.atan2(knobY, knobX) * (180 / Math.PI);
+        stem.style.width = len.toFixed(1) + 'px';
+        stem.style.transform = 'translateY(-50%) rotate(' + angleDeg.toFixed(1) + 'deg)';
+        stem.style.opacity = '1';
       } else {
-        if (Math.abs(dx) > dist * 0.35) {
-          dirs.push(dx < 0 ? 'ArrowLeft' : 'ArrowRight');
-        }
-        if (Math.abs(dy) > dist * 0.35) {
-          dirs.push(dy < 0 ? 'ArrowUp' : 'ArrowDown');
-        }
+        stem.style.width = '0px';
+        stem.style.opacity = '0';
       }
-
-      return dirs;
     }
 
-    function applyPointerDirs(pointerId, nextDirs) {
-      var prevDirs = pointerDirs.get(pointerId) || [];
+    function applyDirs(pointerId, nextDirs) {
       var sourceId = 'dpad:' + pointerId;
       var changed = false;
 
-      prevDirs.forEach(function (code) {
+      activeDirs.forEach(function (code) {
         if (nextDirs.indexOf(code) === -1) {
           keys.releaseKey(code, sourceId);
-          activeDirCounts[code] = Math.max(0, activeDirCounts[code] - 1);
           changed = true;
         }
       });
 
       nextDirs.forEach(function (code) {
-        if (prevDirs.indexOf(code) === -1) {
+        if (activeDirs.indexOf(code) === -1) {
           keys.pressKey(code, sourceId);
-          activeDirCounts[code] += 1;
           changed = true;
         }
       });
 
-      if (nextDirs.length > 0) {
-        pointerDirs.set(pointerId, nextDirs);
-      } else {
-        pointerDirs.delete(pointerId);
-      }
-
+      activeDirs = nextDirs;
       if (changed) {
-        refreshArmVisuals();
+        refreshPipVisuals();
       }
       return changed;
     }
 
-    dpad.addEventListener('pointerdown', function (e) {
-      e.preventDefault();
-      if (dpad.setPointerCapture) {
-        try {
-          dpad.setPointerCapture(e.pointerId);
-        } catch (_) {}
-      }
-      var dirs = computeDirs(e.clientX, e.clientY);
-      if (applyPointerDirs(e.pointerId, dirs) && dirs.length > 0) {
-        triggerHaptic();
-      }
-    });
+    function updateFromPointer(clientX, clientY) {
+      var dx = clientX - originX;
+      var dy = clientY - originY;
+      var dist = Math.hypot(dx, dy);
 
-    dpad.addEventListener('pointermove', function (e) {
-      if (!pointerDirs.has(e.pointerId)) {
-        return;
+      var knobX = dx;
+      var knobY = dy;
+      if (dist > maxRadius && dist > 0) {
+        var clampScale = maxRadius / dist;
+        knobX = dx * clampScale;
+        knobY = dy * clampScale;
       }
-      e.preventDefault();
-      applyPointerDirs(e.pointerId, computeDirs(e.clientX, e.clientY));
-    });
 
-    function endDpadPointer(e) {
-      if (!pointerDirs.has(e.pointerId)) {
-        return;
+      var rect = zone.getBoundingClientRect();
+      var restCx = rect.left + rect.width * 0.5;
+      var restCy = rect.top + rect.height * 0.5;
+      var maxBaseShiftX = Math.max(12, rect.width * 0.42);
+      var maxBaseShiftY = Math.max(12, rect.height * 0.42);
+      var baseX = Math.max(-maxBaseShiftX, Math.min(maxBaseShiftX, originX - restCx));
+      var baseY = Math.max(-maxBaseShiftY, Math.min(maxBaseShiftY, originY - restCy));
+      setVisualTransforms(baseX, baseY, knobX, knobY);
+
+      var nextDirs = [];
+      var nx = 0;
+      var ny = 0;
+
+      if (dist >= deadzone && dist > 0) {
+        var t = Math.min(1, (dist - deadzone) / Math.max(1, maxRadius - deadzone));
+        var mag = 0.25 + 0.75 * t;
+        var ux = dx / dist;
+        var uy = dy / dist;
+
+        if (stickMode === '4way') {
+          if (Math.abs(dx) >= Math.abs(dy)) {
+            nextDirs.push(dx < 0 ? 'ArrowLeft' : 'ArrowRight');
+            nx = (dx < 0 ? -1 : 1) * mag;
+          } else {
+            nextDirs.push(dy < 0 ? 'ArrowUp' : 'ArrowDown');
+            ny = (dy < 0 ? -1 : 1) * mag;
+          }
+        } else {
+          nx = ux * mag;
+          ny = uy * mag;
+          if (Math.abs(dx) > dist * 0.35) {
+            nextDirs.push(dx < 0 ? 'ArrowLeft' : 'ArrowRight');
+          }
+          if (Math.abs(dy) > dist * 0.35) {
+            nextDirs.push(dy < 0 ? 'ArrowUp' : 'ArrowDown');
+          }
+        }
       }
-      applyPointerDirs(e.pointerId, []);
+
+      stickVec = { active: true, x: nx, y: ny };
+      publishTouchStick(true, nx, ny, stickMode);
+      applyDirs(activePointerId, nextDirs);
     }
 
-    dpad.addEventListener('pointerup', endDpadPointer);
-    dpad.addEventListener('pointercancel', endDpadPointer);
-    dpad.addEventListener('lostpointercapture', endDpadPointer);
-    dpad.addEventListener('contextmenu', function (e) {
+    function resetStick() {
+      var prevPointerId = activePointerId;
+      activePointerId = null;
+      if (prevPointerId !== null) {
+        applyDirs(prevPointerId, []);
+      } else if (activeDirs.length > 0) {
+        activeDirs = [];
+        refreshPipVisuals();
+      }
+      stickVec = { active: false, x: 0, y: 0 };
+      publishTouchStick(false, 0, 0, stickMode);
+      zone.classList.remove('active');
+      setVisualTransforms(0, 0, 0, 0);
+    }
+
+    zone.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      if (activePointerId !== null) {
+        return;
+      }
+      if (zone.setPointerCapture) {
+        try {
+          zone.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      }
+
+      var rect = zone.getBoundingClientRect();
+      var minDim = Math.min(rect.width || 132, rect.height || 132);
+      maxRadius = Math.max(32, Math.min(54, minDim * 0.36));
+      deadzone = Math.max(6, maxRadius * 0.17);
+
+      activePointerId = e.pointerId;
+      originX = e.clientX;
+      originY = e.clientY;
+      zone.classList.add('active');
+      triggerHaptic();
+      updateFromPointer(e.clientX, e.clientY);
+    });
+
+    zone.addEventListener('pointermove', function (e) {
+      if (e.pointerId !== activePointerId) {
+        return;
+      }
+      e.preventDefault();
+      updateFromPointer(e.clientX, e.clientY);
+    });
+
+    function endStickPointer(e) {
+      if (e.pointerId !== activePointerId) {
+        return;
+      }
+      resetStick();
+    }
+
+    zone.addEventListener('pointerup', endStickPointer);
+    zone.addEventListener('pointercancel', endStickPointer);
+    zone.addEventListener('lostpointercapture', endStickPointer);
+    zone.addEventListener('contextmenu', function (e) {
       e.preventDefault();
     });
 
-    return dpad;
+    window.addEventListener('blur', resetStick);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        resetStick();
+      }
+    });
+
+    return {
+      element: zone,
+      reset: resetStick,
+      getStick: function () {
+        return { active: stickVec.active, x: stickVec.x, y: stickVec.y };
+      }
+    };
   }
 
   function buildActionButton(spec, className, sourcePrefix, keys) {
@@ -453,7 +542,8 @@
     deck.id = 'touch-controls';
     deck.setAttribute('aria-label', 'Touch controls');
 
-    deck.appendChild(buildDpad(config.dpadMode || '8way', keys));
+    var stick = buildAnalogStick(config.dpadMode || '8way', keys);
+    deck.appendChild(stick.element);
 
     var cluster = document.createElement('div');
     cluster.className = 'wope-action-cluster';
@@ -466,7 +556,10 @@
     }
 
     deck.appendChild(cluster);
-    return deck;
+    return {
+      element: deck,
+      stick: stick
+    };
   }
 
   function init(config) {
@@ -487,12 +580,17 @@
     var controls = buildTouchControls(config, keys);
 
     document.body.insertBefore(topbar, document.body.firstChild);
-    document.body.appendChild(controls);
+    document.body.appendChild(controls.element);
+
+    function releaseAll() {
+      controls.stick.reset();
+      keys.releaseAll();
+    }
 
     function setEnabled(enabled) {
       document.body.classList.toggle('mobile-mode', Boolean(enabled));
       if (!enabled) {
-        keys.releaseAll();
+        releaseAll();
       }
     }
 
@@ -511,7 +609,8 @@
         return document.body.classList.contains('mobile-mode');
       },
       setEnabled: setEnabled,
-      releaseAll: keys.releaseAll
+      releaseAll: releaseAll,
+      getStick: controls.stick.getStick
     };
   }
 
