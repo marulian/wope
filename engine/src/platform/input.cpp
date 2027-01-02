@@ -38,6 +38,7 @@ namespace {
 
 void Input::begin_frame() {
     previous_ = current_;
+    mouse_previous_ = mouse_current_;
     scroll_delta_ = 0.0F;
     for (auto& pad : gamepads_) {
         pad.previous_buttons = pad.current_buttons;
@@ -47,10 +48,34 @@ void Input::begin_frame() {
 void Input::consume_fixed_tick() noexcept {
     fixed_pressed_.fill(false);
     fixed_released_.fill(false);
+    mouse_fixed_pressed_.fill(false);
+    mouse_fixed_released_.fill(false);
     fixed_scroll_delta_ = 0.0F;
     for (auto& pad : gamepads_) {
         pad.fixed_pressed.fill(false);
         pad.fixed_released.fill(false);
+    }
+}
+
+void Input::clear() noexcept {
+    current_.fill(false);
+    previous_.fill(false);
+    fixed_pressed_.fill(false);
+    fixed_released_.fill(false);
+    mouse_current_.fill(false);
+    mouse_previous_.fill(false);
+    mouse_fixed_pressed_.fill(false);
+    mouse_fixed_released_.fill(false);
+    mouse_position_ = Vec2{0.0F, 0.0F};
+    has_mouse_position_ = false;
+    scroll_delta_ = 0.0F;
+    fixed_scroll_delta_ = 0.0F;
+    for (auto& pad : gamepads_) {
+        pad.current_buttons.fill(false);
+        pad.previous_buttons.fill(false);
+        pad.fixed_pressed.fill(false);
+        pad.fixed_released.fill(false);
+        pad.axes.fill(0.0F);
     }
 }
 
@@ -95,6 +120,52 @@ bool Input::is_key_pressed_fixed(KeyCode key) const noexcept {
 bool Input::is_key_released_fixed(KeyCode key) const noexcept {
     const usize idx = key_index(key);
     return idx != 0U && fixed_released_[idx];
+}
+
+void Input::set_mouse_position(Vec2 position) noexcept {
+    if (!std::isfinite(position.x) || !std::isfinite(position.y)) {
+        return;
+    }
+    mouse_position_ = position;
+    has_mouse_position_ = true;
+}
+
+void Input::set_mouse_button(MouseButton button, bool down) noexcept {
+    const auto idx = static_cast<usize>(button);
+    if (idx < kMouseButtonCount) {
+        const bool was_down = mouse_current_[idx];
+        mouse_current_[idx] = down;
+        if (down && !was_down) {
+            mouse_fixed_pressed_[idx] = true;
+        } else if (!down && was_down) {
+            mouse_fixed_released_[idx] = true;
+        }
+    }
+}
+
+bool Input::is_mouse_down(MouseButton button) const noexcept {
+    const auto idx = static_cast<usize>(button);
+    return idx < kMouseButtonCount && mouse_current_[idx];
+}
+
+bool Input::is_mouse_pressed(MouseButton button) const noexcept {
+    const auto idx = static_cast<usize>(button);
+    return idx < kMouseButtonCount && mouse_current_[idx] && !mouse_previous_[idx];
+}
+
+bool Input::is_mouse_released(MouseButton button) const noexcept {
+    const auto idx = static_cast<usize>(button);
+    return idx < kMouseButtonCount && !mouse_current_[idx] && mouse_previous_[idx];
+}
+
+bool Input::is_mouse_pressed_fixed(MouseButton button) const noexcept {
+    const auto idx = static_cast<usize>(button);
+    return idx < kMouseButtonCount && mouse_fixed_pressed_[idx];
+}
+
+bool Input::is_mouse_released_fixed(MouseButton button) const noexcept {
+    const auto idx = static_cast<usize>(button);
+    return idx < kMouseButtonCount && mouse_fixed_released_[idx];
 }
 
 void Input::set_gamepad_connected(u32 slot, bool connected) noexcept {
