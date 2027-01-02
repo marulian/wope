@@ -58,6 +58,9 @@ public:
     void blit_ui(Renderer& renderer, const RectF& dst) const;
     void present_letterboxed(Renderer& renderer, Color letterbox_color,
                              bool integer_scale = false) const;
+    [[nodiscard]] Vec2 map_output_to_screen(Vec2 output_point, Vec2 output_size,
+                                            bool integer_scale = false,
+                                            bool clamp_to_frame = true) const noexcept;
 
 private:
     PixelCanvasStackConfig config_{};

@@ -158,6 +158,28 @@ enum class VSyncMode : i8 {
     return RectF{x, y, w, h};
 }
 
+/// Maps a point in window/output pixel coordinates into the `reference_size` space of a
+/// letterboxed frame computed by `compute_letterboxed_frame`.
+/// When `clamp_to_frame` is true, points inside letterbox bars are clamped to `[0, reference_size]`.
+[[nodiscard]] inline Vec2 map_output_to_letterboxed_canvas(Vec2 output_point, Vec2 output_size,
+                                                           Vec2 reference_size,
+                                                           bool integer_scale = false,
+                                                           bool clamp_to_frame = true) noexcept {
+    const RectF dst = compute_letterboxed_frame(output_size, reference_size, integer_scale);
+    if (dst.w <= 0.0F || dst.h <= 0.0F || !std::isfinite(output_point.x) ||
+        !std::isfinite(output_point.y)) {
+        return Vec2{0.0F, 0.0F};
+    }
+
+    f32 u = (output_point.x - dst.x) / dst.w;
+    f32 v = (output_point.y - dst.y) / dst.h;
+    if (clamp_to_frame) {
+        u = std::clamp(u, 0.0F, 1.0F);
+        v = std::clamp(v, 0.0F, 1.0F);
+    }
+    return Vec2{u * reference_size.x, v * reference_size.y};
+}
+
 /// WOPE enforces cutout-only transparency (no semi-transparent alpha blending).
 enum class TextureAlphaMode : u8 {
     Opaque = 0,

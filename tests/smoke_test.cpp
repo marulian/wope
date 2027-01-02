@@ -5430,6 +5430,130 @@ int main() {
         }
     }
 
+    // 127. Mouse input state, KeyCode::G, Input::clear(), and letterbox coordinate mapping.
+    {
+        wope::Input in{};
+
+        // 127a. Initial mouse state has no position and no buttons down.
+        if (in.has_mouse_position() || in.mouse_x() != 0.0F || in.mouse_y() != 0.0F ||
+            in.is_mouse_down(wope::MouseButton::Left) ||
+            in.is_mouse_pressed(wope::MouseButton::Left) ||
+            in.is_mouse_released(wope::MouseButton::Left) ||
+            in.is_mouse_down(wope::MouseButton::Count)) {
+            return 127;
+        }
+
+        // Non-finite mouse coordinates are ignored before first valid sample.
+        const wope::f32 kNaN = std::numeric_limits<wope::f32>::quiet_NaN();
+        const wope::f32 kInf = std::numeric_limits<wope::f32>::infinity();
+        in.set_mouse_position({kNaN, 10.0F});
+        in.set_mouse_position({10.0F, kInf});
+        if (in.has_mouse_position()) {
+            return 127;
+        }
+
+        // 127b. KeyCode::G + MouseButton Left/Middle/Right + mouse position tracking.
+        in.begin_frame();
+        in.set_key_state(wope::KeyCode::G, true);
+        in.set_mouse_position({320.5F, 180.25F});
+        in.set_mouse_button(wope::MouseButton::Left, true);
+        in.set_mouse_button(wope::MouseButton::Middle, true);
+        in.set_mouse_button(wope::MouseButton::Right, true);
+        in.set_mouse_button(wope::MouseButton::Count, true);  // out-of-range safely ignored
+
+        if (!in.is_key_down(wope::KeyCode::G) || !in.is_key_pressed(wope::KeyCode::G) ||
+            !in.is_key_pressed_fixed(wope::KeyCode::G) || !in.has_mouse_position() ||
+            std::abs(in.mouse_x() - 320.5F) > 1e-5F ||
+            std::abs(in.mouse_y() - 180.25F) > 1e-5F ||
+            std::abs(in.mouse_position().x - 320.5F) > 1e-5F ||
+            std::abs(in.mouse_position().y - 180.25F) > 1e-5F) {
+            return 127;
+        }
+        for (const auto btn :
+             {wope::MouseButton::Left, wope::MouseButton::Middle, wope::MouseButton::Right}) {
+            if (!in.is_mouse_down(btn) || !in.is_mouse_pressed(btn) || in.is_mouse_released(btn) ||
+                !in.is_mouse_pressed_fixed(btn) || in.is_mouse_released_fixed(btn)) {
+                return 127;
+            }
+        }
+        if (in.is_mouse_down(wope::MouseButton::Count) ||
+            in.is_mouse_pressed_fixed(wope::MouseButton::Count)) {
+            return 127;
+        }
+
+        // Non-finite position after valid sample must not overwrite valid position.
+        in.set_mouse_position({kNaN, kInf});
+        if (!in.has_mouse_position() || std::abs(in.mouse_x() - 320.5F) > 1e-5F) {
+            return 127;
+        }
+
+        // 127c. 0-tick render frame preserves fixed latches while clearing render-rate edges.
+        in.begin_frame();
+        in.set_mouse_button(wope::MouseButton::Left, false);
+        in.set_key_state(wope::KeyCode::G, false);
+        if (in.is_mouse_down(wope::MouseButton::Left) ||
+            in.is_mouse_pressed(wope::MouseButton::Left) ||
+            !in.is_mouse_released(wope::MouseButton::Left) ||
+            !in.is_mouse_pressed_fixed(wope::MouseButton::Left) ||
+            !in.is_mouse_released_fixed(wope::MouseButton::Left) ||
+            !in.is_mouse_down(wope::MouseButton::Right) ||
+            in.is_mouse_pressed(wope::MouseButton::Right) ||
+            !in.is_mouse_pressed_fixed(wope::MouseButton::Right) ||
+            !in.is_key_released(wope::KeyCode::G) ||
+            !in.is_key_pressed_fixed(wope::KeyCode::G) ||
+            !in.is_key_released_fixed(wope::KeyCode::G) ||
+            !in.has_mouse_position()) {
+            return 127;
+        }
+
+        // Fixed tick consumption clears fixed latches while keeping held buttons & mouse position.
+        in.consume_fixed_tick();
+        if (in.is_mouse_pressed_fixed(wope::MouseButton::Left) ||
+            in.is_mouse_released_fixed(wope::MouseButton::Left) ||
+            in.is_mouse_pressed_fixed(wope::MouseButton::Right) ||
+            !in.is_mouse_down(wope::MouseButton::Right) ||
+            in.is_key_pressed_fixed(wope::KeyCode::G) ||
+            in.is_key_released_fixed(wope::KeyCode::G) ||
+            !in.has_mouse_position()) {
+            return 127;
+        }
+
+        // 127d. Input::clear() resets buttons/keys/mouse/scroll while preserving gamepad connection.
+        in.set_gamepad_connected(0U, true);
+        in.set_gamepad_button(0U, wope::GamepadButton::South, true);
+        in.add_scroll_delta(2.0F);
+        in.clear();
+        if (in.has_mouse_position() || in.mouse_x() != 0.0F || in.mouse_y() != 0.0F ||
+            in.is_mouse_down(wope::MouseButton::Right) ||
+            in.is_mouse_down(wope::MouseButton::Middle) ||
+            in.is_gamepad_down(0U, wope::GamepadButton::South) ||
+            !in.is_gamepad_connected(0U) ||
+            in.scroll_delta() != 0.0F || in.scroll_delta_fixed() != 0.0F) {
+            return 127;
+        }
+
+        // 127e. map_output_to_letterboxed_canvas maps window pixels -> letterboxed canvas space.
+        // 1280x720 output with 160x144 ref => dst rect {240, 0, 800, 720} (scale = 5x).
+        const wope::Vec2 center_px = wope::map_output_to_letterboxed_canvas(
+            {640.0F, 360.0F}, {1280.0F, 720.0F}, {160.0F, 144.0F}, false, true);
+        const wope::Vec2 top_left_px = wope::map_output_to_letterboxed_canvas(
+            {240.0F, 0.0F}, {1280.0F, 720.0F}, {160.0F, 144.0F}, false, true);
+        const wope::Vec2 clamped_bar = wope::map_output_to_letterboxed_canvas(
+            {100.0F, 360.0F}, {1280.0F, 720.0F}, {160.0F, 144.0F}, false, true);
+        const wope::Vec2 unclamped_bar = wope::map_output_to_letterboxed_canvas(
+            {100.0F, 360.0F}, {1280.0F, 720.0F}, {160.0F, 144.0F}, false, false);
+        const wope::Vec2 nan_mapped = wope::map_output_to_letterboxed_canvas(
+            {kNaN, 360.0F}, {1280.0F, 720.0F}, {160.0F, 144.0F}, false, true);
+        if (std::abs(center_px.x - 80.0F) > 1e-4F || std::abs(center_px.y - 72.0F) > 1e-4F ||
+            std::abs(top_left_px.x - 0.0F) > 1e-4F || std::abs(top_left_px.y - 0.0F) > 1e-4F ||
+            std::abs(clamped_bar.x - 0.0F) > 1e-4F || std::abs(clamped_bar.y - 72.0F) > 1e-4F ||
+            std::abs(unclamped_bar.x - (-28.0F)) > 1e-4F ||
+            std::abs(unclamped_bar.y - 72.0F) > 1e-4F ||
+            nan_mapped.x != 0.0F || nan_mapped.y != 0.0F) {
+            return 127;
+        }
+    }
+
     run_promo_2d_ecs_tests();
 
     return 0;
