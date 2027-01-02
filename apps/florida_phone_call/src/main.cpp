@@ -51,7 +51,6 @@ protected:
 
         sim_.return_to_title();
         last_state_ = sim_.game_state();
-        scene_.world().registry().clear();
     }
 
     void on_update(wope::f32 dt) override {
@@ -448,7 +447,6 @@ private:
         };
     }
 
-    wope::Scene scene_{"FloridaPhoneCall"};
     FpcSimulation sim_{};
     FpcRenderer fpc_renderer_{};
     wope::AudioDevice audio_{};

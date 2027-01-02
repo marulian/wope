@@ -1029,8 +1029,7 @@ void FpcRenderer::draw_combat_fx_and_ordnance(wope::Renderer& renderer, const Fp
     for (const auto& tele : sim.rocket_telegraphs().items()) {
         const Vec2 s = wope::components::snap_to_canvas_grid(tele.start, origin);
         const Vec2 e = wope::components::snap_to_canvas_grid(tele.end, origin);
-        const wope::f32 progress =
-            1.0F - std::clamp(tele.life / std::max(0.001F, tele.max_life), 0.0F, 1.0F);
+        const wope::f32 progress = std::clamp(tele.charge_progress, 0.0F, 1.0F);
         const bool flash = (static_cast<wope::i32>(ui_clock_sec * 20.0F) & 1) == 0;
         const Color col = flash ? palette::kDangerRed : palette::kAcidYellow;
         renderer.draw_line(s, e, col);
@@ -1394,8 +1393,8 @@ void FpcRenderer::render_hud_pass(wope::Renderer& renderer, const HudSnapshot& h
                                      palette::kNeonPink, palette::kShadowInk, 1);
     } else {
         char hint_line[28]{};
-        std::snprintf(hint_line, sizeof(hint_line), "TIME %s%s",
-                      format_time_mmss(hud.stage_elapsed_sec).c_str(), muted ? " [MUTE]" : "");
+        std::snprintf(hint_line, sizeof(hint_line), "TIME %s",
+                      format_time_mmss(hud.stage_elapsed_sec).c_str());
         wope::ui::draw_shadowed_text(renderer, Vec2{218.0F, 13.0F}, hint_line,
                                      palette::kMutedSlate, palette::kShadowInk, 1);
     }

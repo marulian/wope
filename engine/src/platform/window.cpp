@@ -372,6 +372,10 @@ void Window::poll_events(Input& input, EventBus* events) {
                 }
                 break;
 
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                input.clear();
+                break;
+
             case SDL_EVENT_KEY_DOWN:
                 if (!event.key.repeat) {
                     input.set_key_state(translate_scancode(event.key.scancode), true);

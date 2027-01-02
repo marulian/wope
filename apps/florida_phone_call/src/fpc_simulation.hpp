@@ -193,11 +193,14 @@ public:
     void give_player_weapon(WeaponType weapon, wope::i32 ammo = -1);
     void set_player_grenades(wope::i32 count);
 
+    void set_door_kicked_this_tick(bool kicked) noexcept { door_kicked_this_tick_ = kicked; }
+    [[nodiscard]] bool door_kicked_this_tick() const noexcept { return door_kicked_this_tick_; }
+
     void emit_tracer(wope::Vec2 start, wope::Vec2 end, wope::Color color, wope::f32 life = 0.07F);
     void emit_melee_arc(wope::Vec2 origin, wope::f32 aim_angle, wope::f32 half_arc,
                         wope::f32 range, wope::Color color, bool is_bat);
     void emit_rocket_telegraph(wope::Vec2 start, wope::Vec2 end, wope::f32 lock_radius,
-                               wope::f32 life);
+                               wope::f32 life, wope::f32 charge_progress = 0.0F);
     void emit_muzzle_flash(wope::Vec2 pos, wope::Vec2 dir, wope::f32 radius, wope::Color color);
     void emit_smoke_puff(wope::Vec2 pos, wope::Vec2 vel, wope::Color dark_col, wope::Color mid_col,
                          wope::Color light_col);
@@ -222,6 +225,7 @@ private:
     wope::u32 level_index_{0U};
     wope::u32 tick_count_{0U};
     bool stage_enemies_cleared_{false};
+    bool door_kicked_this_tick_{false};
 
     entt::entity player_entity_{entt::null};
     entt::entity boss_entity_{entt::null};

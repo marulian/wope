@@ -494,6 +494,7 @@ void MovementCollisionSystem::update(entt::registry& registry, wope::f32 dt) {
                         door_to_kick = near_door;
                         door_kick_dir = p_aim.dir;
                         p_state.kick_cooldown = 0.22F;
+                        sim_.set_door_kicked_this_tick(true);
                     }
                 }
                 if (door_to_kick == entt::null && p_state.is_moving) {
@@ -819,8 +820,8 @@ void WeaponCombatSystem::update(entt::registry& registry, wope::f32 dt) {
             auto& slot = registry.get<WeaponSlotComponent>(player);
             auto& p_state = registry.get<PlayerStateComponent>(player);
 
-            // Pickup / Swap / Throw (RMB or E/F).
-            if (input.pickup_or_throw_pressed) {
+            // Pickup / Swap / Throw (RMB or E/F). Skip if interact_pressed just kicked a door.
+            if (input.pickup_or_throw_pressed && !sim_.door_kicked_this_tick()) {
                 entt::entity best_weapon_pickup = entt::null;
                 wope::f32 best_weapon_dist_sq = kPickupRadius * kPickupRadius;
                 entt::entity best_grenade_pickup = entt::null;
@@ -1993,7 +1994,12 @@ void BossAISystem::update(entt::registry& registry, wope::f32 dt) {
         const LevelRaycastHit ray =
             raycast_level(sim_.level(), pos.pos, aim.dir, 360.0F, RaycastChannel::Movement);
         const wope::Vec2 end_pt = ray.hit ? ray.point : (pos.pos + aim.dir * 360.0F);
-        sim_.emit_rocket_telegraph(pos.pos + aim.dir * 10.0F, end_pt, 16.0F, 0.08F);
+        const wope::f32 charge_progress =
+            (boss.telegraph_duration > 1.0e-4F)
+                ? std::clamp(1.0F - boss.telegraph_timer / boss.telegraph_duration, 0.0F, 1.0F)
+                : 1.0F;
+        sim_.emit_rocket_telegraph(pos.pos + aim.dir * 10.0F, end_pt, 16.0F, 0.08F,
+                                   charge_progress);
     };
 
     switch (boss.pattern) {
@@ -2245,6 +2251,7 @@ void FpcSimulation::load_level(wope::u32 level_index, bool show_briefing) {
     player_entity_ = entt::null;
     boss_entity_ = entt::null;
     stage_enemies_cleared_ = false;
+    door_kicked_this_tick_ = false;
     hitstop_timer_ = 0.0F;
     damage_flash_timer_ = 0.0F;
     shake_timer_ = 0.0F;
@@ -2328,6 +2335,7 @@ void FpcSimulation::step(const FpcInputState& input, wope::f32 dt) {
     const wope::f32 safe_dt =
         (std::isfinite(dt) && dt > 0.0F) ? std::min(dt, 0.1F) : 0.0F;
     current_input_ = input;
+    door_kicked_this_tick_ = false;
 
     switch (game_state_) {
         case GameState::Title: {
@@ -3647,9 +3655,10 @@ void FpcSimulation::emit_melee_arc(wope::Vec2 origin, wope::f32 aim_angle, wope:
 }
 
 void FpcSimulation::emit_rocket_telegraph(wope::Vec2 start, wope::Vec2 end, wope::f32 lock_radius,
-                                          wope::f32 life) {
+                                          wope::f32 life, wope::f32 charge_progress) {
     rocket_telegraphs_.clear();
-    rocket_telegraphs_.emit(RocketTelegraphFx{start, end, lock_radius, life, life});
+    rocket_telegraphs_.emit(RocketTelegraphFx{
+        start, end, lock_radius, std::clamp(charge_progress, 0.0F, 1.0F), life, life});
 }
 
 void FpcSimulation::emit_muzzle_flash(wope::Vec2 pos, wope::Vec2 dir, wope::f32 radius,

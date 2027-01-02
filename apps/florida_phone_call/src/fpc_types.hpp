@@ -573,6 +573,7 @@ struct RocketTelegraphFx {
     wope::Vec2 start{0.0F, 0.0F};
     wope::Vec2 end{0.0F, 0.0F};
     wope::f32 lock_radius{18.0F};
+    wope::f32 charge_progress{0.0F};
     wope::f32 life{0.75F};
     wope::f32 max_life{0.75F};
 };
