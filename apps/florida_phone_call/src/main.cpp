@@ -102,7 +102,7 @@ protected:
         const bool confirm_click = inp.is_mouse_pressed(wope::MouseButton::Left);
         const bool confirm_any = nav.confirm || confirm_click ||
                                  inp.is_gamepad_pressed(0U, wope::GamepadButton::Start);
-        const bool cancel_any = nav.cancel || inp.is_key_pressed(wope::KeyCode::Q);
+        const bool cancel_any = nav.cancel;
         const bool restart_key = inp.is_key_pressed(wope::KeyCode::R) ||
                                  inp.is_gamepad_pressed(0U, wope::GamepadButton::Back);
 
@@ -123,6 +123,7 @@ protected:
             case GameState::PhoneBriefing: {
                 if (modal_ready && confirm_any) {
                     modal_lock_.clear();
+                    suppress_attack_until_release_ = true;
                     sim_.begin_playing_from_briefing();
                     if (fpc_audio_ != nullptr) {
                         fpc_audio_->play_sfx(FpcSfxId::PhonePickup, 1.12F);
@@ -158,6 +159,7 @@ protected:
 
             case GameState::Paused: {
                 if (nav.pause) {
+                    suppress_attack_until_release_ = true;
                     sim_.toggle_pause();
                     if (fpc_audio_ != nullptr) {
                         fpc_audio_->play_sfx(FpcSfxId::MenuBlip, 1.12F);
@@ -184,6 +186,9 @@ protected:
                 // Space/Enter/Click retry so a stray shot on death doesn't dismiss the screen.
                 if (restart_key || (modal_ready && confirm_any)) {
                     modal_lock_.clear();
+                    if (!restart_key) {
+                        suppress_attack_until_release_ = true;
+                    }
                     sim_.restart_current_level(false);
                     if (fpc_audio_ != nullptr) {
                         fpc_audio_->play_sfx(FpcSfxId::MenuBlip, 1.20F);
@@ -321,17 +326,27 @@ protected:
         const bool rt_pressed = rt_down && !prev_rt_down_;
         prev_rt_down_ = rt_down;
 
-        fpc_in.attack_held = inp.is_mouse_down(wope::MouseButton::Left) ||
-                             inp.is_key_down(wope::KeyCode::Space) ||
-                             inp.is_key_down(wope::KeyCode::Z) ||
-                             inp.is_key_down(wope::KeyCode::K) ||
-                             inp.is_gamepad_down(0U, wope::GamepadButton::South) || rt_down;
-        fpc_in.attack_pressed = inp.is_mouse_pressed_fixed(wope::MouseButton::Left) ||
-                                inp.is_key_pressed_fixed(wope::KeyCode::Space) ||
-                                inp.is_key_pressed_fixed(wope::KeyCode::Z) ||
-                                inp.is_key_pressed_fixed(wope::KeyCode::K) ||
-                                inp.is_gamepad_pressed_fixed(0U, wope::GamepadButton::South) ||
-                                rt_pressed;
+        bool raw_attack_held = inp.is_mouse_down(wope::MouseButton::Left) ||
+                               inp.is_key_down(wope::KeyCode::Space) ||
+                               inp.is_key_down(wope::KeyCode::Z) ||
+                               inp.is_key_down(wope::KeyCode::K) ||
+                               inp.is_gamepad_down(0U, wope::GamepadButton::South) || rt_down;
+        bool raw_attack_pressed = inp.is_mouse_pressed_fixed(wope::MouseButton::Left) ||
+                                  inp.is_key_pressed_fixed(wope::KeyCode::Space) ||
+                                  inp.is_key_pressed_fixed(wope::KeyCode::Z) ||
+                                  inp.is_key_pressed_fixed(wope::KeyCode::K) ||
+                                  inp.is_gamepad_pressed_fixed(0U, wope::GamepadButton::South) ||
+                                  rt_pressed;
+        if (suppress_attack_until_release_) {
+            if (!raw_attack_held) {
+                suppress_attack_until_release_ = false;
+            } else {
+                raw_attack_held = false;
+                raw_attack_pressed = false;
+            }
+        }
+        fpc_in.attack_held = raw_attack_held;
+        fpc_in.attack_pressed = raw_attack_pressed;
 
         // 4. Pickup / Swap / Throw Weapon: RMB / E / F / X / Gamepad West.
         fpc_in.pickup_or_throw_pressed =
@@ -450,6 +465,7 @@ private:
     bool has_last_mouse_pos_{false};
     wope::Vec2 last_aim_dir_{1.0F, 0.0F};
     bool prev_rt_down_{false};
+    bool suppress_attack_until_release_{false};
 };
 
 int main(int /*argc*/, char* /*argv*/[]) {

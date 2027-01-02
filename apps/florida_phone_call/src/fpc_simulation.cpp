@@ -1432,7 +1432,7 @@ void ExplosiveSystem::update(entt::registry& registry, wope::f32 dt) {
                     sim_.shatter_glass_tile(hit.tile_x, hit.tile_y, dir);
                 }
                 detonate = true;
-                detonate_pos = hit.point;
+                detonate_pos = hit.point + hit.normal * 1.5F;
             }
         }
 
@@ -1446,7 +1446,7 @@ void ExplosiveSystem::update(entt::registry& registry, wope::f32 dt) {
                                               door_norm);
             if (door_e != entt::null) {
                 detonate = true;
-                detonate_pos = door_pt;
+                detonate_pos = door_pt + door_norm * 1.5F;
             }
         }
 
@@ -2047,6 +2047,12 @@ void BossAISystem::update(entt::registry& registry, wope::f32 dt) {
                     boss.salvo_remaining = 3U + sim_.rng().next_range(2U);  // 3-4 rockets
                 }
                 emit_telegraph_line();
+                sim_.events().enqueue<WeaponActionEvent>(WeaponActionEvent{
+                    .is_player = false,
+                    .weapon = WeaponType::BossRocketLauncher,
+                    .action = WeaponActionKind::BossTelegraph,
+                    .position = pos.pos,
+                });
             }
             break;
         }
@@ -2146,6 +2152,10 @@ void BossAISystem::update(entt::registry& registry, wope::f32 dt) {
 
 void ProgressionScoreSystem::update(entt::registry& registry, wope::f32 dt) {
     (void)registry;
+    if (sim_.game_state() != GameState::Playing) {
+        return;
+    }
+
     auto& score = sim_.score_state_mut();
     score.stage_elapsed_sec += dt;
 
@@ -2175,24 +2185,19 @@ void ProgressionScoreSystem::update(entt::registry& registry, wope::f32 dt) {
         sim_.show_banner("STAGE CLEAR - GET TO CAR!", 4.0F, palette::kNeonCyan);
     }
 
-    // Once all hostiles are dead, walking into ExitZone (car) or pressing confirm finishes stage.
-    if (sim_.stage_enemies_cleared()) {
-        const FpcInputState& input = sim_.current_input();
-        const bool triggered_exit =
-            sim_.is_player_in_exit_zone() || input.confirm_pressed || input.interact_pressed;
-        if (triggered_exit) {
-            const StageRank rank = compute_stage_rank(score.stage_score, sim_.level().metadata);
-            const bool is_final = (sim_.current_level_index() + 1U >= level_count());
-            sim_.events().enqueue<LevelClearedEvent>(LevelClearedEvent{
-                .level_index = sim_.current_level_index(),
-                .stage_score = score.stage_score,
-                .max_combo = score.max_combo,
-                .clear_time_sec = score.stage_elapsed_sec,
-                .rank = rank,
-                .is_final_level = is_final,
-            });
-            sim_.set_game_state(is_final ? GameState::Victory : GameState::StageClear);
-        }
+    // Once all hostiles are dead, reaching the ExitZone (getaway car) finishes the stage.
+    if (sim_.stage_enemies_cleared() && sim_.is_player_in_exit_zone()) {
+        const StageRank rank = compute_stage_rank(score.stage_score, sim_.level().metadata);
+        const bool is_final = (sim_.current_level_index() + 1U >= level_count());
+        sim_.events().enqueue<LevelClearedEvent>(LevelClearedEvent{
+            .level_index = sim_.current_level_index(),
+            .stage_score = score.stage_score,
+            .max_combo = score.max_combo,
+            .clear_time_sec = score.stage_elapsed_sec,
+            .rank = rank,
+            .is_final_level = is_final,
+        });
+        sim_.set_game_state(is_final ? GameState::Victory : GameState::StageClear);
     }
 }
 
@@ -2608,9 +2613,18 @@ void FpcSimulation::trigger_explosion(wope::Vec2 origin, wope::f32 radius, wope:
             if (dist > radius) {
                 continue;
             }
-            // Solid walls shield actors from explosions outside point-blank range.
-            if (dist > 10.0F && !has_line_of_sight(level_, origin, pos.pos)) {
-                continue;
+            // Solid walls and LowCover barriers shield actors from explosions outside point-blank
+            // range (breakable glass within the blast radius was already shattered in step 1).
+            if (dist > 10.0F) {
+                const wope::Vec2 to_actor = pos.pos - origin;
+                const wope::f32 to_len = wope::length(to_actor);
+                if (to_len > 1.0e-4F) {
+                    const LevelRaycastHit blast_ray = raycast_level(
+                        level_, origin, to_actor / to_len, to_len, RaycastChannel::Movement);
+                    if (blast_ray.hit) {
+                        continue;
+                    }
+                }
             }
             const wope::f32 falloff = std::clamp(1.0F - (dist / radius) * 0.55F, 0.35F, 1.0F);
             const wope::Vec2 push =
@@ -3634,6 +3648,7 @@ void FpcSimulation::emit_melee_arc(wope::Vec2 origin, wope::f32 aim_angle, wope:
 
 void FpcSimulation::emit_rocket_telegraph(wope::Vec2 start, wope::Vec2 end, wope::f32 lock_radius,
                                           wope::f32 life) {
+    rocket_telegraphs_.clear();
     rocket_telegraphs_.emit(RocketTelegraphFx{start, end, lock_radius, life, life});
 }
 

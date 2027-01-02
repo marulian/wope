@@ -536,6 +536,9 @@ void FpcAudio::on_weapon_action(const WeaponActionEvent& evt) {
         case WeaponActionKind::GrenadeBounce:
             play_sfx(FpcSfxId::GrenadeBounce, pitch);
             break;
+        case WeaponActionKind::BossTelegraph:
+            play_sfx(FpcSfxId::BossTelegraph, 1.0F);
+            break;
     }
 }
 

@@ -957,13 +957,53 @@ int test_progression_combo_and_rank() {
             }
         }
 
+        // Regression check: interact_pressed / confirm_pressed outside ExitZone must NOT skip
+        // the walk to the getaway car.
+        if (lvl_idx == 0U && sim.game_state() == GameState::Playing) {
+            if (sim.is_player_in_exit_zone()) {
+                // Move player to a guaranteed walkable tile outside exit_zone_rect.
+                const auto w_tiles = static_cast<wope::i32>(sim.level().width_tiles);
+                const auto h_tiles = static_cast<wope::i32>(sim.level().height_tiles);
+                for (wope::i32 ty = 1; ty < h_tiles - 1; ++ty) {
+                    bool moved = false;
+                    for (wope::i32 tx = 1; tx < w_tiles - 1; ++tx) {
+                        if (!sim.level().is_tile_solid_for_movement(tx, ty)) {
+                            const wope::Vec2 c = sim.level().tile_center(tx, ty);
+                            const auto& ez = sim.level().exit_zone_rect;
+                            const bool inside = c.x >= ez.x && c.x <= ez.x + ez.w && c.y >= ez.y &&
+                                                c.y <= ez.y + ez.h;
+                            if (!inside) {
+                                teleport_player(sim, c);
+                                moved = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (moved) {
+                        break;
+                    }
+                }
+            }
+            for (int i = 0; i < 6; ++i) {
+                sim.step(FpcInputState{.pickup_or_throw_pressed = true,
+                                       .interact_pressed = true,
+                                       .confirm_pressed = true},
+                         kFixedDt);
+            }
+            if (sim.game_state() != GameState::Playing) {
+                std::fprintf(stderr,
+                             "interact/confirm outside ExitZone prematurely ended stage (state=%u)\n",
+                             static_cast<unsigned>(sim.game_state()));
+                return 127;
+            }
+        }
+
         // Enter exit zone and advance to next level.
         if (sim.game_state() == GameState::Playing) {
             const auto& ez = sim.level().exit_zone_rect;
             teleport_player(sim, {ez.x + ez.w * 0.5F, ez.y + ez.h * 0.5F});
             for (int i = 0; i < 10 && sim.game_state() == GameState::Playing; ++i) {
-                sim.step(FpcInputState{.interact_pressed = true, .confirm_pressed = true},
-                         kFixedDt);
+                sim.step(FpcInputState{}, kFixedDt);
             }
         }
         if (sim.game_state() != GameState::StageClear) {
@@ -976,6 +1016,147 @@ int test_progression_combo_and_rank() {
             std::fprintf(stderr, "advance_to_next_level failed from %u to %u\n", lvl_idx,
                          lvl_idx + 1U);
             return 126;
+        }
+    }
+
+    return 0;
+}
+
+int test_rocket_wall_splash_and_low_cover_shielding() {
+    struct RocketExplosionProbe {
+        wope::u32 boss_explosions{0U};
+        void on_explosion(const ExplosionEvent& evt) {
+            if (evt.from_boss) {
+                ++boss_explosions;
+            }
+        }
+    };
+
+    // 1. Boss rocket hitting a +X solid wall face must pull detonation origin back into open space
+    //    so splash AoE hits an exposed actor >10px in front of the wall.
+    {
+        FpcSimulation sim{0x90C4E701ULL};
+        sim.load_level(3U, false);
+
+        // Clear existing enemies so only the controlled rocket affects the player.
+        for (auto e : sim.registry().view<EnemyAIComponent, HealthComponent>()) {
+            sim.registry().get<HealthComponent>(e).alive = false;
+            sim.registry().get<HealthComponent>(e).hp = 0.0F;
+        }
+
+        const auto w_tiles = static_cast<wope::i32>(sim.level().width_tiles);
+        const auto h_tiles = static_cast<wope::i32>(sim.level().height_tiles);
+        wope::i32 wall_tx = -1;
+        wope::i32 wall_ty = -1;
+        for (wope::i32 ty = 2; ty < h_tiles - 2 && wall_tx < 0; ++ty) {
+            for (wope::i32 tx = 4; tx < w_tiles - 1; ++tx) {
+                const TileType t = sim.level().tile_at(tx, ty);
+                const bool solid_wall = (t == TileType::WallOuter || t == TileType::WallInterior ||
+                                         t == TileType::WallNeonTrim);
+                if (solid_wall && !sim.level().is_tile_solid_for_movement(tx - 1, ty) &&
+                    !sim.level().is_tile_solid_for_movement(tx - 2, ty) &&
+                    !sim.level().is_tile_solid_for_movement(tx - 3, ty) &&
+                    sim.level().tile_at(tx - 1, ty) != TileType::DoorFrame &&
+                    sim.level().tile_at(tx - 2, ty) != TileType::DoorFrame) {
+                    wall_tx = tx;
+                    wall_ty = ty;
+                    break;
+                }
+            }
+        }
+        if (wall_tx < 0) {
+            std::fprintf(stderr, "Failed to find +X solid wall lane for rocket splash test\n");
+            return 140;
+        }
+
+        RocketExplosionProbe probe{};
+        sim.events().dispatcher().sink<ExplosionEvent>().connect<&RocketExplosionProbe::on_explosion>(probe);
+
+        const wope::Vec2 player_pos = sim.level().tile_center(wall_tx - 2, wall_ty);
+        teleport_player(sim, player_pos);
+        auto& php = sim.registry().get<HealthComponent>(sim.player_entity());
+        php.invuln_timer = 0.0F;
+        const wope::f32 hp_before = php.hp;
+
+        // Fire boss rocket heading +X away from the player straight into the solid wall tile.
+        const wope::Vec2 rocket_start = sim.level().tile_center(wall_tx - 1, wall_ty);
+        (void)sim.spawn_boss_rocket(entt::null, rocket_start, wope::Vec2{1.0F, 0.0F});
+
+        for (int i = 0; i < 30 && probe.boss_explosions == 0U; ++i) {
+            sim.step(FpcInputState{}, kFixedDt);
+        }
+        sim.events().dispatcher().sink<ExplosionEvent>().disconnect<&RocketExplosionProbe::on_explosion>(probe);
+
+        if (probe.boss_explosions == 0U) {
+            std::fprintf(stderr, "Boss rocket did not detonate on +X solid wall\n");
+            return 141;
+        }
+        const auto& php_after = sim.registry().get<HealthComponent>(sim.player_entity());
+        if (php_after.alive && php_after.hp >= hp_before) {
+            std::fprintf(stderr,
+                         "Boss rocket wall detonation dealt 0 splash damage to actor in front of wall\n");
+            return 142;
+        }
+    }
+
+    // 2. LowCover barrier must shield an actor directly behind it from rocket splash AoE.
+    {
+        FpcSimulation sim{0x90C4E702ULL};
+        sim.load_level(3U, false);
+
+        for (auto e : sim.registry().view<EnemyAIComponent, HealthComponent>()) {
+            sim.registry().get<HealthComponent>(e).alive = false;
+            sim.registry().get<HealthComponent>(e).hp = 0.0F;
+        }
+
+        const auto w_tiles = static_cast<wope::i32>(sim.level().width_tiles);
+        const auto h_tiles = static_cast<wope::i32>(sim.level().height_tiles);
+        wope::i32 lc_tx = -1;
+        wope::i32 lc_ty = -1;
+        wope::i32 dx = 0;
+        wope::i32 dy = 0;
+        for (wope::i32 ty = 2; ty < h_tiles - 2 && lc_tx < 0; ++ty) {
+            for (wope::i32 tx = 2; tx < w_tiles - 2; ++tx) {
+                if (sim.level().tile_at(tx, ty) != TileType::LowCover) {
+                    continue;
+                }
+                if (!sim.level().is_tile_solid_for_movement(tx - 1, ty) &&
+                    !sim.level().is_tile_solid_for_movement(tx + 1, ty)) {
+                    lc_tx = tx;
+                    lc_ty = ty;
+                    dx = 1;
+                    dy = 0;
+                    break;
+                }
+                if (!sim.level().is_tile_solid_for_movement(tx, ty - 1) &&
+                    !sim.level().is_tile_solid_for_movement(tx, ty + 1)) {
+                    lc_tx = tx;
+                    lc_ty = ty;
+                    dx = 0;
+                    dy = 1;
+                    break;
+                }
+            }
+        }
+        if (lc_tx < 0) {
+            std::fprintf(stderr, "Failed to find LowCover tile for splash shielding test\n");
+            return 143;
+        }
+
+        const wope::Vec2 safe_pos = sim.level().tile_center(lc_tx + dx, lc_ty + dy);
+        const wope::Vec2 blast_pos = sim.level().tile_center(lc_tx - dx, lc_ty - dy);
+        teleport_player(sim, safe_pos);
+        auto& php = sim.registry().get<HealthComponent>(sim.player_entity());
+        php.invuln_timer = 0.0F;
+        const wope::f32 hp_before = php.hp;
+
+        sim.trigger_explosion(blast_pos, weapon_spec(WeaponType::BossRocketLauncher).blast_radius,
+                              weapon_spec(WeaponType::BossRocketLauncher).damage, true, entt::null);
+
+        const auto& php_after = sim.registry().get<HealthComponent>(sim.player_entity());
+        if (!php_after.alive || php_after.hp < hp_before) {
+            std::fprintf(stderr, "LowCover failed to shield player from rocket splash AoE\n");
+            return 144;
         }
     }
 
@@ -1072,6 +1253,9 @@ int main() {
         return rc;
     }
     if (const int rc = test_progression_combo_and_rank(); rc != 0) {
+        return rc;
+    }
+    if (const int rc = test_rocket_wall_splash_and_low_cover_shielding(); rc != 0) {
         return rc;
     }
     if (const int rc = test_art_and_audio_invariants(); rc != 0) {

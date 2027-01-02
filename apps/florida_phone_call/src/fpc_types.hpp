@@ -186,6 +186,7 @@ enum class WeaponActionKind : wope::u8 {
     MeleeSwing = 4,
     GrenadeThrow = 5,
     GrenadeBounce = 6,
+    BossTelegraph = 7,
 };
 
 struct WeaponSpec {

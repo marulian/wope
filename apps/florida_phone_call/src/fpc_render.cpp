@@ -706,7 +706,9 @@ void FpcRenderer::draw_doors(wope::Renderer& renderer, const entt::registry& reg
             continue;
         }
 
-        const bool nearly_closed = (!door.is_open && std::abs(door.hinge_angle) < 0.06F);
+        const wope::f32 base_angle = door.horizontal ? 0.0F : (wope::kPi * 0.5F);
+        const bool nearly_closed =
+            (!door.is_open && std::abs(door.hinge_angle - base_angle) < 0.06F);
         if (nearly_closed && atlas_.props.valid()) {
             const PropSpriteId sid =
                 door.horizontal ? PropSpriteId::DoorClosedH : PropSpriteId::DoorClosedV;
@@ -719,10 +721,9 @@ void FpcRenderer::draw_doors(wope::Renderer& renderer, const entt::registry& reg
             continue;
         }
 
-        // Swinging door leaf rotated around its hinge point.
+        // Swinging door leaf rotated around its hinge point (hinge_angle is absolute).
         const Vec2 hinge_cp = wope::components::snap_to_canvas_grid(door.hinge_world_pos, origin);
-        const wope::f32 base_angle = door.horizontal ? 0.0F : (wope::kPi * 0.5F);
-        const Vec2 leaf_dir = wope::angle_to_vec2(base_angle + door.hinge_angle);
+        const Vec2 leaf_dir = wope::angle_to_vec2(door.hinge_angle);
         const Vec2 perp{-leaf_dir.y, leaf_dir.x};
         const Vec2 tip_cp = hinge_cp + leaf_dir * door.door_length;
 
@@ -898,18 +899,6 @@ void FpcRenderer::draw_actors(wope::Renderer& renderer, const FpcSimulation& sim
             // Heavy shoulder-mounted RPG-87 launcher along aim direction.
             draw_weapon_in_hands(renderer, cp, aim_dir, WeaponType::BossRocketLauncher, 0.0F, 1.0F,
                                  true);
-
-            // Live boss laser sight when telegraphing a rocket or salvo!
-            if (boss != nullptr && (boss->pattern == BossAttackPattern::AimRocket ||
-                                    boss->pattern == BossAttackPattern::BarrageTelegraph)) {
-                const Vec2 target_cp =
-                    wope::components::snap_to_canvas_grid(boss->locked_target_pos, origin);
-                const bool flash = (static_cast<wope::i32>(ui_clock_sec * 18.0F) & 1) == 0;
-                const Color laser_col = flash ? palette::kDangerRed : palette::kAcidYellow;
-                renderer.draw_line(cp + wope::normalized_or(aim_dir) * 12.0F, target_cp, laser_col);
-                wope::fx::draw_dashed_circle(renderer, target_cp, 16.0F, laser_col,
-                                             ui_clock_sec * 8.0F, 16U);
-            }
 
             if (hp.hit_flash_timer > 0.0F) {
                 renderer.draw_rect_outline(RectF{cp.x - 11.0F, cp.y - 11.0F, 22.0F, 22.0F},
@@ -1385,7 +1374,7 @@ void FpcRenderer::render_hud_pass(wope::Renderer& renderer, const HudSnapshot& h
     // --- RIGHT: Score, Combo Multiplier + Timer Bar, Mute Indicator ---
     char score_line[32]{};
     std::snprintf(score_line, sizeof(score_line), "PTS:%06u%s",
-                  static_cast<unsigned>(hud.total_score + hud.stage_score), muted ? " M" : "");
+                  static_cast<unsigned>(hud.total_score), muted ? " M" : "");
     wope::ui::draw_shadowed_text(renderer, Vec2{218.0F, 5.0F}, score_line, palette::kWhite,
                                  palette::kShadowInk, 1);
 
