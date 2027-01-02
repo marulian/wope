@@ -411,6 +411,29 @@ int test_bat_glass_and_doors() {
         return 62;
     }
 
+    // Regression: pressing RMB/E (both interact_pressed & pickup_or_throw_pressed) in front of a
+    // closed door while holding a weapon must kick the door WITHOUT throwing away the weapon.
+    sim.level_mut().set_tile(6, 5, TileType::DoorFrame);
+    const auto door2 = sim.spawn_door(DoorSpawnSpec{.tile_x = 6, .tile_y = 5, .horizontal = false});
+    const wope::Vec2 before_door2 = sim.level().tile_center(5, 5);
+    teleport_player(sim, before_door2, {1.0F, 0.0F});
+    sim.give_player_weapon(WeaponType::Pistol, 9);
+    const wope::u32 doors_before = counters.doors;
+    FpcInputState kick_btn{};
+    kick_btn.aim_dir = {1.0F, 0.0F};
+    kick_btn.interact_pressed = true;
+    kick_btn.pickup_or_throw_pressed = true;
+    sim.step(kick_btn, kFixedDt);
+    const auto& dc2 = sim.registry().get<DoorEntityComponent>(door2);
+    const auto& pslot = sim.registry().get<WeaponSlotComponent>(sim.player_entity());
+    if (!dc2.is_open || counters.doors <= doors_before || pslot.weapon != WeaponType::Pistol) {
+        std::fprintf(stderr,
+                     "Interact door kick threw equipped weapon or failed to kick door (open=%d, "
+                     "weapon=%u)\n",
+                     dc2.is_open ? 1 : 0, static_cast<unsigned>(pslot.weapon));
+        return 63;
+    }
+
     return 0;
 }
 
@@ -807,9 +830,13 @@ int test_boss_fight_and_victory() {
     teleport_player(sim, watch_pos, wope::normalized_or(boss_pos - watch_pos));
 
     bool saw_boss_rocket = false;
+    wope::f32 max_telegraph_charge = 0.0F;
     for (int i = 0; i < 240; ++i) {
         sim.registry().get<HealthComponent>(sim.player_entity()).invuln_timer = 1.0F;
         sim.step(FpcInputState{}, kFixedDt);
+        for (const auto& tele : sim.rocket_telegraphs().items()) {
+            max_telegraph_charge = std::max(max_telegraph_charge, tele.charge_progress);
+        }
         for (auto e : sim.registry().view<RocketEntityComponent>()) {
             if (sim.registry().get<RocketEntityComponent>(e).from_boss) {
                 saw_boss_rocket = true;
@@ -822,6 +849,11 @@ int test_boss_fight_and_victory() {
     if (!saw_boss_rocket) {
         std::fprintf(stderr, "BossAISystem failed to fire a RocketEntityComponent within 4s\n");
         return 113;
+    }
+    if (max_telegraph_charge < 0.75F) {
+        std::fprintf(stderr, "Boss rocket telegraph charge_progress stalled (max=%.3f)\n",
+                     static_cast<double>(max_telegraph_charge));
+        return 119;
     }
     // Step a bit longer if the rocket is still in flight so we verify splash detonation.
     for (int i = 0; i < 180 && probe.boss_explosions == 0U; ++i) {
